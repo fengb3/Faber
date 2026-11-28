@@ -4,24 +4,25 @@
 
 Faber registers Bambu printers and reads LAN status. In `src/Faber.Cli/`, `Program.cs` starts SuperCli and `PrinterCommands.cs` defines commands. Use `Registry/` for registration, `Credentials/` for access codes, and `Lan/` for MQTT and report parsing. The embedded CA bundle is `Lan/printer.cer`.
 
-Tests live in `tests/Faber.Tests/`. See `README.md` for supported commands and `docs/printer-routes.md` for proposals.
+See `README.md` for usage and `docs/printer-routes.md` for proposals.
 
 ## Build, Test, and Run
 
-Run from the repository root with .NET 10.
+From the root, use .NET 10.
 
-- `dotnet build Faber.slnx` builds the CLI and test project.
-- `dotnet test tests/Faber.Tests` runs the xUnit suite.
-- `dotnet run --project src/Faber.Cli -- printer --help` lists printer commands offline.
-- `dotnet pack src/Faber.Cli -c Release -o artifacts/packages` creates the installable .NET tool package.
+- `dotnet build Faber.slnx` builds both projects.
+- `dotnet test tests/Faber.Tests` runs xUnit tests.
+- `python -B -m unittest discover -s tests/release -v` tests release eligibility and hooks (Python 3, Git, PowerShell 7.4+).
+- `dotnet run --project src/Faber.Cli -- printer --help` shows printer commands.
+- `dotnet pack src/Faber.Cli -c Release -o artifacts/packages` packages the CLI.
 
 ## Coding Style and Naming
 
-Use four-space indentation, file-scoped namespaces, and new-line braces. Use PascalCase for types and methods, camelCase for parameters and locals. Write CLI help and errors in Chinese. Preserve option spellings such as `--printerName`.
+Use four spaces, file-scoped namespaces, and new-line braces. Use PascalCase for types and methods, camelCase for parameters and locals. Write CLI help and errors in Chinese. Preserve options such as `--printerName`.
 
 ## Testing Guidelines
 
-Group tests in `<Component>Tests.cs`. Name methods for expected behavior, such as `UnknownRemoveOptionLeavesTheRegistrationIntact`. Use `[Theory]` with `[InlineData]` for input variations. There is no numeric coverage threshold.
+Group xUnit tests in `<Component>Tests.cs`. Name tests for expected behavior. Use `[Theory]` and `[InlineData]` for input variations. No coverage threshold is configured.
 
 Point `FABER_HOME` at a temporary directory in CLI tests. Use fake access codes and the loopback broker in `BrokerPrinter.cs` for LAN tests.
 
