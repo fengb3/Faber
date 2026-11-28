@@ -1,0 +1,24 @@
+name: Release regression tests
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.gitattributes'
+      - '.githooks/**'
+      - '.github/workflows/release-*.yml'
+      - 'tests/release/**'
+      - 'src/Faber.Cli/Faber.Cli.csproj'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test release eligibility and Git hooks
+        run: python3 -B -m unittest discover -s tests/release -v
