@@ -1,0 +1,63 @@
+name: Release eligibility
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  check:
+    if: github.event.created == false && github.event.deleted == false && github.event.forced == false
+    runs-on: ubuntu-latest
+    outputs:
+      eligible: ${{ steps.check.outputs.eligible }}
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - name: Check the merged CLI version
+        id: check
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $repo = "repos/$env:GITHUB_REPOSITORY"
+
+          # The push boundaries include every commit in a rebased PR.
+          $json = gh api "$repo/commits/$env:AFTER/pulls?per_page=100" --paginate --slurp
+          $pages = ConvertFrom-Json -InputObject ($json -join [Environment]::NewLine) -NoEnumerate
+          $pulls = foreach ($page in $pages) { $page }
+          $merged = $pulls | Where-Object {
+            $_.merged_at -and $_.base.repo.full_name -eq $env:GITHUB_REPOSITORY -and
+              $_.base.ref -ceq 'main' -and $_.merge_commit_sha -eq $env:AFTER
+          }
+          if (!$merged) {
+            'eligible=false' >> $env:GITHUB_OUTPUT
+            'Ineligible: this update did not merge a pull request into main.' >> $env:GITHUB_STEP_SUMMARY
+            return
+          }
+
+          function Get-CliVersion([string] $ref) {
+            $path = 'src/Faber.Cli/Faber.Cli.csproj'
+            $raw = gh api -H 'Accept: application/vnd.github.raw+json' "$repo/contents/${path}?ref=$ref"
+            $project = [xml]($raw -join [Environment]::NewLine)
+            $nodes = $project.SelectNodes('/Project/PropertyGroup/Version')
+            if ($nodes.Count -ne 1) { throw "Expected one CLI Version at $ref." }
+            $value = $nodes[0].InnerText.Trim()
+            $version = [semver]$value
+            if ($version.ToString() -cne $value) { throw "Expected a semantic version at $ref." }
+            return $version
+          }
+
+          $previous = Get-CliVersion $env:BEFORE
+          $current = Get-CliVersion $env:AFTER
+          $eligible = $current -gt $previous
+          "eligible=$($eligible.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "version=$current" >> $env:GITHUB_OUTPUT
+          $decision = if ($eligible) { 'Eligible' } else { 'Ineligible' }
+          "$decision for release. CLI version on main went from $previous to $current." >> $env:GITHUB_STEP_SUMMARY
