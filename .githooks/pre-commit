@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+[ "$(git symbolic-ref -q HEAD)" = refs/heads/main ] || exit 0
+python=python3
+if [ "${OS:-}" = Windows_NT ]; then python=python; fi
+exec "$python" .githooks/guard-version.py commit
