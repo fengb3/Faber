@@ -1,0 +1,148 @@
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
+using MQTTnet;
+using MQTTnet.Exceptions;
+using MQTTnet.Formatter;
+
+namespace Faber.Lan;
+
+internal static class BambuLanReader
+{
+    private static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(20);
+    private static readonly Lazy<X509Certificate2Collection> PrinterRoots = new(LoadPrinterRoots);
+
+    public static Task<PrinterTelemetry> ReadAsync(
+        string host, string deviceId, string accessCode, CancellationToken cancellationToken) =>
+        ReadAsync(host, deviceId, accessCode, 8883, PrinterRoots.Value, cancellationToken);
+
+    internal static async Task<PrinterTelemetry> ReadAsync(
+        string host, string deviceId, string accessCode, int port, X509Certificate2Collection trustedRoots,
+        CancellationToken cancellationToken, TimeSpan? timeout = null)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (trustedRoots.Count == 0)
+            throw new IOException("缺少拓竹打印机根证书。");
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(timeout ?? ReadTimeout);
+        using var client = new MqttClientFactory().CreateMqttClient();
+        var options = new MqttClientOptionsBuilder()
+            .WithTcpServer(host, port)
+            .WithTlsOptions(tls => tls.UseTls()
+                .WithSslProtocols(SslProtocols.Tls12 | SslProtocols.Tls13)
+                .WithTargetHost(deviceId)
+                .WithTrustChain(trustedRoots)
+                .WithRevocationMode(X509RevocationMode.NoCheck)
+                .WithCertificateValidationHandler(certificate =>
+                    certificate.SslPolicyErrors == SslPolicyErrors.None
+                    && certificate.Certificate is X509Certificate2 leaf
+                    && leaf.MatchesHostname(deviceId, allowWildcards: false, allowCommonName: true)))
+            .WithProtocolVersion(MqttProtocolVersion.V311)
+            .WithClientId($"faber-{Guid.NewGuid():N}"[..22])
+            .WithCredentials("bblp", accessCode)
+            .WithCleanSession()
+            .Build();
+
+        var reportTopic = $"device/{deviceId}/report";
+        var reports = new BambuReports();
+        var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fullReport = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        PrinterTelemetry? latest = null;
+        client.ApplicationMessageReceivedAsync += message =>
+        {
+            if (message.ApplicationMessage.Topic == reportTopic && !message.ApplicationMessage.Retain)
+            {
+                reports.Merge(message.ApplicationMessage.Payload, DateTimeOffset.UtcNow);
+                if (reports.Latest?.State is not null)
+                {
+                    Volatile.Write(ref latest, reports.Latest);
+                    received.TrySetResult();
+                    if (reports.HasFullReport)
+                        fullReport.TrySetResult();
+                }
+            }
+            return Task.CompletedTask;
+        };
+        client.DisconnectedAsync += _ =>
+        {
+            received.TrySetResult();
+            fullReport.TrySetResult();
+            return Task.CompletedTask;
+        };
+
+        try
+        {
+            var token = deadline.Token;
+            var connection = await client.ConnectAsync(options, token);
+            if (connection.ResultCode is MqttClientConnectResultCode.BadUserNameOrPassword or MqttClientConnectResultCode.NotAuthorized)
+                throw new IOException("打印机拒绝登录。请核对机身显示的局域网访问码。");
+            if (connection.ResultCode != MqttClientConnectResultCode.Success)
+                throw new IOException("打印机拒绝了 MQTT 连接。请检查设备的局域网设置。");
+
+            var subscription = new MqttClientSubscribeOptionsBuilder().WithTopicFilter(reportTopic).Build();
+            var acknowledgement = await client.SubscribeAsync(subscription, token);
+            if (acknowledgement.Items.Count != 1 || acknowledgement.Items.First().ResultCode != MqttClientSubscribeResultCode.GrantedQoS0)
+                throw new IOException("打印机拒绝了状态订阅。请核对设备序列号与局域网权限。");
+
+            var request = new MqttApplicationMessageBuilder()
+                .WithTopic($"device/{deviceId}/request")
+                .WithPayload("""{"pushing":{"sequence_id":"0","command":"pushall"}}""")
+                .Build();
+            await client.PublishAsync(request, token);
+            await received.Task.WaitAsync(token);
+            if (Volatile.Read(ref latest) is null)
+                throw new IOException("读取状态时打印机断开了连接。");
+
+            // A routine delta can beat the pushall reply. Give the printer time to supply
+            // its full baseline, returning merged live fields if it only sends deltas.
+            using var waitForFull = CancellationTokenSource.CreateLinkedTokenSource(token);
+            waitForFull.CancelAfter(TimeSpan.FromSeconds(2));
+            try
+            {
+                await fullReport.Task.WaitAsync(waitForFull.Token);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                // A live state is already available when this shorter wait expires.
+            }
+            return Volatile.Read(ref latest)!;
+        }
+        catch (Exception) when (cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(cancellationToken);
+        }
+        catch (Exception) when (deadline.IsCancellationRequested)
+        {
+            throw new TimeoutException("等待打印机状态超时。请核对设备地址、序列号和网络连接。");
+        }
+        catch (Exception ex) when (ex.GetBaseException() is AuthenticationException || ex is AuthenticationException)
+        {
+            throw new IOException("打印机 TLS 证书验证失败。请核对设备序列号、证书和系统时间。");
+        }
+        catch (Exception ex) when (ex is MqttCommunicationException or MqttProtocolViolationException or SocketException)
+        {
+            throw new IOException("无法通过局域网读取打印机状态。请检查设备地址与 MQTT 连接。");
+        }
+    }
+
+    private static X509Certificate2Collection LoadPrinterRoots()
+    {
+        // Bambu Studio resources/cert/printer.cer includes roots and cross-signed copies.
+        using var stream = typeof(BambuLanReader).Assembly.GetManifestResourceStream("Faber.Lan.printer.cer")
+            ?? throw new IOException("缺少拓竹打印机根证书。");
+        using var reader = new StreamReader(stream);
+        var bundle = new X509Certificate2Collection();
+        bundle.ImportFromPem(reader.ReadToEnd());
+        var roots = new X509Certificate2Collection();
+        foreach (var certificate in bundle)
+        {
+            if (certificate.SubjectName.RawData.AsSpan().SequenceEqual(certificate.IssuerName.RawData))
+                roots.Add(certificate);
+            else
+                certificate.Dispose();
+        }
+        return roots;
+    }
+}

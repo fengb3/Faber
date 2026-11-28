@@ -1,0 +1,106 @@
+using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
+using Faber.Lan;
+
+namespace Faber.Tests;
+
+public sealed class BrokerReaderTests
+{
+    private const string DeviceId = "01P00A000000001";
+    private const string AccessCode = "testcode";
+    private static readonly TimeSpan TestLimit = TimeSpan.FromSeconds(12);
+
+    [Fact]
+    public async Task Authenticates_and_requests_a_live_snapshot_for_the_registered_serial()
+    {
+        await using var printer = await BrokerPrinter.StartAsync(DeviceId, AccessCode);
+        using var deadline = new CancellationTokenSource(TestLimit);
+        await printer.ReportAsync("""{"print":{"command":"push_status","msg":0,"gcode_state":"FINISH","mc_percent":100}}""", deadline.Token, retain: true);
+        var startedAt = DateTimeOffset.UtcNow;
+        var read = BambuLanReader.ReadAsync("127.0.0.1", DeviceId, AccessCode, printer.Port, [printer.Root], deadline.Token);
+
+        var request = await WaitForRequest(printer, read, deadline.Token);
+        Assert.Equal($"device/{DeviceId}/report", await printer.Subscription.Task.WaitAsync(deadline.Token));
+        Assert.Equal($"device/{DeviceId}/request", request.Topic);
+        using var payload = JsonDocument.Parse(request.Payload);
+        Assert.Equal("pushall", payload.RootElement.GetProperty("pushing").GetProperty("command").GetString());
+        Assert.False(request.Retain);
+
+        await printer.ReportAsync("""{"print":{"command":"push_status","msg":1,"sequence_id":"654","subtask_name":"bracket","nozzle_temper":217.5,"bed_temper":59.25,"layer_num":17,"total_layer_num":63}}""", deadline.Token);
+        await printer.ReportAsync("""{"print":{"command":"push_status","msg":1,"sequence_id":"655","gcode_state":"RUNNING","mc_percent":27,"mc_remaining_time":35}}""", deadline.Token);
+
+        var snapshot = await read;
+        Assert.InRange(snapshot.ObservedAt, startedAt, DateTimeOffset.UtcNow);
+        Assert.Equal(new PrinterTelemetry("RUNNING", "bracket", 27, 17, 63, 35, 217.5, 59.25, snapshot.ObservedAt), snapshot);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Certificate_failure_prevents_the_broker_from_receiving_credentials(bool wrongSerial)
+    {
+        var certificateName = wrongSerial ? "01P00A000000002" : DeviceId;
+        await using var printer = await BrokerPrinter.StartAsync(certificateName, AccessCode);
+        using var unrelatedRoot = BrokerPrinter.CreateRoot();
+        X509Certificate2Collection trustedRoots = [wrongSerial ? printer.Root : unrelatedRoot];
+        using var deadline = new CancellationTokenSource(TestLimit);
+
+        var error = await Assert.ThrowsAsync<IOException>(() =>
+            BambuLanReader.ReadAsync("127.0.0.1", DeviceId, AccessCode, printer.Port, trustedRoots, deadline.Token));
+
+        Assert.False(printer.ReceivedConnect);
+        Assert.Contains("证书", error.Message);
+        Assert.DoesNotContain(AccessCode, error.ToString());
+    }
+
+    [Fact]
+    public async Task Rejected_access_code_stops_before_subscription()
+    {
+        await using var printer = await BrokerPrinter.StartAsync(DeviceId, AccessCode);
+        const string wrongCode = "bad-code";
+        using var deadline = new CancellationTokenSource(TestLimit);
+
+        var error = await Assert.ThrowsAsync<IOException>(() =>
+            BambuLanReader.ReadAsync("127.0.0.1", DeviceId, wrongCode, printer.Port, [printer.Root], deadline.Token));
+
+        Assert.True(printer.ReceivedConnect);
+        Assert.False(printer.Subscription.Task.IsCompleted);
+        Assert.Contains("访问码", error.Message);
+        Assert.DoesNotContain(wrongCode, error.ToString());
+    }
+
+    [Fact]
+    public async Task Silent_printer_expires_after_requesting_status()
+    {
+        await using var printer = await BrokerPrinter.StartAsync(DeviceId, AccessCode);
+        using var deadline = new CancellationTokenSource(TestLimit);
+
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            BambuLanReader.ReadAsync("127.0.0.1", DeviceId, AccessCode, printer.Port, [printer.Root], deadline.Token, TimeSpan.FromSeconds(2)));
+
+        Assert.True(printer.Request.Task.IsCompletedSuccessfully);
+    }
+
+    [Fact]
+    public async Task Caller_can_cancel_while_waiting_for_the_printer_report()
+    {
+        await using var printer = await BrokerPrinter.StartAsync(DeviceId, AccessCode);
+        using var deadline = new CancellationTokenSource(TestLimit);
+        using var caller = new CancellationTokenSource();
+        var read = BambuLanReader.ReadAsync("127.0.0.1", DeviceId, AccessCode, printer.Port, [printer.Root], caller.Token);
+        await WaitForRequest(printer, read, deadline.Token);
+        caller.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read.WaitAsync(TestLimit));
+    }
+
+    private static async Task<MQTTnet.MqttApplicationMessage> WaitForRequest(BrokerPrinter printer, Task read, CancellationToken token)
+    {
+        if (await Task.WhenAny(read, printer.Request.Task).WaitAsync(token) == read)
+        {
+            await read;
+            Assert.Fail("The reader returned before it requested printer status.");
+        }
+        return await printer.Request.Task;
+    }
+}

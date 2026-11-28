@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>faber</AssemblyName>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>faber</ToolCommandName>
+    <PackageId>Faber.Cli</PackageId>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <Version>0.1.0</Version>
+    <Description>通过局域网查看拓竹打印机状态并管理本机设备登记。</Description>
+    <SuperCliInstallSkill>false</SuperCliInstallSkill>
+  </PropertyGroup>
+  <ItemGroup>
+    <CompilerVisibleProperty Include="Version" />
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <PackageReference Include="SuperCli" Version="0.1.4" />
+    <PackageReference Include="Latchkey" Version="0.1.0" />
+    <PackageReference Include="MQTTnet" Version="5.2.0.1603" />
+    <EmbeddedResource Include="Lan/printer.cer" LogicalName="Faber.Lan.printer.cer" />
+    <InternalsVisibleTo Include="Faber.Tests" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/Faber.Cli/Faber.Cli.csproj" />
+  <Project Path="tests/Faber.Tests/Faber.Tests.csproj" />
+</Solution>
