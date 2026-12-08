@@ -32,6 +32,34 @@ public sealed class PrinterRegistryTests : IDisposable
     }
 
     [Fact]
+    public void ChangingTheMoonrakerAddressClearsOnlyThatPrintersKey()
+    {
+        var registry = Open();
+        var klipper = registry.Add("klipper", "moonraker", "lan", "http://first.local:7125", null, "moonraker-test-key");
+        var bambu = registry.Add("bambu", "bambu", "lan", "same.local", "TEST123", "bambu-test-code");
+
+        var sameAddress = registry.SetConnection("klipper", "lan", "FIRST.local", null);
+        Assert.True(sameAddress.HasSavedAccessCode);
+        Assert.Equal("moonraker-test-key", registry.GetSavedAccessCode(sameAddress));
+        var moved = registry.SetConnection("klipper", "lan", "http://other.local:7125", null);
+
+        Assert.Equal(klipper.Id, moved.Id);
+        Assert.False(moved.HasSavedAccessCode);
+        Assert.Null(Credentials.Read(moved.Id));
+        Assert.Equal("bambu-test-code", registry.GetSavedAccessCode(bambu));
+    }
+
+    [Theory]
+    [InlineData("klipper.local:")]
+    [InlineData("https://klipper.local:/")]
+    public void MoonrakerRejectsAnExplicitButEmptyPort(string host)
+    {
+        var registry = Open();
+        Assert.Throws<ArgumentException>(() => registry.Add("klipper", "moonraker", "lan", host, null));
+        Assert.Empty(registry.List());
+    }
+
+    [Fact]
     public void ChangingAnExistingSerialInvalidatesTheCodeAndStaleSnapshots()
     {
         var initial = Open().Add("p", "bambu", "lan", "desk.local", "FIRST", "first-test-code");

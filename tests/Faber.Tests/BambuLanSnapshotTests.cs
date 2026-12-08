@@ -1,4 +1,4 @@
-using Faber.Lan;
+using Faber.Drivers.Bambu;
 using Xunit;
 
 namespace Faber.Tests;

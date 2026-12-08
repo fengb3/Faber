@@ -1,4 +1,7 @@
 <Solution>
   <Project Path="src/Faber.Cli/Faber.Cli.csproj" />
+  <Project Path="src/Faber.Drivers.Bambu/Faber.Drivers.Bambu.csproj" />
+  <Project Path="src/Faber.Drivers.Moonraker/Faber.Drivers.Moonraker.csproj" />
+  <Project Path="src/Faber.Sdk/Faber.Sdk.csproj" />
   <Project Path="tests/Faber.Tests/Faber.Tests.csproj" />
 </Solution>

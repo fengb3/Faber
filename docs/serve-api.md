@@ -67,7 +67,7 @@ Authorization: Bearer CLIENT_TOKEN
 }
 ```
 
-`state` 保留设备上报的字符串，未上报的遥测字段取 `null`，包括层数、任务名和温度。进度为 0–100 的整数，剩余时长以分钟计，温度以摄氏度计。登记与遥测字段分别对应[登记模型](../src/Faber.Cli/Registry/PrinterRegistry.cs)和[LAN 报告解析](../src/Faber.Cli/Lan/BambuReports.cs)。
+`state` 保留设备上报的字符串，未上报的遥测字段取 `null`，包括层数、任务名和温度。进度为 0–100 的整数，剩余时长以分钟计，温度以摄氏度计。登记与遥测字段分别对应登记模型和 LAN 报告解析。[登记模型](../src/Faber.Cli/Registry/PrinterRegistry.cs) · [LAN 报告解析](../src/Faber.Drivers.Bambu/BambuReports.cs)
 
 普通 HTTP 错误统一用 `{"error":{"code":"printer_not_found","message":"找不到已登记的打印机。"}}`。客户端依据状态码和稳定的 `code` 分支处理。
 

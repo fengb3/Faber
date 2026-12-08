@@ -1,4 +1,8 @@
 using System.Diagnostics;
+using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using System.Text.Json;
 
 namespace Faber.Tests;
@@ -46,6 +50,100 @@ public sealed class CliTests : IDisposable
         Assert.Contains("printer auth set", missingCode.Error);
         Assert.Contains("FABER_BAMBU_ACCESS_CODE", missingCode.Error);
         Assert.Empty(missingCode.Output);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MoonrakerStatusWorksAlongsideAnExistingBambuRegistration(bool requiresKey)
+    {
+        const string legacy = """
+            [{"id":"de210e0e-b0dc-49b2-9f08-a3ceb32741c1","name":"old","driver":"bambu","via":"lan","host":"old.local","deviceId":"LEGACY123"}]
+            """;
+        File.WriteAllText(Path.Combine(home.FullName, "printers.json"), legacy);
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        const string apiKey = "moonraker-test-key";
+        const string bambuCode = "bambu-only-test-code";
+        var added = await RunWithCredentials(bambuCode, requiresKey ? $" {apiKey} " : null,
+            ["printer", "add", "--printerName", "klipper", "--driver", "moonraker", "--via", "lan", "--host", $"127.0.0.1:{port}"]);
+        Assert.True(added.Code == 0, added.Error);
+        Assert.DoesNotContain(apiKey, added.Output + added.Error);
+        Assert.DoesNotContain(bambuCode, added.Output + added.Error);
+        using var registered = JsonDocument.Parse(added.Output);
+        Assert.Equal(requiresKey, registered.RootElement.GetProperty("hasSavedAccessCode").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, registered.RootElement.GetProperty("deviceId").ValueKind);
+
+        string payload = requiresKey
+            ? """{"result":{"eventtime":123.5,"status":{"print_stats":{"state":"printing","filename":"bracket.gcode","info":{"current_layer":17,"total_layer":63}},"display_status":{"progress":0.375},"virtual_sdcard":{"progress":0.3},"extruder":{"temperature":217.5},"heater_bed":{"temperature":59.25},"webhooks":{"state":"ready"}}}}"""
+            : """{"result":{"eventtime":123.5,"status":{"print_stats":{"state":"paused","filename":"bracket.gcode"},"virtual_sdcard":{"progress":0.125},"webhooks":{"state":"ready"}}}}""";
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var startedAt = DateTimeOffset.UtcNow;
+        var command = RunWithCredentials(bambuCode, requiresKey ? "wrong-moonraker-fallback" : null,
+            ["printer", "status", "--printerName", "klipper", "--output", "json"]);
+        var request = await ReplyToMoonrakerQuery(listener, payload, deadline.Token);
+        Assert.StartsWith("GET /printer/objects/query?", request[0]);
+        Assert.Contains("print_stats=state,filename,info", request[0]);
+        Assert.Contains("extruder=temperature", request[0]);
+        Assert.DoesNotContain(request, line => line.Contains(bambuCode, StringComparison.Ordinal));
+        var keyHeaders = request.Where(line => line.StartsWith("X-Api-Key:", StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (requiresKey)
+            Assert.Equal(apiKey, Assert.Single(keyHeaders).Split(':', 2)[1].Trim());
+        else
+            Assert.Empty(keyHeaders);
+
+        var status = await command;
+        Assert.True(status.Code == 0, status.Error);
+        using var actual = JsonDocument.Parse(status.Output);
+        string observedAt = actual.RootElement.GetProperty("observedAt").GetString()!;
+        Assert.InRange(DateTimeOffset.ParseExact(observedAt, "O", CultureInfo.InvariantCulture), startedAt, DateTimeOffset.UtcNow);
+        string expected = requiresKey
+            ? $$"""{"printerName":"klipper","source":"lan","observedAt":"{{observedAt}}","state":"printing","jobName":"bracket.gcode","progressPercent":38,"layer":17,"totalLayers":63,"remainingMinutes":null,"nozzleCelsius":217.5,"bedCelsius":59.25}"""
+            : $$"""{"printerName":"klipper","source":"lan","observedAt":"{{observedAt}}","state":"paused","jobName":"bracket.gcode","progressPercent":13,"layer":null,"totalLayers":null,"remainingMinutes":null,"nozzleCelsius":null,"bedCelsius":null}""";
+        using var wanted = JsonDocument.Parse(expected);
+        Assert.True(JsonElement.DeepEquals(wanted.RootElement, actual.RootElement), status.Output);
+        var bambu = await Success("info", "--printerName", "old");
+        Assert.Equal("de210e0e-b0dc-49b2-9f08-a3ceb32741c1", bambu.GetProperty("id").GetString());
+        Assert.Equal("LEGACY123", bambu.GetProperty("deviceId").GetString());
+    }
+
+    [Theory]
+    [InlineData("200 OK", "{\"result\":{\"status\":{}}}", "缺少状态数据")]
+    [InlineData("401 Unauthorized", "{}", "API Key")]
+    public async Task MoonrakerStatusExplainsAnUnavailableOrUnauthorizedPrinter(string httpStatus, string payload, string error)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        await Success("add", "--printerName", "klipper", "--driver", "moonraker", "--via", "lan", "--host", $"http://127.0.0.1:{port}");
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var command = Run("status", "--printerName", "klipper");
+        await ReplyToMoonrakerQuery(listener, payload, deadline.Token, httpStatus);
+
+        var result = await command;
+        Assert.NotEqual(0, result.Code);
+        Assert.Contains(error, result.Error);
+        Assert.Empty(result.Output);
+    }
+
+    private static async Task<List<string>> ReplyToMoonrakerQuery(TcpListener listener, string payload,
+        CancellationToken cancellationToken, string httpStatus = "200 OK")
+    {
+        using var peer = await listener.AcceptTcpClientAsync(cancellationToken);
+        await using var stream = peer.GetStream();
+        using var reader = new StreamReader(stream, leaveOpen: true);
+        var lines = new List<string>();
+        while (await reader.ReadLineAsync(cancellationToken) is { Length: > 0 } line)
+            lines.Add(line);
+
+        var body = Encoding.UTF8.GetBytes(payload);
+        var headers = Encoding.ASCII.GetBytes($"HTTP/1.1 {httpStatus}\r\nContent-Type: application/json\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n");
+        await stream.WriteAsync(headers, cancellationToken);
+        await stream.WriteAsync(body, cancellationToken);
+        return lines;
     }
 
     [Fact]
@@ -133,7 +231,10 @@ public sealed class CliTests : IDisposable
     private Task<(int Code, string Output, string Error)> RunRoot(params string[] args) =>
         RunWithCode(null, args);
 
-    private async Task<(int Code, string Output, string Error)> RunWithCode(string? code, params string[] args)
+    private Task<(int Code, string Output, string Error)> RunWithCode(string? code, params string[] args) =>
+        RunWithCredentials(code, null, args);
+
+    private async Task<(int Code, string Output, string Error)> RunWithCredentials(string? code, string? apiKey, string[] args)
     {
         var start = new ProcessStartInfo("dotnet")
         {
@@ -144,7 +245,9 @@ public sealed class CliTests : IDisposable
         };
         start.Environment["FABER_HOME"] = home.FullName;
         start.Environment.Remove("FABER_BAMBU_ACCESS_CODE");
+        start.Environment.Remove("FABER_MOONRAKER_API_KEY");
         if (code is not null) start.Environment["FABER_BAMBU_ACCESS_CODE"] = code;
+        if (apiKey is not null) start.Environment["FABER_MOONRAKER_API_KEY"] = apiKey;
         start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "faber.dll"));
         foreach (var arg in args) start.ArgumentList.Add(arg);
         using var process = Process.Start(start)!;

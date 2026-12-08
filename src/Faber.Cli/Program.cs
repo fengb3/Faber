@@ -1,13 +1,15 @@
+using Faber;
 using Faber.Registry;
 using Microsoft.Extensions.DependencyInjection;
 using SuperCli;
 
-[assembly: CliDescription("登记本机的 3D 打印机，通过拓竹 LAN 查询打印状态。")]
+[assembly: CliDescription("登记本机的 3D 打印机，通过局域网查询拓竹和 Klipper 打印状态。")]
 
 try
 {
     var builder = CliApplication.CreateBuilder();
-    builder.Services.AddSingleton(_ => new PrinterRegistry());
+    builder.Services.AddSingleton(PrinterDrivers.BuiltIn);
+    builder.Services.AddSingleton<PrinterRegistry>();
     return await builder.Build().RunAsync(args);
 }
 catch (OperationCanceledException)

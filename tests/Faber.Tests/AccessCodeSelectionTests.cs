@@ -1,4 +1,11 @@
+using System.Globalization;
+using System.Text.Json;
+using Faber.Credentials;
+using Faber.Drivers.Bambu;
 using Faber.Registry;
+using Faber.Sdk;
+using Microsoft.Extensions.DependencyInjection;
+using SuperCli;
 
 namespace Faber.Tests;
 
@@ -11,6 +18,7 @@ public sealed class AccessCodeSelectionTests : IDisposable
     private const string Variable = "FABER_BAMBU_ACCESS_CODE";
     private readonly string? original = Environment.GetEnvironmentVariable(Variable);
     private readonly DirectoryInfo home = Directory.CreateTempSubdirectory("faber-code-selection-");
+    private static readonly PrinterAccessCodeInput AccessCodes = PrinterAccessCodeInput.BambuLan;
 
     [Fact]
     public void StatusPrefersTheSelectedPrinterAndFallsBackToTheProcessEnvironment()
@@ -21,9 +29,9 @@ public sealed class AccessCodeSelectionTests : IDisposable
         var second = registry.Add("second", "bambu", "lan", "second.local", "SECOND", "second-test-code");
         var third = registry.Add("third", "bambu", "lan", "third.local", "THIRD");
 
-        Assert.Equal("first-test-code", LanAccessCode.ForStatus(registry, first));
-        Assert.Equal("second-test-code", LanAccessCode.ForStatus(registry, second));
-        Assert.Equal("temporary-test-code", LanAccessCode.ForStatus(registry, third));
+        Assert.Equal("first-test-code", AccessCodes.ReadForStatus(registry.GetSavedAccessCode(first)));
+        Assert.Equal("second-test-code", AccessCodes.ReadForStatus(registry.GetSavedAccessCode(second)));
+        Assert.Equal("temporary-test-code", AccessCodes.ReadForStatus(registry.GetSavedAccessCode(third)));
         Assert.Null(registry.GetSavedAccessCode(third));
     }
 
@@ -36,15 +44,16 @@ public sealed class AccessCodeSelectionTests : IDisposable
         var registry = new PrinterRegistry(home.FullName);
         var printer = registry.Get("old");
         Environment.SetEnvironmentVariable(Variable, null);
-        var error = Assert.Throws<InvalidOperationException>(() => LanAccessCode.ForStatus(registry, printer));
+        var error = Assert.Throws<InvalidOperationException>(() => AccessCodes.ReadForStatus(registry.GetSavedAccessCode(printer)));
         Assert.Contains("printer auth set", error.Message);
         Assert.Contains(Variable, error.Message);
 
         Environment.SetEnvironmentVariable(Variable, "temporary-test-code");
-        Assert.Equal("temporary-test-code", LanAccessCode.ForStatus(registry, printer));
+        Assert.Equal("temporary-test-code", AccessCodes.ReadForStatus(registry.GetSavedAccessCode(printer)));
         Assert.False(File.Exists(Path.Combine(home.FullName, "credentials.json")));
         Assert.Equal(printer, registry.SetAccessCode(printer, "restored-test-code"));
-        Assert.Equal("restored-test-code", LanAccessCode.ForStatus(new PrinterRegistry(home.FullName), printer));
+        var reopened = new PrinterRegistry(home.FullName);
+        Assert.Equal("restored-test-code", AccessCodes.ReadForStatus(reopened.GetSavedAccessCode(printer)));
     }
 
     [Fact]
@@ -55,8 +64,123 @@ public sealed class AccessCodeSelectionTests : IDisposable
         var printer = registry.Add("first", "bambu", "lan", "first.local", "FIRST", "first-test-code");
         File.WriteAllText(Path.Combine(home.FullName, "credentials.json"), "{");
 
-        var error = Assert.Throws<InvalidOperationException>(() => LanAccessCode.ForStatus(registry, printer));
+        var error = Assert.Throws<InvalidOperationException>(() => AccessCodes.ReadForStatus(registry.GetSavedAccessCode(printer)));
         Assert.Contains("credentials.json", error.Message);
+    }
+
+    [Fact]
+    public void StandaloneBambuDriverRequiresACredentialFromTheCaller()
+    {
+        Environment.SetEnvironmentVariable(Variable, "cli-only-test-code");
+        var driver = new BambuLanDriver((_, _, _, _) => Task.FromResult(
+            new PrinterSnapshot("IDLE", null, null, null, null, null, null, null, DateTimeOffset.UtcNow)));
+
+        Assert.Throws<InvalidOperationException>(() =>
+        {
+            _ = driver.ReadStatusAsync(new PrinterConnection("printer.local", "TEST123"), () => null);
+        });
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StatusReadsLegacyRegistrationAndKeepsTheJsonContract(bool hasSavedCode)
+    {
+        const string code = "legacy-test-code";
+        const string serial = "LEGACY123";
+        const string registration = """
+            [{"id":"de210e0e-b0dc-49b2-9f08-a3ceb32741c1","name":"old","driver":"BAMBU","via":"LAN","host":"127.0.0.1","deviceId":"LEGACY123","hasSavedAccessCode":true}]
+            """;
+        string registryPath = Path.Combine(home.FullName, "printers.json");
+        File.WriteAllText(registryPath, registration);
+        var credentials = new PrinterCredentialStore(home.FullName);
+        if (hasSavedCode)
+            credentials.Write(Guid.Parse("de210e0e-b0dc-49b2-9f08-a3ceb32741c1"), code);
+        Environment.SetEnvironmentVariable(Variable, hasSavedCode ? "wrong-fallback-code" : code);
+
+        await using var broker = await BrokerPrinter.StartAsync(serial, code);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var driver = new BambuLanDriver((host, deviceId, accessCode, token) =>
+            BambuLanReader.ReadAsync(host, deviceId, accessCode, broker.Port, [broker.Root], token, TimeSpan.FromSeconds(8)));
+        var drivers = new PrinterDrivers([new(driver, AccessCodes)]);
+        var builder = CliApplication.CreateBuilder();
+        builder.Services.AddSingleton(drivers);
+        builder.Services.AddSingleton(new PrinterRegistry(home.FullName, credentials, drivers));
+        var app = builder.Build();
+
+        using var output = new StringWriter(CultureInfo.InvariantCulture);
+        var previousOutput = Console.Out;
+        Console.SetOut(output);
+        try
+        {
+            var startedAt = DateTimeOffset.UtcNow;
+            var command = app.RunAsync(["printer", "status", "--printerName", "old", "--output", "json"]);
+            var completed = await Task.WhenAny(command, broker.Request.Task).WaitAsync(deadline.Token);
+            if (completed == command)
+                Assert.Fail($"The command exited before requesting status, with code {await command}.");
+
+            await broker.ReportAsync("""
+                {"print":{"command":"push_status","msg":0,"gcode_state":"RUNNING","subtask_name":"bracket","mc_percent":27,"layer_num":17,"total_layer_num":63,"mc_remaining_time":35,"nozzle_temper":217.5}}
+                """, deadline.Token);
+            Assert.Equal(0, await command.WaitAsync(deadline.Token));
+
+            using var actual = JsonDocument.Parse(output.ToString());
+            string observedAt = actual.RootElement.GetProperty("observedAt").GetString()!;
+            Assert.InRange(DateTimeOffset.ParseExact(observedAt, "O", CultureInfo.InvariantCulture), startedAt, DateTimeOffset.UtcNow);
+            using var expected = JsonDocument.Parse($$"""
+                {"printerName":"old","source":"lan","observedAt":"{{observedAt}}","state":"RUNNING","jobName":"bracket","progressPercent":27,"layer":17,"totalLayers":63,"remainingMinutes":35,"nozzleCelsius":217.5,"bedCelsius":null}
+                """);
+            Assert.True(JsonElement.DeepEquals(expected.RootElement, actual.RootElement), output.ToString());
+            Assert.Equal(registration, File.ReadAllText(registryPath));
+        }
+        finally
+        {
+            Console.SetOut(previousOutput);
+        }
+    }
+
+    [Fact]
+    public async Task AnotherDriverDoesNotReceiveTheBambuAccessCode()
+    {
+        Environment.SetEnvironmentVariable(Variable, "bambu-only-test-code");
+        var drivers = new PrinterDrivers([new(new BambuLanDriver(), AccessCodes), new(new TestDriver())]);
+        var registry = new PrinterRegistry(home.FullName, drivers: drivers);
+        var builder = CliApplication.CreateBuilder();
+        builder.Services.AddSingleton(drivers);
+        builder.Services.AddSingleton(registry);
+        var app = builder.Build();
+
+        Assert.Equal(0, await app.RunAsync(["printer", "add", "--printerName", "other", "--driver", "test", "--via", "lan", "--host", "other.local"]));
+        var registered = registry.Get("other");
+        Assert.False(registered.HasSavedAccessCode);
+        Assert.Null(registry.GetSavedAccessCode(registered));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => app.RunAsync(["printer", "auth", "set", "--printerName", "other"]));
+        Assert.Null(registry.GetSavedAccessCode(registered));
+    }
+
+    [Fact]
+    public void DriverValidationFailureCannotReplaceTheRegistry()
+    {
+        var installed = new PrinterDrivers([new(new TestDriver())]);
+        new PrinterRegistry(home.FullName, drivers: installed).Add("other", "test", "lan", "other.local", null);
+        string path = Path.Combine(home.FullName, "printers.json");
+        string original = File.ReadAllText(path);
+        var failing = new PrinterDrivers([new(new TestDriver(() => throw new FileNotFoundException())), new(new BambuLanDriver())]);
+        var registry = new PrinterRegistry(home.FullName, drivers: failing);
+
+        Assert.Throws<IOException>(() => registry.Add("bench", "bambu", "lan", "printer.local", null));
+        Assert.Equal(original, File.ReadAllText(path));
+    }
+
+    private sealed class TestDriver(Action? validate = null) : IPrinterDriver
+    {
+        public string Id => "test";
+        public string Via => "lan";
+
+        public void ValidateConnection(PrinterConnection connection) => validate?.Invoke();
+
+        public Task<PrinterSnapshot> ReadStatusAsync(PrinterConnection connection, Func<string?> readCredential,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 
     public void Dispose()

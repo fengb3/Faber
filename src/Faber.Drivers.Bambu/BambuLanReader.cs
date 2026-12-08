@@ -2,22 +2,23 @@ using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
+using Faber.Sdk;
 using MQTTnet;
 using MQTTnet.Exceptions;
 using MQTTnet.Formatter;
 
-namespace Faber.Lan;
+namespace Faber.Drivers.Bambu;
 
 internal static class BambuLanReader
 {
     private static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(20);
     private static readonly Lazy<X509Certificate2Collection> PrinterRoots = new(LoadPrinterRoots);
 
-    public static Task<PrinterTelemetry> ReadAsync(
+    public static Task<PrinterSnapshot> ReadAsync(
         string host, string deviceId, string accessCode, CancellationToken cancellationToken) =>
         ReadAsync(host, deviceId, accessCode, 8883, PrinterRoots.Value, cancellationToken);
 
-    internal static async Task<PrinterTelemetry> ReadAsync(
+    internal static async Task<PrinterSnapshot> ReadAsync(
         string host, string deviceId, string accessCode, int port, X509Certificate2Collection trustedRoots,
         CancellationToken cancellationToken, TimeSpan? timeout = null)
     {
@@ -49,7 +50,7 @@ internal static class BambuLanReader
         var reports = new BambuReports();
         var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var fullReport = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        PrinterTelemetry? latest = null;
+        PrinterSnapshot? latest = null;
         client.ApplicationMessageReceivedAsync += message =>
         {
             if (message.ApplicationMessage.Topic == reportTopic && !message.ApplicationMessage.Retain)
@@ -130,7 +131,7 @@ internal static class BambuLanReader
     private static X509Certificate2Collection LoadPrinterRoots()
     {
         // Bambu Studio resources/cert/printer.cer includes roots and cross-signed copies.
-        using var stream = typeof(BambuLanReader).Assembly.GetManifestResourceStream("Faber.Lan.printer.cer")
+        using var stream = typeof(BambuLanReader).Assembly.GetManifestResourceStream("Faber.Drivers.Bambu.printer.cer")
             ?? throw new IOException("缺少拓竹打印机根证书。");
         using var reader = new StreamReader(stream);
         var bundle = new X509Certificate2Collection();

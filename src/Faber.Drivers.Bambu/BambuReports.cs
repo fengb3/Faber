@@ -1,19 +1,16 @@
 using System.Buffers;
 using System.Globalization;
 using System.Text.Json;
+using Faber.Sdk;
 
-namespace Faber.Lan;
-
-internal sealed record PrinterTelemetry(
-    string? State, string? JobName, int? ProgressPercent, int? Layer, int? TotalLayers,
-    int? RemainingMinutes, double? NozzleCelsius, double? BedCelsius, DateTimeOffset ObservedAt);
+namespace Faber.Drivers.Bambu;
 
 internal sealed class BambuReports
 {
     private string? subtaskName;
     private string? gcodeFile;
 
-    public PrinterTelemetry? Latest { get; private set; }
+    public PrinterSnapshot? Latest { get; private set; }
     public bool HasFullReport { get; private set; }
 
     public void Merge(ReadOnlySequence<byte> payload, DateTimeOffset receivedAt)
@@ -36,7 +33,7 @@ internal sealed class BambuReports
             var previous = full ? null : Latest;
             subtaskName = ReadString(print, "subtask_name", full ? null : subtaskName);
             gcodeFile = ReadString(print, "gcode_file", full ? null : gcodeFile);
-            Latest = new PrinterTelemetry(
+            Latest = new PrinterSnapshot(
                 ReadString(print, "gcode_state", previous?.State),
                 subtaskName ?? gcodeFile,
                 ReadInt(print, "mc_percent", previous?.ProgressPercent, 100),

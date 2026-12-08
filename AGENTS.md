@@ -2,7 +2,7 @@
 
 ## Project Structure
 
-Faber registers Bambu printers and reads LAN status. In `src/Faber.Cli/`, `Program.cs` starts SuperCli and `PrinterCommands.cs` defines commands. Use `Registry/` for registration, `Credentials/` for access codes, and `Lan/` for MQTT and report parsing. The embedded CA bundle is `Lan/printer.cer`.
+Faber registers Bambu and Klipper printers and reads LAN status. In `src/Faber.Cli/`, `Program.cs` starts SuperCli, `PrinterCommands.cs` defines commands, and `PrinterDrivers.cs` registers printer drivers. Use `Registry/` for registration and `Credentials/` for credential storage. `src/Faber.Sdk/` defines the driver contracts. `src/Faber.Drivers.Bambu/` implements Bambu LAN via MQTT, parses reports, and embeds `printer.cer`. `src/Faber.Drivers.Moonraker/` reads Klipper status through the Moonraker HTTP API.
 
 See `README.md` for usage and `docs/printer-routes.md` for proposals.
 
@@ -10,7 +10,7 @@ See `README.md` for usage and `docs/printer-routes.md` for proposals.
 
 From the root, use .NET 10.
 
-- `dotnet build Faber.slnx` builds both projects.
+- `dotnet build Faber.slnx` builds the solution.
 - `dotnet test tests/Faber.Tests` runs xUnit tests.
 - `python -B -m unittest discover -s tests/release -v` tests release eligibility and hooks (Python 3, Git, PowerShell 7.4+).
 - `dotnet run --project src/Faber.Cli -- printer --help` shows printer commands.

@@ -1,9 +1,8 @@
 using System.Diagnostics;
-using System.Net;
-using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Faber.Credentials;
+using Faber.Sdk;
 
 namespace Faber.Registry;
 
@@ -30,35 +29,33 @@ internal sealed class PrinterRegistry
     private readonly string directory;
     private readonly string filePath;
     private readonly IPrinterCredentialStore credentials;
+    private readonly PrinterDrivers drivers;
 
-    public PrinterRegistry() : this(Environment.GetEnvironmentVariable("FABER_HOME") is { Length: > 0 } home
+    public PrinterRegistry(PrinterDrivers drivers) : this(Environment.GetEnvironmentVariable("FABER_HOME") is { Length: > 0 } home
         ? home
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData,
-            Environment.SpecialFolderOption.DoNotVerify), "Faber"))
+            Environment.SpecialFolderOption.DoNotVerify), "Faber"), drivers: drivers)
     {
     }
 
-    public PrinterRegistry(string directory) : this(directory, new PrinterCredentialStore(directory))
-    {
-    }
-
-    public PrinterRegistry(string directory, IPrinterCredentialStore credentials)
+    public PrinterRegistry(string directory, IPrinterCredentialStore? credentials = null, PrinterDrivers? drivers = null)
     {
         this.directory = Path.GetFullPath(directory);
         filePath = Path.Combine(this.directory, "printers.json");
-        this.credentials = credentials;
+        this.credentials = credentials ?? new PrinterCredentialStore(this.directory);
+        this.drivers = drivers ?? PrinterDrivers.BuiltIn;
     }
 
     public RegisteredPrinter Add(string name, string driver, string via, string host, string? deviceId, string? accessCode = null)
     {
         ValidateName(name);
-        ValidateDriver(driver);
-        ValidateConnection(via, host, deviceId);
+        var backend = drivers.Resolve(driver, via).Driver;
+        backend.ValidateConnection(new PrinterConnection(host, deviceId));
         if (accessCode is not null) ArgumentException.ThrowIfNullOrWhiteSpace(accessCode);
         return WithLock(printers =>
         {
             EnsureAvailable(printers, name);
-            var printer = new RegisteredPrinter(Guid.NewGuid(), name, "bambu", "lan", host, deviceId, accessCode is not null);
+            var printer = new RegisteredPrinter(Guid.NewGuid(), name, backend.Id, backend.Via, host, deviceId, accessCode is not null);
             printers.Add(printer);
             Save(printers, accessCode is null ? null : printer.Id, accessCode);
             return printer;
@@ -117,24 +114,27 @@ internal sealed class PrinterRegistry
         });
     }
 
-    public RegisteredPrinter SetConnection(string name, string via, string host, string? deviceId)
-    {
-        ValidateConnection(via, host, deviceId);
-        return WithLock(printers =>
+    public RegisteredPrinter SetConnection(string name, string via, string host, string? deviceId) =>
+        WithLock(printers =>
         {
             var current = Find(printers, name);
-            bool serialChanged = current.DeviceId is not null && deviceId is not null && current.DeviceId != deviceId;
+            var registration = drivers.Resolve(current.Driver, via);
+            var backend = registration.Driver;
+            var connection = new PrinterConnection(host, deviceId ?? current.DeviceId);
+            backend.ValidateConnection(connection);
+            bool identityChanged = !Names.Equals(current.Via, backend.Via)
+                || (current.DeviceId is not null && current.DeviceId != connection.DeviceId)
+                || (registration.IsSameCredentialEndpoint is { } sameEndpoint && !sameEndpoint(current.Host, connection.Host));
             var updated = current with
             {
-                Via = "lan", Host = host, DeviceId = deviceId ?? current.DeviceId,
-                HasSavedAccessCode = current.HasSavedAccessCode && !serialChanged,
-                ConnectionRevision = serialChanged ? Guid.NewGuid() : current.ConnectionRevision
+                Via = backend.Via, Host = connection.Host, DeviceId = connection.DeviceId,
+                HasSavedAccessCode = current.HasSavedAccessCode && !identityChanged,
+                ConnectionRevision = identityChanged ? Guid.NewGuid() : current.ConnectionRevision
             };
             printers[printers.IndexOf(current)] = updated;
-            Save(printers, current.HasSavedAccessCode && serialChanged ? current.Id : null);
+            Save(printers, current.HasSavedAccessCode && identityChanged ? current.Id : null);
             return updated;
         });
-    }
 
     public RegisteredPrinter Remove(string name) => WithLock(printers =>
     {
@@ -147,7 +147,8 @@ internal sealed class PrinterRegistry
     private static RegisteredPrinter FindUnchangedConnection(List<RegisteredPrinter> printers, RegisteredPrinter expected)
     {
         var current = printers.Find(p => p.Id == expected.Id);
-        if (current is null || current.Host != expected.Host || current.DeviceId != expected.DeviceId ||
+        if (current is null || !Names.Equals(current.Driver, expected.Driver) || !Names.Equals(current.Via, expected.Via) ||
+            current.Host != expected.Host || current.DeviceId != expected.DeviceId ||
             current.ConnectionRevision != expected.ConnectionRevision)
             throw new InvalidOperationException("打印机登记或连接已更改，请确认目标后重试。");
         return current;
@@ -202,7 +203,10 @@ internal sealed class PrinterRegistry
     {
         try
         {
-            using var file = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            using var file = OpenRegistry();
+            if (file is null)
+                return [];
+
             var printers = JsonSerializer.Deserialize<List<RegisteredPrinter>>(file, JsonOptions) ?? throw new JsonException();
             var ids = new HashSet<Guid>();
             var names = new HashSet<string>(Names);
@@ -212,15 +216,11 @@ internal sealed class PrinterRegistry
                     throw new JsonException();
 
                 ValidateName(printer.Name);
-                ValidateDriver(printer.Driver);
-                ValidateConnection(printer.Via, printer.Host, printer.DeviceId);
+                var backend = drivers.Resolve(printer.Driver, printer.Via).Driver;
+                backend.ValidateConnection(new PrinterConnection(printer.Host, printer.DeviceId));
             }
 
             return printers;
-        }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
-        {
-            return [];
         }
         catch (Exception ex) when (ex is JsonException or ArgumentException)
         {
@@ -229,6 +229,18 @@ internal sealed class PrinterRegistry
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             throw new IOException($"无法读取打印机登记文件，请检查权限：{filePath}", ex);
+        }
+    }
+
+    private FileStream? OpenRegistry()
+    {
+        try
+        {
+            return new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
         }
     }
 
@@ -284,41 +296,5 @@ internal sealed class PrinterRegistry
     {
         if (string.IsNullOrWhiteSpace(name) || name != name.Trim() || name.Any(char.IsControl))
             throw new ArgumentException("请输入打印机别名，去掉首尾空白和控制字符。");
-    }
-
-    private static void ValidateDriver(string driver)
-    {
-        if (!Names.Equals(driver, "bambu"))
-            throw new ArgumentException("当前版本的 --driver 仅支持 bambu。");
-    }
-
-    private static void ValidateConnection(string via, string host, string? deviceId)
-    {
-        if (!Names.Equals(via, "lan"))
-            throw new ArgumentException("当前版本的 --via 仅支持 lan。");
-        if (!IsHost(host))
-            throw new ArgumentException("--host 需要 IP 地址或 DNS 主机名，请去掉协议、路径及端口。");
-        if (deviceId is not null && (deviceId.Length == 0 || !deviceId.All(char.IsAsciiLetterOrDigit)))
-            throw new ArgumentException("--device-id 需要打印机序列号，仅接受英文字母和数字。");
-    }
-
-    private static bool IsHost(string host)
-    {
-        if (string.IsNullOrWhiteSpace(host) || host.Length > 254 || host[0] == '[' || host.Any(char.IsWhiteSpace))
-            return false;
-        if (IPAddress.TryParse(host, out var ip))
-        {
-            if (ip.AddressFamily == AddressFamily.InterNetwork)
-                return ip.ToString() == host;
-
-            int zone = host.IndexOf('%');
-            return zone < 0 || (zone < host.Length - 1 &&
-                host[(zone + 1)..].All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.'));
-        }
-
-        string dns = host.EndsWith('.') ? host[..^1] : host;
-        return dns.Length <= 253 && !dns.All(c => char.IsAsciiDigit(c) || c == '.') &&
-            dns.Split('.').All(label => label.Length is >= 1 and <= 63 &&
-                label[0] != '-' && label[^1] != '-' && label.All(c => char.IsAsciiLetterOrDigit(c) || c == '-'));
     }
 }

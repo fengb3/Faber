@@ -7,10 +7,16 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Faber.Cli/Faber.Cli.csproj" />
+    <ProjectReference Include="../../src/Faber.Drivers.Bambu/Faber.Drivers.Bambu.csproj" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
     <PackageReference Include="MQTTnet.Server" Version="5.2.0.1603" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" PrivateAssets="all" />
     <Using Include="Xunit" />
   </ItemGroup>
+  <Target Name="RemoveSuperCliAnalyzers" AfterTargets="ResolveLockFileAnalyzers">
+    <ItemGroup>
+      <Analyzer Remove="@(Analyzer->WithMetadataValue('NuGetPackageId', 'SuperCli'))" />
+    </ItemGroup>
+  </Target>
 </Project>

@@ -1,6 +1,7 @@
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
-using Faber.Lan;
+using Faber.Drivers.Bambu;
+using Faber.Sdk;
 
 namespace Faber.Tests;
 
@@ -31,7 +32,7 @@ public sealed class BrokerReaderTests
 
         var snapshot = await read;
         Assert.InRange(snapshot.ObservedAt, startedAt, DateTimeOffset.UtcNow);
-        Assert.Equal(new PrinterTelemetry("RUNNING", "bracket", 27, 17, 63, 35, 217.5, 59.25, snapshot.ObservedAt), snapshot);
+        Assert.Equal(new PrinterSnapshot("RUNNING", "bracket", 27, 17, 63, 35, 217.5, 59.25, snapshot.ObservedAt), snapshot);
     }
 
     [Theory]

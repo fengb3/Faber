@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Version>0.1.0</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Faber.Sdk/Faber.Sdk.csproj" />
+    <PackageReference Include="MQTTnet" Version="5.2.0.1603" />
+    <EmbeddedResource Include="printer.cer" LogicalName="Faber.Drivers.Bambu.printer.cer" />
+    <InternalsVisibleTo Include="Faber.Tests" />
+  </ItemGroup>
+</Project>

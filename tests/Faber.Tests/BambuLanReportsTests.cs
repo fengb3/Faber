@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Text;
-using Faber.Lan;
+using Faber.Drivers.Bambu;
+using Faber.Sdk;
 using Xunit;
 
 namespace Faber.Tests;
@@ -19,7 +20,7 @@ public sealed class BambuLanReportsTests
         Merge("""{"print":{"command":"push_status","msg":1,"gcode_state":"RUNNING","subtask_name":"bracket","layer_num":"4","total_layer_num":19,"mc_remaining_time":"12","bed_temper":"59.25"}}""", 1);
 
         Assert.False(reports.HasFullReport);
-        Assert.Equal(new PrinterTelemetry("RUNNING", "bracket", 32, 4, 19, 12, 212.5, 59.25, firstReport.AddSeconds(1)), reports.Latest);
+        Assert.Equal(new PrinterSnapshot("RUNNING", "bracket", 32, 4, 19, 12, 212.5, 59.25, firstReport.AddSeconds(1)), reports.Latest);
     }
 
     [Fact]
@@ -29,7 +30,7 @@ public sealed class BambuLanReportsTests
         Merge("""{"print":{"command":"push_status","msg":0,"gcode_state":"IDLE","bed_temper":30}}""", 2);
 
         Assert.True(reports.HasFullReport);
-        Assert.Equal(new PrinterTelemetry("IDLE", null, null, null, null, null, null, 30, firstReport.AddSeconds(2)), reports.Latest);
+        Assert.Equal(new PrinterSnapshot("IDLE", null, null, null, null, null, null, 30, firstReport.AddSeconds(2)), reports.Latest);
     }
 
     [Fact]
@@ -38,7 +39,7 @@ public sealed class BambuLanReportsTests
         Merge("""{"print":{"msg":0,"gcode_state":"PREPARE","subtask_name":"","gcode_file":"cube.gcode","mc_percent":"-1","layer_num":-1,"mc_remaining_time":"4294967295","nozzle_temper":"NaN"}}""");
 
         Assert.True(reports.HasFullReport);
-        Assert.Equal(new PrinterTelemetry("PREPARE", "cube.gcode", null, null, null, null, null, null, firstReport), reports.Latest);
+        Assert.Equal(new PrinterSnapshot("PREPARE", "cube.gcode", null, null, null, null, null, null, firstReport), reports.Latest);
     }
 
     [Theory]

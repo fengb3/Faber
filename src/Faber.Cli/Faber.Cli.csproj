@@ -10,16 +10,17 @@
     <PackageId>Faber.Cli</PackageId>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <Version>0.1.0</Version>
-    <Description>通过局域网查看拓竹打印机状态并管理本机设备登记。</Description>
+    <Description>登记 3D 打印机，通过局域网查询拓竹和 Klipper 打印状态。</Description>
     <SuperCliInstallSkill>false</SuperCliInstallSkill>
   </PropertyGroup>
   <ItemGroup>
     <CompilerVisibleProperty Include="Version" />
     <None Include="../../README.md" Pack="true" PackagePath="/" />
-    <PackageReference Include="SuperCli" Version="0.1.4" />
+    <ProjectReference Include="../Faber.Drivers.Bambu/Faber.Drivers.Bambu.csproj" />
+    <ProjectReference Include="../Faber.Drivers.Moonraker/Faber.Drivers.Moonraker.csproj" />
+    <ProjectReference Include="../Faber.Sdk/Faber.Sdk.csproj" />
+    <PackageReference Include="SuperCli" Version="0.2.0" />
     <PackageReference Include="Latchkey" Version="0.1.0" />
-    <PackageReference Include="MQTTnet" Version="5.2.0.1603" />
-    <EmbeddedResource Include="Lan/printer.cer" LogicalName="Faber.Lan.printer.cer" />
     <InternalsVisibleTo Include="Faber.Tests" />
   </ItemGroup>
 </Project>
