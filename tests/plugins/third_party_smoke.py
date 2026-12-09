@@ -10,7 +10,7 @@ import tempfile
 
 def verify(cli: Path, fixture: Path):
     with tempfile.TemporaryDirectory(prefix="faber-third-party-") as temp:
-        home = Path(temp)
+        home = Path(temp).resolve(strict=True)
         env = dict(os.environ, FABER_HOME=str(home))
         plugin = home / "plugins" / "fixture"
 

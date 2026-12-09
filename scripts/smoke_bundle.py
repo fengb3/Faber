@@ -98,9 +98,11 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="faber-smoke-") as tmp:
         cli = args.executable.resolve(strict=True)
-        bundle = Path(tmp) / "install" if args.bundle else None
+        # A Windows runner can give Python an 8.3 alias while .NET reports the full path.
+        root = Path(tmp).resolve(strict=True)
+        bundle = root / "install" if args.bundle else None
         if bundle:
             shutil.copytree(cli.parent, bundle)
             cli = bundle / cli.name
-        smoke(cli, Path(tmp) / "home", bundle)
+        smoke(cli, root / "home", bundle)
     print("Faber package smoke tests passed.")
