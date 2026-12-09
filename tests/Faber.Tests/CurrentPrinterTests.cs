@@ -10,7 +10,8 @@ public sealed class CurrentPrinterTests
         {
             var registry = ManagedDrivers.Registry(home.FullName);
             registry.Add("bench", "moonraker", "lan", "one.local", null, "old-test-key");
-            var current = new CurrentPrinter(new() { PrinterName = "bench" }, registry, ManagedDrivers.BuiltIn);
+            var current = new CurrentPrinter(registry, ManagedDrivers.BuiltIn);
+            current.Bind(registry.Get("bench"), "moonraker/lan");
             Assert.Equal("one.local", current.GetTarget("moonraker/lan").Connection.Host);
             registry.Remove("bench");
             registry.Add("bench", "moonraker", "lan", "two.local", null, "new-test-key");

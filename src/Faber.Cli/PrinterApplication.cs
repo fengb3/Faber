@@ -15,6 +15,8 @@ internal static class PrinterApplication
         builder.Services.AddScoped<PrinterDrivers>();
         builder.Services.AddScoped<CurrentPrinter>();
         builder.Services.ExportScoped<ICurrentPrinter>(sp => sp.GetRequiredService<CurrentPrinter>());
+        builder.Services.AddScoped<PrinterCommandHost>();
+        builder.Services.ExportScoped<IPrinterCommandHost>(sp => sp.GetRequiredService<PrinterCommandHost>());
         builder.Services.ImportService<IPrinterDriver>();
         return app = builder.Build();
     }

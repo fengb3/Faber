@@ -1,4 +1,4 @@
-"""Exercise a separately packaged service-only driver on an already published host."""
+"""Exercise a separately packaged driver and its registration command on a published host."""
 import argparse
 import json
 import os
@@ -24,28 +24,30 @@ def verify(cli: Path, fixture: Path):
             return json.loads(run(*args, code=code).stdout)
 
         assert data("printer", "status") == []
+        assert "fixture" not in run("printer", "register", "--help").stdout
         shutil.copytree(fixture, plugin)
+        assert "fixture" in run("printer", "register", "--help").stdout
         for name, host in [("beta", "second.local"), ("alpha", "first.local")]:
-            data("printer", "add", "--driver", "fixture", "--via", "lan",
+            data("printer", "register", "fixture",
                  "--printerName", name, "--host", host)
         fleet = data("printer", "status")
         assert [(r["printerName"], r["status"]["jobName"], r["error"]) for r in fleet] == [
             ("alpha", "first.local", None), ("beta", "second.local", None)]
-        data("printer", "add", "--driver", "fixture", "--via", "lan",
+        data("printer", "register", "fixture",
              "--printerName", "slow", "--host", "timeout.local")
         mixed = data("printer", "status", code=1)
         assert mixed[0]["status"]["jobName"] == "first.local" and mixed[1]["error"] is None
         assert mixed[2]["error"]["code"] == "query_failed"
         assert "取消" not in run("printer", "status", "--printerName", "slow", code=1).stderr
         data("printer", "remove", "--printerName", "slow")
-        data("printer", "add", "--driver", "fixture", "--via", "lan",
+        data("printer", "register", "fixture",
              "--printerName", "broken", "--host", "malformed.local")
         malformed = data("printer", "status", code=1)
         assert malformed[0]["error"] is None and malformed[1]["error"] is None
         assert malformed[2]["error"]["code"] == "query_failed"
         data("printer", "remove", "--printerName", "broken")
         env["FABER_FIXTURE_KEY"] = "fixture-key-do-not-print"
-        data("printer", "add", "--driver", "fixture", "--via", "lan",
+        data("printer", "register", "fixture",
              "--printerName", "leaky", "--host", "leak.local")
         assert env["FABER_FIXTURE_KEY"] not in run("printer", "status", "--printerName", "leaky", code=1).stderr
         assert env["FABER_FIXTURE_KEY"] not in run("printer", "status", code=1).stdout
@@ -69,6 +71,7 @@ def verify(cli: Path, fixture: Path):
         assert "fixture/lan" in error and str(plugin) in error and str(duplicate) in error, error
         shutil.rmtree(duplicate)
         shutil.rmtree(plugin)
+        assert "fixture" not in run("printer", "register", "--help").stdout
         result = data("printer", "status", code=1)
         assert all(row["status"] is None and row["error"]["code"] == "driver_unavailable" for row in result)
         data("printer", "rename", "--printerName", "alpha", "--new-name", "old")

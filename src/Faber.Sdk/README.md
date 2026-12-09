@@ -4,6 +4,10 @@
 
 实现 `IPrinterDriver`，通过 `CheckConnection` 离线校验登记参数，通过 `ReadAsync` 返回一次观测。在插件服务注册入口导入 `ICurrentPrinter`，将驱动以 `driver/via` 为 key 导出。品牌命令和驱动服务可以解析同一个 scoped 协议客户端。在实际查询时以该 key 调用 `GetTarget`，需要凭据时再调用 `ReadCredential`。
 
+登记和品牌命令还需导入 `IPrinterCommandHost`。插件在 `printer register` 下声明自己的登记子命令和连接参数，调用 `RegisterAsync` 时传入固定的驱动 key。宿主按该驱动的 `CredentialInput` 读取凭据、保存登记并输出结果。品牌查询命令声明本地 `--printerName` 选项，先调用 `SelectPrinter` 选定本次命令的设备，再通过协议客户端查询。通用状态查询由宿主为每台设备绑定独立的作用域。
+
+使用 SuperCli 0.2.2 时，请在命令方法签名和 XML 参数文档中把打印机别名写作 `printername`（全小写）。框架对选项名的大小写不敏感，用户可以输入 `--printerName`。如果把方法参数写成 `printerName`，框架会生成 `--printer-name`。这个约定仅适用于命令入口，调用 SDK 时仍使用常规的 C# 命名。
+
 驱动只在需要连接设备时读取凭据。异常消息、命令输出、日志和组件载荷中都不能包含访问码、API Key 或认证报文。原生插件与宿主同权限运行，用户应只安装信任的包。
 
 ```csharp

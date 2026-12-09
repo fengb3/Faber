@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Faber.Sdk;
 using SuperCli.Attributes;
 using SuperCli.Exceptions;
 
@@ -9,14 +10,16 @@ namespace Faber.Drivers.Bambu;
 internal partial class BambuCommands
 {
     [Command("ams")]
-    internal partial class AmsCommands(BambuLanDriver driver)
+    internal partial class AmsCommands(BambuLanDriver driver, IPrinterCommandHost host)
     {
         /// <summary>列出当前拓竹打印机报告的 AMS 和槽位。</summary>
-        [Command("list")]
-        public async Task List(CancellationToken cancellationToken)
+        /// <param name="printername">已登记的拓竹打印机别名。</param>
+        [Command("list"), CommandFilter<PrinterNameFilter>]
+        public async Task List(string printername, CancellationToken cancellationToken)
         {
             try
             {
+                host.SelectPrinter(BambuLanDriver.DriverKey, printername);
                 var result = await driver.ListAmsAsync(cancellationToken);
                 Console.WriteLine(JsonSerializer.Serialize(result, BambuJson.Default.AmsList));
             }

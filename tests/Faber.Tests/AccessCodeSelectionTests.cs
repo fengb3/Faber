@@ -146,7 +146,9 @@ public sealed class AccessCodeSelectionTests : IDisposable
         builder.Services.AddKeyedSingleton<IPrinterDriver>("test/lan", new TestDriver());
         await using var app = PrinterApplication.Build(builder);
 
-        Assert.Equal(0, await app.RunAsync(["printer", "add", "--printerName", "other", "--driver", "test", "--via", "lan", "--host", "other.local"]));
+        await using var scope = app.CreateAsyncScope();
+        await scope.ServiceProvider.GetRequiredService<PrinterCommandHost>()
+            .RegisterAsync("test/lan", "other", new("other.local"), false, default);
         var registered = registry.Get("other");
         Assert.False(registered.HasSavedAccessCode);
         Assert.Null(registry.GetSavedAccessCode(registered));

@@ -301,7 +301,7 @@ internal sealed class PrinterRegistry
     private static void ValidateName(string name)
     {
         if (string.IsNullOrWhiteSpace(name) || name != name.Trim() || name.Any(char.IsControl))
-            throw new ArgumentException("请输入打印机别名，去掉首尾空白和控制字符。");
+            throw new ArgumentException("请用 --printerName 指定非空打印机别名，去掉首尾空白和控制字符。");
     }
 }
 

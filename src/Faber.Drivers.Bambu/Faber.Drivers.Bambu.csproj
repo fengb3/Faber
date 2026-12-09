@@ -8,6 +8,7 @@
     <SuperCliInstallSkill>false</SuperCliInstallSkill>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Faber.Cli/PrinterNameFilter.cs" Link="PrinterNameFilter.cs" />
     <ProjectReference Include="../Faber.Sdk/Faber.Sdk.csproj" />
     <PackageReference Include="SuperCli.PluginSdk" Version="[0.2.2]" />
     <PackageReference Include="MQTTnet" Version="5.2.0.1603" />

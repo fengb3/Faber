@@ -11,22 +11,22 @@ Faber 可以登记本机的 3D 打印机，通过局域网读取实时状态和�
 在仓库根目录运行以下命令。将地址和 `YOURSERIAL` 换成打印机的内网 IP 和机身序列号。`--prompt` 在登记时隐藏输入一次机身网络设置中的 LAN 访问码。
 
 ```powershell
-dotnet run --project src/Faber.Cli -- printer add --printerName home --driver bambu --via lan --host 192.168.1.40 --device-id YOURSERIAL --prompt
+dotnet run --project src/Faber.Cli -- printer register bambu --printerName home --host 192.168.1.40 --device-id YOURSERIAL --prompt
 dotnet run --project src/Faber.Cli -- printer status --printerName home
 ```
 
-电脑需要能访问打印机的 TCP 8883 端口。对于已经登记的设备，运行 `printer auth set --printerName home` 即可补录或更新访问码。脚本在运行 `add` 或 `auth set` 前可以通过进程环境变量 `FABER_BAMBU_ACCESS_CODE` 提供访问码。保存成功后即可清除该变量。
+电脑需要能访问打印机的 TCP 8883 端口。对于已经登记的设备，运行 `printer auth set --printerName home` 即可补录或更新访问码。脚本在运行 `printer register bambu` 或 `auth set` 前可以通过进程环境变量 `FABER_BAMBU_ACCESS_CODE` 提供访问码。保存成功后即可清除该变量。
 
 `status` 优先读取该设备已保存的访问码。没有保存过访问码时，可通过上述环境变量完成本次查询。缺少两种来源时，命令立即返回错误。`status`、`rename` 和 `remove` 均无需终端输入。
 
 ### Klipper / Moonraker
 
 ```powershell
-dotnet run --project src/Faber.Cli -- printer add --printerName klipper --driver moonraker --via lan --host 192.168.1.41
+dotnet run --project src/Faber.Cli -- printer register moonraker --printerName klipper --host 192.168.1.41
 dotnet run --project src/Faber.Cli -- printer status --printerName klipper --output json
 ```
 
-`--host` 可填 IP 或主机名，默认连接 HTTP 7125 端口。也可填 `192.168.1.41:7126` 或 `https://klipper.local` 这样的服务根地址。Moonraker 使用地址查找设备，登记时可省略 `--device-id`。
+`--host` 可填 IP 或主机名，默认连接 HTTP 7125 端口。也可填 `192.168.1.41:7126` 或 `https://klipper.local` 这样的服务根地址。Moonraker 使用地址查找设备，登记命令只需别名和地址。
 
 受信任的客户端可直接查询。需要 API Key 时，可在登记时加 `--prompt`，或在设置 `FABER_MOONRAKER_API_KEY` 后运行 `printer auth set --printerName klipper` 保存。查询优先使用已保存的 Key，再读取环境变量。切换 Moonraker 的服务端点后，需要重新保存该端点对应的 Key。同一端点的等价写法会保留 Key。
 
@@ -42,8 +42,8 @@ Moonraker 会在 Klipper 上报层数和温度时填充相应字段。剩余时�
 
 | 命令 | 用途 |
 |---|---|
-| `printer add --printerName home --driver bambu --via lan --host <地址> [--device-id <序列号>] [--prompt]` | 登记打印机，保存环境变量或隐藏输入提供的访问码 |
-| `printer add --printerName klipper --driver moonraker --via lan --host <地址> [--prompt]` | 登记装有 Moonraker 的 Klipper 打印机，可选保存 API Key |
+| `printer register bambu --printerName home --host <地址> [--device-id <序列号>] [--prompt]` | 登记打印机，保存环境变量或隐藏输入提供的访问码 |
+| `printer register moonraker --printerName klipper --host <地址> [--prompt]` | 登记装有 Moonraker 的 Klipper 打印机，可选保存 API Key |
 | `printer auth set --printerName home` | 为已有登记保存或更新访问码或 API Key |
 | `printer list [--driver <驱动>]` | 列出本机登记，可按 `bambu` 或 `moonraker` 筛选 |
 | `printer info --printerName home` | 查看别名、登记 ID、地址和机身序列号 |
@@ -85,7 +85,7 @@ dotnet tool install Faber.Cli --version 0.1.1 --framework net10.0 --add-source .
 
 将同一次发布的原生库、`*.supercli.json` 和随附依赖一起解压到 `~/.faber/plugins/<插件 ID>/`（Windows 为 `%USERPROFILE%\.faber\plugins\<插件 ID>\`）。如果设置了 `FABER_HOME`，则使用 `$FABER_HOME/plugins/<插件 ID>/`。只安装信任的插件，原生库以当前用户的权限运行。插件须匹配 Faber 的 RID 和 SDK 服务契约。
 
-下次运行 `faber --help` 即可查看该插件的品牌命令。通用查询仍使用 `faber printer status --printerName <别名>`。更新或卸载时退出 Faber，替换或移除整个插件目录。插件缺失期间可以 `list`、`info`、`rename` 或 `remove` 原登记，装回兼容插件即可恢复查询。同一驱动 key 或命令不能在用户目录和随包目录中重复安装。
+运行 `faber printer register --help` 可查看已安装插件提供的登记命令，运行 `faber --help` 可查看品牌命令。通用查询仍使用 `faber printer status --printerName <别名>`。更新或卸载时退出 Faber，替换或移除整个插件目录。插件缺失期间可以 `list`、`info`、`rename` 或 `remove` 原登记，装回兼容插件即可恢复查询。同一驱动 key 或命令不能在用户目录和随包目录中重复安装。
 
 ### 编写驱动
 
@@ -93,11 +93,12 @@ dotnet tool install Faber.Cli --version 0.1.1 --framework net10.0 --add-source .
 
 ```csharp
 services.ImportService<ICurrentPrinter>();
+services.ImportService<IPrinterCommandHost>();
 services.AddScoped<AcmeDriver>();
 services.ExportScoped<IPrinterDriver>(
     sp => sp.GetRequiredService<AcmeDriver>(), key: "acme/lan");
 ```
 
-品牌命令可通过构造函数接收同一个 `AcmeDriver`。实际查询时，客户端调用 `ICurrentPrinter.GetTarget("acme/lan")` 取得目标，按需调用 `ReadCredential("acme/lan")`。用 `dotnet publish -c Release -r <rid>` 为各目标分别生成原生库和清单。可从 [Moonraker 注册入口](src/Faber.Drivers.Moonraker/Registration.cs)、[品牌命令](src/Faber.Drivers.Moonraker/MoonrakerCommands.cs)和 [SDK 组件示例](src/Faber.Sdk/README.md)开始。
+插件在 `printer register` 下提供自己的子命令，将别名、连接参数及是否提示输入凭据传给 `IPrinterCommandHost.RegisterAsync`。宿主负责登记和保存凭据。品牌命令通过构造函数接收 `IPrinterCommandHost` 和同一作用域中的 `AcmeDriver`，先调用 `SelectPrinter("acme/lan", printerName)` 绑定本次命令的设备。实际查询时，客户端调用 `ICurrentPrinter.GetTarget("acme/lan")` 取得目标，按需调用 `ReadCredential("acme/lan")`。用 `dotnet publish -c Release -r <rid>` 为各目标分别生成原生库和清单。可从 [Moonraker 注册入口](src/Faber.Drivers.Moonraker/Registration.cs)、[品牌命令](src/Faber.Drivers.Moonraker/MoonrakerCommands.cs)和 [SDK 组件示例](src/Faber.Sdk/README.md)开始。
 
 完整候选命令及后续规划见[打印机路由稿](docs/printer-routes.md)和[路线图](ROADMAP.md)。

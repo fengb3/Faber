@@ -13,6 +13,8 @@ try
         Console.SetOut(new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true });
     if (Console.IsErrorRedirected)
         Console.SetError(new StreamWriter(Console.OpenStandardError()) { AutoFlush = true });
+    if (args.Any(arg => arg is "--help" or "-h" or "-?"))
+        Console.SetOut(new PrinterHelpWriter(Console.Out));
 
     var builder = CliApplication.CreateBuilder();
     builder.Services.AddSingleton(DriverCatalog.Load(builder));

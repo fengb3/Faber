@@ -57,8 +57,7 @@ def smoke(cli, home, bundle):
     with ThreadingHTTPServer(("127.0.0.1", 0), Moonraker) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            run("printer", "add", "--printerName", "desk", "--driver", "moonraker", "--via",
-                "lan", "--host", f"127.0.0.1:{server.server_port}")
+            desk = json.loads(run("printer", "register", "moonraker", "--printerName", "desk", "--host", f"127.0.0.1:{server.server_port}"))
             del env["FABER_MOONRAKER_API_KEY"]
             status = json.loads(run("printer", "status", "--printerName", "desk"))
             assert (status["jobName"], status["progressPercent"]) == ("smoke.gcode", 50)
@@ -67,7 +66,7 @@ def smoke(cli, home, bundle):
             assert "ready" in run("moonraker", "server-info", "--printerName", "desk")
         finally:
             server.shutdown()
-    run("printer", "add", "--driver", "bambu", "--via", "lan", "--host", "localhost",
+    run("printer", "register", "bambu", "--host", "localhost",
         "--printerName", "other")
     assert "--device-id" in run("printer", "status", "--printerName", "other", code=1)
     assert "--device-id" in run("bambu", "ams", "list", "--printerName", "other", code=1)
@@ -84,10 +83,17 @@ def smoke(cli, home, bundle):
         shutil.rmtree(moon)
         assert "server-info" in run("moonraker", "--help")
         shutil.rmtree(user)
+        # Exercise the standalone host as well, with every native driver uninstalled.
+        shutil.rmtree(bundle / "plugins" / "bambu")
         assert json.loads(run("printer", "info", "--printerName", "desk"))["name"] == "desk"
         assert "moonraker/lan" in run("printer", "status", "--printerName", "desk", code=1)
         run("printer", "rename", "--printerName", "desk", "--new-name", "old")
+        key = desk["id"].replace("-", "")
+        credentials = home / "credentials.json"
+        assert json.loads(credentials.read_text(encoding="utf-8"))[key] == "smoke-key"
         run("printer", "remove", "--printerName", "old")
+        assert [p["name"] for p in json.loads(run("printer", "list"))] == ["other"]
+        assert not credentials.exists() or key not in json.loads(credentials.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

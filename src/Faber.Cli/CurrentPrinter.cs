@@ -3,14 +3,15 @@ using Faber.Sdk;
 
 namespace Faber;
 
-internal sealed class CurrentPrinter(PrinterOptions options, PrinterRegistry registry, PrinterDrivers drivers) : ICurrentPrinter
+internal sealed class CurrentPrinter(PrinterRegistry registry, PrinterDrivers drivers) : ICurrentPrinter
 {
     private RegisteredPrinter? selected;
     private readonly object gate = new();
     private readonly HashSet<string> issuedCredentials = new(StringComparer.Ordinal);
 
-    public void Bind(RegisteredPrinter printer)
+    public void Bind(RegisteredPrinter printer, string? expectedDriverKey = null)
     {
+        if (expectedDriverKey is not null) CheckDriver(printer, expectedDriverKey);
         lock (gate)
         {
             if (selected is not null) throw new InvalidOperationException("此作用域已绑定打印机。");
@@ -21,11 +22,16 @@ internal sealed class CurrentPrinter(PrinterOptions options, PrinterRegistry reg
     private RegisteredPrinter Require(string expectedDriverKey)
     {
         RegisteredPrinter printer;
-        lock (gate) printer = selected ??= registry.Get(options.RequireName());
+        lock (gate) printer = selected ?? throw new InvalidOperationException("请先选择本次命令要查询的打印机。");
+        CheckDriver(printer, expectedDriverKey);
+        return printer;
+    }
+
+    private static void CheckDriver(RegisteredPrinter printer, string expectedDriverKey)
+    {
         var key = PrinterDrivers.Key(printer.Driver, printer.Via);
         if (key != expectedDriverKey)
             throw new ArgumentException($"打印机 {printer.Name} 使用 {key}，该命令需要 {expectedDriverKey}。");
-        return printer;
     }
 
     public PrinterTarget GetTarget(string expectedDriverKey)

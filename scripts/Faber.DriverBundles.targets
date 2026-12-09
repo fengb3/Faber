@@ -10,6 +10,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <_FaberDriverInput Include="$(_FaberRoot)src/Faber.Cli/PrinterNameFilter.cs" />
     <_FaberDriver Include="Bambu" Id="bambu" />
     <_FaberDriver Include="Moonraker" Id="moonraker" />
     <_FaberDriverInput Include="$(_FaberRoot)src/Faber.Drivers.*/**/*.cs;$(_FaberRoot)src/Faber.Sdk/**/*.cs;$(_FaberRoot)src/Faber.Drivers.*/**/*.cer"

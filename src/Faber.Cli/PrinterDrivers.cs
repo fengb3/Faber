@@ -29,7 +29,7 @@ internal sealed class PrinterDrivers(IServiceProvider services, DriverCatalog ca
     {
         string key = Key(id, via);
         if (!catalog.Keys.Contains(key) || id.Contains('/') || via.Contains('/'))
-            throw new MissingPrinterDriverException($"未安装打印机驱动 {key}。请安装匹配的插件，或检查 --driver 和 --via。");
+            throw new MissingPrinterDriverException($"未安装打印机驱动 {key}。请安装匹配的插件。");
         return new(id.ToLowerInvariant(), via.ToLowerInvariant(), services.GetRequiredKeyedService<IPrinterDriver>(key));
     }
 }

@@ -9,6 +9,7 @@ internal static partial class PluginServices
     static partial void Configure(IServiceCollection services)
     {
         services.ImportService<ICurrentPrinter>();
+        services.ImportService<IPrinterCommandHost>();
         services.AddScoped<BambuLanDriver>();
         services.ExportScoped<IPrinterDriver>(
             sp => sp.GetRequiredService<BambuLanDriver>(), key: BambuLanDriver.DriverKey);

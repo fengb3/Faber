@@ -6,8 +6,8 @@
 
 ## 怎么读这张表
 
-- **设备范围**　单机命令必须传 `--printerName bench`。发现和列举设备可以省略名称。`status` 和 `watch` 允许用 `--all` 代替单机名，二者互斥。写操作一次指向一台机器。
-- **参数**　方括号表示可选。表中列出每条命令的专用参数，右列给出包含设备参数的完整示例。使用 SuperCli 的显式全局选项保留大小写 `--printerName`。查询结果可加 `--output json` 供脚本读取。文件、槽位、工具和对象 ID 使用对应列表的返回值，`bench` 是设备别名示例。不同示例展示不同机型的能力。
+- **设备范围**　单机命令必须传 `--printerName bench`。发现和列举设备可以省略名称。已实现的 `status` 省略名称时查询所有登记。候选命令 `watch` 拟用 `--all` 选择全部设备。写操作一次指向一台机器。
+- **参数**　方括号表示可选。表中列出每条命令的专用参数，右列给出包含设备参数的完整示例。需要设备名称的命令在自己的选项中使用 `--printerName`。查询结果可加 `--output json` 供脚本读取。文件、槽位、工具和对象 ID 使用对应列表的返回值，`bench` 是设备别名示例。不同示例展示不同机型的能力。
 - **拓竹入口**　**本地** 指 Faber 自己执行。**Hub** 指官方 Fleet Hub 有对应程序接口，需要兼容硬件与授权。**监控** 指官方确认第三方可以获取的基本遥测。**设备** 指厂商定义了该上报数据，可读字段依连接而异。**界面** 指 Studio 或 Handy 有对应操作，CLI 直连仍待按接入方式验证。**机身** 指手册给出了触屏或现场操作入口。同一行有多个入口时，分别适用。
 - **执行结果**　`capabilities` 应给出「可直接执行」「需要官方客户端」「需要到机身」「这台设备不支持」「尚未验证」以及原因。需要用户操作时，命令明确返回待操作状态。请求被设备接受后，`status` 或 `watch` 再反映设备实际上报的变化。
 - **连接方式**　普通云连接适合状态监控。直播、绑定、开印和升级有独立授权条件。Bambu Connect 支持把切片文件交给官方客户端发起打印。Fleet Hub 连接需要相应硬件和授权，国内还有面向合作方的本地 HTTP 服务及 SDK。家庭用户接入一台打印机不应以拥有 Fleet Hub 为前提。[拓竹云接入说明](https://forum.bambulab.com/t/a-postmortem-on-this-weeks-cloud-traffic-anomaly/262567) · [Bambu Connect 说明](https://blog.bambulab.com/updates-and-third-party-integration-with-bambu-connect/) · [拓竹第三方集成项目](https://bambulab.cn/zh-cn/trust-center/collaboration) · [Fleet Hub 开发者中心](https://bambulab.cn/zh-cn/fleet-hub/developer)
@@ -25,18 +25,18 @@
 
 ## 1 设备登记与连接
 
-`--printerName` 是 Faber 本机保存的唯一别名。绑定、解绑是设备侧操作。`add` 和 `remove` 只改变本机登记。`--via` 拟支持 `lan`、`cloud` 和 `fleet-hub`，其中 `lan` 指按机型与授权模式接入局域网。交互录入或从凭据存储读取连接凭据。
+`--printerName` 是 Faber 本机保存的唯一别名。绑定、解绑是设备侧操作。`register` 和 `remove` 只改变本机登记。`--via` 拟支持 `lan`、`cloud` 和 `fleet-hub`，其中 `lan` 指按机型与授权模式接入局域网。交互录入或从凭据存储读取连接凭据。
 
 Fleet Hub 对发现、绑定、解绑和设备改名分别提供接口。云账号绑定可在 Handy 完成。[Fleet Hub API 第 3 章](https://portal.bblmw.cn/fleet-hub/wb76oog4i8k/Bambu%20Fleet%20Hub%20HTTP%20API%20ZH%20v1.0.0.pdf#page=5) · [Handy 版本说明](https://bambulab.cn/zh-cn/app-release-note)
 
 | 路由与专用参数 | 拓竹入口与操作 | 完整调用示例 |
 |---|---|---|
 | `discover` · `[--driver 驱动] [--via 方式] [--host 地址]` | **设备／Hub**　发现可访问的设备，显示机型和设备 ID。Hub 模式通过已授权的 Hub 发现。 | `faber printer discover --driver bambu --via lan` |
-| `add` · `--driver 驱动 --via 方式 [--host 地址] [--device-id ID]` | **本地**　用指定别名登记设备。LAN 需设备地址或发现结果。云连接需设备 ID。Fleet Hub 需 Hub 地址及设备 ID。 | `faber printer add --printerName bench --driver bambu --via lan --host 192.168.1.40` |
+| `register <驱动>` · `--host 地址`，其他选项见子命令帮助 | **本地**　用指定别名登记设备。插件提供登记命令，拓竹可传机身序列号，Moonraker 可指定端口。 | `faber printer register bambu --printerName bench --host 192.168.1.40` |
 | `list` · `[--driver 驱动]` | **本地**　列出已登记设备的别名、机型与连接方式。设备断线时仍保留登记。 | `faber printer list` |
 | `info` | **本地／设备**　查看身份资料、实际设备名、型号、连接方式、上次联系时间和已识别附件。 | `faber printer info --printerName bench` |
 | `connection test` | **设备**　检查当前连接是否能认证、能否读取状态，指出失败环节。 | `faber printer connection test --printerName bench` |
-| `connection set` · `--via 方式 [--host 地址] [--device-id ID]` | **本地**　更新已有设备的接入方式或地址，保留原来的设备身份和任务关联。各模式所需参数与 add 相同。 | `faber printer connection set --printerName bench --via lan --host 192.168.1.41` |
+| `connection set` · `--via 方式 --host 地址 [--device-id ID]` | **本地**　更新已有设备的连接方式和地址。省略设备标识时沿用原值。 | `faber printer connection set --printerName bench --via lan --host 192.168.1.41` |
 | `rename` · `--new-name 新别名` | **本地**　修改 Faber 的设备别名。任务和耗材记录继续关联同一台设备。 | `faber printer rename --printerName bench --new-name workshop` |
 | `device-name set` · `--value 设备名` | **Hub**　修改拓竹设备显示名称。Faber 别名保持独立。 | `faber printer device-name set --printerName bench --value "工作台一号"` |
 | `bind` · `--to 绑定目标` | **Hub／界面**　向已登记连接发起绑定。fleet-hub 对应 Hub 接管，cloud 对应拓竹账号绑定流程。机型要求现场确认时显示所需操作。 | `faber printer bind --printerName bench --to fleet-hub` |
@@ -46,13 +46,13 @@ Fleet Hub 对发现、绑定、解绑和设备改名分别提供接口。云账�
 
 ## 2 状态与告警
 
-`status --all` 把正在打印、空闲、离线和等待清盘的机器列在同一张表里。单机状态包括任务阶段、层数、进度、预计剩余时间和最后更新时间。数据过期时显示时间，设备未上报的数值显示为未知。
+`status` 省略设备名时把正在打印、空闲、离线和等待清盘的机器列在同一张表里。单机状态包括任务阶段、层数、进度、预计剩余时间和最后更新时间。数据过期时显示时间，设备未上报的数值显示为未知。
 
 在支持本地状态上报的机型和固件上，打印机可以保持云连接，Faber 使用内网 IP 和访问码读取进度与温度，Handy 继续可用。机身的「仅局域网」开关控制打印机是否连接云端。Faber 的状态来源按本次实际使用的连接显示。云端监控另受合理用量限制。[本地状态读取与云绑定并用](https://github.com/greghesp/ha-bambulab/blob/main/docs/setup.mdx#bambu-lab-cloud-setup) · [拓竹云端接入说明](https://forum.bambulab.com/t/a-postmortem-on-this-weeks-cloud-traffic-anomaly/262567)
 
 | 路由与专用参数 | 拓竹入口与操作 | 完整调用示例 |
 |---|---|---|
-| `status` · `单机或 --all` | **监控／Hub**　读取状态，显示采集时间和来源（内网直连、拓竹云或 Fleet Hub）。--all 按设备汇总。 | `faber printer status --printerName bench` |
+| `status` · `[--printerName 别名]` | **监控／Hub**　读取状态，显示采集时间和来源（内网直连、拓竹云或 Fleet Hub）。省略别名时按设备汇总。 | `faber printer status --printerName bench` |
 | `watch` · `单机或 --all [--interval 秒]` | **监控／Hub**　持续显示状态变化，示例每 10 秒刷新显示。底层复用订阅或缓存，避免为每次刷新重新连接。 | `faber printer watch --all --interval 10` |
 | `alerts list` | **设备／Hub**　查看当前打印错误与健康管理系统 HMS 告警，返回代码和可用处理动作。 | `faber printer alerts list --printerName bench` |
 | `alerts explain` · `--code 告警码` | **设备／Hub**　查看该 HMS 或错误码的官方含义与处理建议。 | `faber printer alerts explain --printerName bench --code 0300120000020001` |

@@ -8,6 +8,7 @@ internal static partial class PluginServices
     static partial void Configure(IServiceCollection services)
     {
         services.ImportService<ICurrentPrinter>();
+        services.ImportService<IPrinterCommandHost>();
         services.ExportScoped<IPrinterDriver>(sp => new StatusDriver(sp.GetRequiredService<ICurrentPrinter>()), key: "fixture/lan");
     }
 }
