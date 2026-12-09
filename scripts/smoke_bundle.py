@@ -70,6 +70,9 @@ def smoke(cli, home, bundle):
     run("printer", "add", "--driver", "bambu", "--via", "lan", "--host", "localhost",
         "--printerName", "other")
     assert "--device-id" in run("printer", "status", "--printerName", "other", code=1)
+    assert "--device-id" in run("bambu", "ams", "list", "--printerName", "other", code=1)
+    mismatch = run("bambu", "ams", "list", "--printerName", "desk", code=1)
+    assert "moonraker/lan" in mismatch and "bambu/lan" in mismatch, mismatch
     if bundle:
         # All changes here are made to the temporary copy of the install.
         moon = bundle / "plugins" / "moonraker"
