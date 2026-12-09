@@ -1,0 +1,16 @@
+using Faber.Drivers.Bambu;
+using Faber.Sdk;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace SuperCli;
+
+internal static partial class PluginServices
+{
+    static partial void Configure(IServiceCollection services)
+    {
+        services.ImportService<ICurrentPrinter>();
+        services.AddScoped<BambuLanDriver>();
+        services.ExportScoped<IPrinterDriver>(
+            sp => sp.GetRequiredService<BambuLanDriver>(), key: BambuLanDriver.DriverKey);
+    }
+}

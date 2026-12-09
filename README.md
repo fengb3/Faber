@@ -1,8 +1,10 @@
 # Faber CLI
 
-Faber 可以在本机登记拓竹和 Klipper 打印机，通过局域网读取实时状态。命令行使用 .NET 10 和 SuperCli。
+Faber 可以登记本机的 3D 打印机，通过局域网读取实时状态和部件信息。每个平台的安装包均附带拓竹 LAN 和 Klipper / Moonraker 两个驱动，也可以安装第三方驱动。
 
 ## 从源码运行
+
+使用 .NET 10 SDK 和本机的 [Native AOT 构建工具](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites)。首次运行或测试会编译两个原生插件，后续构建复用未变化的产物。
 
 ### 拓竹 LAN
 
@@ -32,7 +34,9 @@ Moonraker 会在 Klipper 上报层数和温度时填充相应字段。剩余时�
 
 ### 状态输出
 
-默认输出 JSON，支持 `--output markdown`。状态包含实际采集时间、来源 `lan`、打印状态、任务名、进度、层数、预计剩余分钟以及喷嘴和热床温度。设备未上报的值显示为 JSON `null`。查询失败时，错误信息写到标准错误，命令返回非零退出码。
+默认输出 JSON，支持 `--output markdown`。指定 `--printerName` 时返回单台设备的采集时间、来源、打印状态、任务名、进度、层数、预计剩余分钟以及喷嘴和热床温度。设备未上报的值为 `null`。单机查询失败时，错误信息写到标准错误，命令返回非零退出码。
+
+省略设备名时，`faber printer status` 按别名返回所有登记，每项包含 `printerName`、`status` 和 `error`。没有登记时返回 `[]`。全部成功返回 0，有设备失败仍输出其余设备的结果，并返回 1。相机拍照、直播和持续监看进度保留在[后续路线图](ROADMAP.md)。
 
 ## 本机登记
 
@@ -47,6 +51,10 @@ Moonraker 会在 Klipper 上报层数和温度时填充相应字段。剩余时�
 | `printer rename --printerName home --new-name bench` | 修改别名，保留登记 ID |
 | `printer remove --printerName bench` | 清除该设备已保存的凭据并删除本机登记 |
 | `printer status --printerName home` | 认证并读取当前状态 |
+| `printer status` | 逐台查询登记，返回各自的状态或错误。任一台失败时，仍输出其他设备的结果，并返回非零退出码 |
+| `printer inspect --printerName home [--section toolheads]` | 查看观测到的部件、关系和范围完整性，默认查询 `toolheads` 和 `feeders` |
+| `bambu ams list --printerName home` | 读取拓竹打印机报告的 AMS 和槽位 |
+| `moonraker server-info --printerName klipper` | 读取 Moonraker 版本和 Klipper 连接状态 |
 
 ### 数据保存在何处
 
@@ -60,13 +68,36 @@ Moonraker 会在 Klipper 上报层数和温度时填充相应字段。剩余时�
 
 ## 打包和安装
 
-以下操作在仓库内生成 NuGet 工具包和可执行命令。
+下载或构建与平台对应的原生主包（`win-x64`、`linux-x64` 或 `osx-arm64`），将整个压缩包解压到同一目录。可执行文件和 `plugins/` 需保持相邻。在解压目录内，Windows 运行 `.\faber.exe printer --help`，Linux 和 macOS 运行 `./faber printer --help`。无需另行安装 .NET 运行时。升级时将新版本解压到新目录，切换可执行文件即可。已有登记和凭据保留在原处。
+
+在对应平台从源码构建本地分发包，需要 Python 3、.NET 10 SDK 和 Native AOT 构建工具。在 Windows x64 上可运行下列命令。Linux 或 macOS 将 `win-x64` 换成本机 RID。
 
 ```powershell
 dotnet test tests/Faber.Tests
-dotnet pack src/Faber.Cli -c Release -o artifacts/packages
-dotnet tool update Faber.Cli --version 0.1.0 --allow-downgrade --source ./artifacts/packages --tool-path ./artifacts/tools
-.\artifacts\tools\faber.exe printer --help
+python -B scripts/publish_bundle.py --rid win-x64 --verify
+dotnet tool install Faber.Cli --version 0.1.1 --add-source ./artifacts/release/win-x64/packages --tool-path ./artifacts/tools
+.\artifacts\tools\faber printer --help
 ```
+
+脚本在 `artifacts/release/<rid>/` 输出 ZIP（Windows）或 tar.gz（Linux、macOS）。其中的 `packages/` 包含 `Faber.Sdk`、.NET tool 索引包 `Faber.Cli` 和对应的 `Faber.Cli.<rid>` 实现包。工具安装需要 .NET 10 SDK 和本机对应的实现包。三个平台的包进入同一包源后，一个 `dotnet tool install Faber.Cli` 命令即可按平台选择。已有安装使用 `dotnet tool update`。构建和验证不会向任何包源发布。
+
+## 安装第三方驱动
+
+将同一次发布的原生库、`*.supercli.json` 和随附依赖一起解压到 `~/.faber/plugins/<插件 ID>/`（Windows 为 `%USERPROFILE%\.faber\plugins\<插件 ID>\`）。如果设置了 `FABER_HOME`，则使用 `$FABER_HOME/plugins/<插件 ID>/`。只安装信任的插件，原生库以当前用户的权限运行。插件须匹配 Faber 的 RID 和 SDK 服务契约。
+
+下次运行 `faber --help` 即可查看该插件的品牌命令。通用查询仍使用 `faber printer status --printerName <别名>`。更新或卸载时退出 Faber，替换或移除整个插件目录。插件缺失期间可以 `list`、`info`、`rename` 或 `remove` 原登记，装回兼容插件即可恢复查询。同一驱动 key 或命令不能在用户目录和随包目录中重复安装。
+
+### 编写驱动
+
+插件项目面向 `net10.0`，设置 `PublishAot=true`，引用 `Faber.Sdk` 0.1.1 和 `SuperCli.PluginSdk` 0.2.2。实现 `IPrinterDriver` 后，在 `SuperCli.PluginServices.Configure` 中注册客户端。以下代码用 `AcmeDriver` 演示 `acme/lan` 的按设备作用域注册。
+
+```csharp
+services.ImportService<ICurrentPrinter>();
+services.AddScoped<AcmeDriver>();
+services.ExportScoped<IPrinterDriver>(
+    sp => sp.GetRequiredService<AcmeDriver>(), key: "acme/lan");
+```
+
+品牌命令可通过构造函数接收同一个 `AcmeDriver`。实际查询时，客户端调用 `ICurrentPrinter.GetTarget("acme/lan")` 取得目标，按需调用 `ReadCredential("acme/lan")`。用 `dotnet publish -c Release -r <rid>` 为各目标分别生成原生库和清单。可从 [Moonraker 注册入口](src/Faber.Drivers.Moonraker/Registration.cs)、[品牌命令](src/Faber.Drivers.Moonraker/MoonrakerCommands.cs)和 [SDK 组件示例](src/Faber.Sdk/README.md)开始。
 
 完整候选命令及后续规划见[打印机路由稿](docs/printer-routes.md)和[路线图](ROADMAP.md)。

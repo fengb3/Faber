@@ -12,6 +12,35 @@ public sealed class CliTests : IDisposable
     private readonly DirectoryInfo home = Directory.CreateTempSubdirectory("faber-cli-");
 
     [Fact]
+    public async Task EmptyFleetReturnsAnEmptyArray() =>
+        Assert.Empty((await Success("status")).EnumerateArray());
+
+    [Fact]
+    public async Task ExplicitEmptyPrinterNameDoesNotQueryTheWholeFleet()
+    {
+        var response = await Run("status", "--printerName", "");
+        Assert.NotEqual(0, response.Code);
+        Assert.Contains("--printerName", response.Error);
+        Assert.Empty(response.Output);
+    }
+
+    [Fact]
+    public async Task RemovedDriverDoesNotPreventManagingItsRegistration()
+    {
+        File.WriteAllText(Path.Combine(home.FullName, "printers.json"), """
+            [{"id":"de210e0e-b0dc-49b2-9f08-a3ceb32741c1","name":"desk","driver":"absent","via":"lan","host":"offline"}]
+            """);
+        Assert.Equal("desk", (await Success("info", "--printerName", "desk")).GetProperty("name").GetString());
+        var fleet = await Run("status");
+        Assert.Equal(1, fleet.Code);
+        using var json = JsonDocument.Parse(fleet.Output);
+        Assert.Equal("driver_unavailable", json.RootElement[0].GetProperty("error").GetProperty("code").GetString());
+        await Success("rename", "--printerName", "desk", "--new-name", "old");
+        await Success("remove", "--printerName", "old");
+        Assert.Empty((await Success("list")).EnumerateArray());
+    }
+
+    [Fact]
     public async Task VersionMatchesTheBuiltCli()
     {
         var result = await RunRoot("--version");
@@ -209,10 +238,13 @@ public sealed class CliTests : IDisposable
         return document.RootElement.TryGetProperty(id.ToString("N"), out var code) ? code.GetString() : null;
     }
 
-    [Fact]
-    public async Task SingleDeviceCommandsRequireNamedTarget()
+    [Theory]
+    [InlineData("info")]
+    [InlineData("inspect")]
+    [InlineData("remove")]
+    public async Task SingleDeviceCommandsRequireNamedTarget(string command)
     {
-        var result = await Run("status");
+        var result = await Run(command);
         Assert.NotEqual(0, result.Code);
         Assert.Contains("--printerName", result.Error);
     }

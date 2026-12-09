@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <PublishAot>true</PublishAot>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -7,20 +8,19 @@
     <AssemblyName>faber</AssemblyName>
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>faber</ToolCommandName>
+    <ToolPackageRuntimeIdentifiers>win-x64;linux-x64;osx-arm64</ToolPackageRuntimeIdentifiers>
     <PackageId>Faber.Cli</PackageId>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <Version>0.1.0</Version>
+    <Version>0.1.1</Version>
     <Description>登记 3D 打印机，通过局域网查询拓竹和 Klipper 打印状态。</Description>
     <SuperCliInstallSkill>false</SuperCliInstallSkill>
   </PropertyGroup>
   <ItemGroup>
     <CompilerVisibleProperty Include="Version" />
     <None Include="../../README.md" Pack="true" PackagePath="/" />
-    <ProjectReference Include="../Faber.Drivers.Bambu/Faber.Drivers.Bambu.csproj" />
-    <ProjectReference Include="../Faber.Drivers.Moonraker/Faber.Drivers.Moonraker.csproj" />
     <ProjectReference Include="../Faber.Sdk/Faber.Sdk.csproj" />
-    <PackageReference Include="SuperCli" Version="0.2.0" />
-    <PackageReference Include="Latchkey" Version="0.1.0" />
+    <PackageReference Include="SuperCli" Version="[0.2.2]" />
     <InternalsVisibleTo Include="Faber.Tests" />
   </ItemGroup>
+  <Import Project="../../scripts/Faber.DriverBundles.targets" />
 </Project>

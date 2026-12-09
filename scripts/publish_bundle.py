@@ -1,0 +1,113 @@
+"""Build the native CLI bundle, matching .NET tool packages and driver SDK on this platform."""
+import argparse
+import hashlib
+from pathlib import Path
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+
+ROOT = Path(__file__).resolve().parents[1]
+CLI = ROOT / "src/Faber.Cli/Faber.Cli.csproj"
+SDK = ROOT / "src/Faber.Sdk/Faber.Sdk.csproj"
+SUPPORTED = ("win-x64", "linux-x64", "osx-arm64")
+
+
+def run(*args, env=None):
+    print("+", *args, flush=True)
+    subprocess.run(args, cwd=ROOT, env=env, check=True)
+
+
+def current_rid():
+    system = {"Windows": "win", "Linux": "linux", "Darwin": "osx"}.get(platform.system())
+    machine = platform.machine().lower()
+    arch = {"amd64": "x64", "x86_64": "x64", "aarch64": "arm64"}.get(machine, machine)
+    return f"{system}-{arch}"
+
+
+def publish_test_driver(rid, feed, version, temp):
+    # Only the SDK under test comes from the release feed. The native host and both
+    # official drivers restored the fixture's upstream dependencies on this machine.
+    result = subprocess.check_output(["dotnet", "nuget", "locals", "global-packages", "--list",
+                                      "--force-english-output"], cwd=ROOT, text=True)
+    global_packages = Path(result.split("global-packages: ", 1)[1].strip()).resolve()
+    config = ET.Element("configuration")
+    sources = ET.SubElement(config, "packageSources")
+    ET.SubElement(sources, "clear")
+    mapping = ET.SubElement(config, "packageSourceMapping")
+    for key, path, pattern in (("release", feed, "Faber.Sdk"), ("upstream", global_packages, "*")):
+        ET.SubElement(sources, "add", key=key, value=str(path))
+        ET.SubElement(ET.SubElement(mapping, "packageSource", key=key), "package", pattern=pattern)
+    config_path = temp / "author.config"
+    ET.ElementTree(config).write(config_path, encoding="utf-8", xml_declaration=True)
+    fixture = temp / "status-plugin"
+    cache = temp / "author-cache"
+    run("dotnet", "publish", ROOT / "tests/fixtures/StatusPlugin", "-c", "Release", "-r", rid,
+        f"-p:RestoreConfigFile={config_path}", "--artifacts-path", temp / "fixture-build", "-o", fixture,
+        env={**os.environ, "NUGET_PACKAGES": str(cache)})
+    restored = cache / "faber.sdk" / version / f"faber.sdk.{version}.nupkg"
+    built = feed / f"Faber.Sdk.{version}.nupkg"
+    if hashlib.sha256(restored.read_bytes()).digest() != hashlib.sha256(built.read_bytes()).digest():
+        raise RuntimeError("The third-party driver did not consume the freshly built Faber.Sdk package.")
+    return fixture
+
+
+def build(rid, output, verify):
+    if rid != current_rid():
+        raise SystemExit(f"Native AOT release for {rid} must run on that platform (current {current_rid()}).")
+    version = ET.parse(CLI).findtext("PropertyGroup/Version")
+    exe = "faber.exe" if rid.startswith("win-") else "faber"
+    feed = output / "packages"
+    feed.mkdir(parents=True, exist_ok=True)
+    intermediates = ROOT / "artifacts" / "bundle-build" / rid
+    common = ("-c", "Release", "--artifacts-path", intermediates, "-o", feed)
+    with tempfile.TemporaryDirectory(prefix="faber-publish-") as tmp:
+        temp = Path(tmp)
+        publish = temp / "bundle"
+        # The SDK packs the content of PublishDir. Archive exactly that native installation.
+        run("dotnet", "pack", CLI, *common, "-r", rid, f"-p:PublishDir={publish}{os.sep}",
+            "-p:DebugType=none")
+        run("dotnet", "pack", CLI, *common, "-p:FaberBuildPlugins=false")
+        run("dotnet", "pack", SDK, *common)
+        for package in (f"Faber.Cli.{rid}", "Faber.Cli", "Faber.Sdk"):
+            if not (feed / f"{package}.{version}.nupkg").is_file():
+                raise RuntimeError(f"Missing {package} package")
+        for brand in ("bambu", "moonraker"):
+            if not list((publish / "plugins" / brand).glob("*.supercli.json")):
+                raise RuntimeError(f"Missing {brand} manifest in native publication")
+        archive = shutil.make_archive(str(output / f"faber-{version}-{rid}"),
+                                      "zip" if rid.startswith("win-") else "gztar", publish)
+        print(f"Bundle: {archive}", flush=True)
+        if verify:
+            unpacked = temp / "unpacked"
+            shutil.unpack_archive(archive, unpacked)
+            smoke = ROOT / "scripts/smoke_bundle.py"
+            run(sys.executable, "-B", smoke, unpacked / exe, "--bundle")
+            tools = temp / "installed-tools"
+            config = temp / "NuGet.Config"
+            config.write_text("<configuration><packageSources><clear/></packageSources></configuration>",
+                              encoding="utf-8")
+            run("dotnet", "tool", "install", "Faber.Cli", "--version", version, "--tool-path", tools,
+                "--configfile", config, "--add-source", feed,
+                env={**os.environ, "NUGET_PACKAGES": str(temp / "nuget-cache")})
+            # A native .NET 10 tool can be launched through faber.cmd on Windows.
+            launcher = shutil.which("faber", path=str(tools))
+            if not launcher:
+                raise RuntimeError(f"dotnet tool install did not create a faber launcher in {tools}")
+            run(sys.executable, "-B", smoke, launcher)
+            fixture = publish_test_driver(rid, feed, version, temp)
+            run(sys.executable, "-B", ROOT / "tests/plugins/third_party_smoke.py", unpacked / exe, fixture)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--rid", choices=SUPPORTED, default=current_rid())
+    parser.add_argument("--output", type=Path, help="default: artifacts/release/<rid>")
+    parser.add_argument("--verify", action="store_true", help="also run the archive and a fresh tool installation")
+    opts = parser.parse_args()
+    if opts.rid not in SUPPORTED:
+        parser.error(f"No release bundle configured for {opts.rid}")
+    build(opts.rid, (opts.output or ROOT / "artifacts/release" / opts.rid).resolve(), opts.verify)

@@ -77,7 +77,7 @@ internal sealed class PrinterCredentialStore(string directory) : IPrinterCredent
             {
                 using (file)
                 {
-                    JsonSerializer.Serialize(file, codes);
+                    JsonSerializer.Serialize(file, codes, Registry.RegistryJson.Default.DictionaryStringString);
                     file.Flush(flushToDisk: true);
                 }
 

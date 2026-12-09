@@ -4,8 +4,13 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <PackageId>Faber.Sdk</PackageId>
-    <Version>0.1.0</Version>
-    <Description>Shared contracts for Faber printer drivers.</Description>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <Version>0.1.1</Version>
+    <IsAotCompatible>true</IsAotCompatible>
+    <Description>Service contracts and component snapshots for native Faber printer driver plugins.</Description>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
+  <ItemGroup>
+    <None Update="README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
 </Project>

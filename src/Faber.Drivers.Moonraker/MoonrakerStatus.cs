@@ -5,7 +5,7 @@ namespace Faber.Drivers.Moonraker;
 
 internal static class MoonrakerStatus
 {
-    public static PrinterSnapshot Parse(JsonElement response, DateTimeOffset observedAt)
+    public static PrintStatus Parse(JsonElement response)
     {
         var status = Property(Property(response, "result"), "status");
         if (status.ValueKind != JsonValueKind.Object || !status.EnumerateObject().MoveNext())
@@ -17,16 +17,15 @@ internal static class MoonrakerStatus
         string? state = klipperState is not (null or "ready") ? klipperState : Text(print, "state") ?? klipperState;
         int? progress = Progress(Property(status, "display_status")) ?? Progress(Property(status, "virtual_sdcard"));
 
-        return new PrinterSnapshot(state, Text(print, "filename"), progress,
+        return new PrintStatus(state, Text(print, "filename"), progress,
             Count(layerInfo, "current_layer"), Count(layerInfo, "total_layer"), RemainingMinutes: null,
-            Number(Property(status, "extruder"), "temperature"), Number(Property(status, "heater_bed"), "temperature"),
-            observedAt);
+            Number(Property(status, "extruder"), "temperature"), Number(Property(status, "heater_bed"), "temperature"));
     }
 
-    private static JsonElement Property(JsonElement parent, string name) =>
+    internal static JsonElement Property(JsonElement parent, string name) =>
         parent.ValueKind == JsonValueKind.Object && parent.TryGetProperty(name, out var value) ? value : default;
 
-    private static string? Text(JsonElement parent, string name) =>
+    internal static string? Text(JsonElement parent, string name) =>
         Property(parent, name) is { ValueKind: JsonValueKind.String } value
             && value.GetString() is { } text && !string.IsNullOrWhiteSpace(text) ? text : null;
 
@@ -34,7 +33,7 @@ internal static class MoonrakerStatus
         Property(parent, name) is { ValueKind: JsonValueKind.Number } value
             && value.TryGetInt32(out int count) && count >= 0 ? count : null;
 
-    private static double? Number(JsonElement parent, string name) =>
+    internal static double? Number(JsonElement parent, string name) =>
         Property(parent, name) is { ValueKind: JsonValueKind.Number } value
             && value.TryGetDouble(out double number) && double.IsFinite(number) ? number : null;
 

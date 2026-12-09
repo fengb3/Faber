@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Faber.Cli/Faber.Cli.csproj" />
+    <ProjectReference Include="../../src/Faber.Drivers.Moonraker/Faber.Drivers.Moonraker.csproj" />
     <ProjectReference Include="../../src/Faber.Drivers.Bambu/Faber.Drivers.Bambu.csproj" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
     <PackageReference Include="MQTTnet.Server" Version="5.2.0.1603" />

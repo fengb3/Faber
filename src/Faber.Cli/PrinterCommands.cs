@@ -1,3 +1,6 @@
+using Microsoft.Extensions.DependencyInjection;
+using SuperCli.Exceptions;
+using SuperCli.Plugins;
 using Faber.Registry;
 using Faber.Sdk;
 using SuperCli;
@@ -10,7 +13,7 @@ internal sealed class PrinterOptions
 {
     /// <summary>本机登记的打印机别名。</summary>
     [Option("--printerName")]
-    public string PrinterName { get; set; } = "";
+    public string? PrinterName { get; set; }
 
     public string RequireName() => !string.IsNullOrWhiteSpace(PrinterName)
         ? PrinterName : throw new ArgumentException("请用 --printerName 指定已登记或要新增的打印机别名。");
@@ -18,7 +21,8 @@ internal sealed class PrinterOptions
 
 /// <summary>管理打印机的本机登记，读取局域网打印状态。</summary>
 [Command("printer")]
-internal partial class PrinterCommands(PrinterOptions options, PrinterRegistry registry, PrinterDrivers drivers, IOutputFormatter output)
+internal partial class PrinterCommands(PrinterOptions options, PrinterRegistry registry, PrinterDrivers drivers, IOutputFormatter output,
+    Func<PluginServiceScope> createScope)
 {
     /// <summary>登记打印机。可从 FABER_BAMBU_ACCESS_CODE、FABER_MOONRAKER_API_KEY 或终端输入保存对应驱动的凭据。</summary>
     /// <param name="driver">打印机驱动。拓竹使用 bambu，Klipper 使用 moonraker。</param>
@@ -69,17 +73,70 @@ internal partial class PrinterCommands(PrinterOptions options, PrinterRegistry r
     /// <example>printer status --printerName bench --output json</example>
     [Command("status")]
     [CommandFilter<NoExtraArguments>]
-    public async Task Status(CancellationToken cancellationToken)
+    public async Task<int> Status(CancellationToken cancellationToken)
+    {
+        if (options.PrinterName is not null)
+        {
+            var printer = registry.Get(options.RequireName());
+            var observation = await Read(printer, ["status"], cancellationToken);
+            Console.WriteLine(output.Serialize(ObservationOutput.Status(printer, observation)));
+            return 0;
+        }
+
+        var items = new List<FleetItem>();
+        foreach (var printer in registry.List())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                var observation = await Read(printer, ["status"], cancellationToken);
+                items.Add(new(printer.Name, ObservationOutput.Status(printer, observation), null));
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException
+                or TimeoutException or PluginServiceException or System.Text.Json.JsonException)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                items.Add(new(printer.Name, null, new(ex is MissingPrinterDriverException ? "driver_unavailable" : "query_failed",
+                    ex is PluginServiceException service ? service.Reason : ex.Message)));
+            }
+        }
+        ObservationOutput.Fleet(items, output);
+        return items.Any(i => i.Error is not null) ? 1 : 0;
+    }
+
+    /// <summary>读取驱动观测到的部件和组件。</summary>
+    /// <param name="section">只查询指定范围。默认查询 toolheads 和 feeders。</param>
+    [Command("inspect")]
+    public async Task Inspect(CancellationToken cancellationToken, string section = "")
     {
         var printer = registry.Get(options.RequireName());
-        var registration = drivers.Resolve(printer.Driver, printer.Via);
-        var driver = registration.Driver;
-        var data = await driver.ReadStatusAsync(new PrinterConnection(printer.Host, printer.DeviceId),
-            () => registration.ReadCredential(registry.GetSavedAccessCode(printer)), cancellationToken);
-        var status = new PrinterStatus(printer.Name, driver.Via, data.ObservedAt.ToString("O"), data.State,
-            data.JobName, data.ProgressPercent, data.Layer, data.TotalLayers, data.RemainingMinutes,
-            data.NozzleCelsius, data.BedCelsius);
-        Console.WriteLine(output.Serialize(status));
+        var observation = await Read(printer, section.Length == 0 ? ["toolheads", "feeders"] : [section], cancellationToken);
+        ObservationOutput.Inspect(observation, output);
+    }
+
+    private async Task<PrinterObservation> Read(RegisteredPrinter printer, string[] sections, CancellationToken token)
+    {
+        await using var scope = createScope();
+        var provider = scope.ServiceProvider;
+        using var call = PluginApplicationSession.EnterLocalCommand(provider);
+        var current = provider.GetRequiredService<CurrentPrinter>();
+        current.Bind(printer);
+        var registration = provider.GetRequiredService<PrinterDrivers>().Resolve(printer.Driver, printer.Via);
+        try
+        {
+            var observation = await registration.Driver.ReadAsync(new(sections), token);
+            token.ThrowIfCancellationRequested();
+            ObservationValidation.Check(observation, sections);
+            return observation;
+        }
+        catch (PluginServiceException ex)
+        {
+            throw new InvalidOperationException(current.SafeError(ex.Reason), ex);
+        }
+        catch (OperationCanceledException ex) when (!token.IsCancellationRequested)
+        {
+            throw new IOException("驱动提前结束了读取，请检查打印机连接或稍后重试。", ex);
+        }
     }
 
     private static string? Optional(string value) => value.Length == 0 ? null : value;
@@ -114,7 +171,7 @@ internal partial class PrinterCommands(PrinterOptions options, PrinterRegistry r
     }
 }
 
-// SuperCli 0.1.4 skips its argument parser for commands with no local options.
+// Keep the no-extra-arguments guarantee for commands with no local options.
 internal sealed class NoExtraArguments : ICommandFilter
 {
     public Task HandleAsync(CommandExecuteContext context, Func<CommandExecuteContext, Task> next)

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
@@ -5,9 +6,11 @@ using Faber.Sdk;
 
 namespace Faber.Drivers.Moonraker;
 
-public sealed class MoonrakerDriver : IPrinterDriver
+public sealed class MoonrakerDriver(ICurrentPrinter current) : IPrinterDriver
 {
-    private const string StatusQuery = "printer/objects/query?print_stats=state,filename,info&display_status=progress"
+    public const string DriverKey = "moonraker/lan";
+    private const string Query = "printer/objects/query?";
+    private const string StatusFields = "print_stats=state,filename,info&display_status=progress"
         + "&virtual_sdcard=progress&extruder=temperature&heater_bed=temperature&webhooks=state";
 
     private static readonly HttpClient Client = new(new SocketsHttpHandler
@@ -20,25 +23,83 @@ public sealed class MoonrakerDriver : IPrinterDriver
         Timeout = TimeSpan.FromSeconds(10)
     };
 
-    public string Id => "moonraker";
-    public string Via => "lan";
+    public CredentialInput CredentialInput { get; } = new("FABER_MOONRAKER_API_KEY",
+        "请输入 Moonraker API Key，按回车确认（输入隐藏）：", "Moonraker API Key 不能为空。", null);
 
-    public void ValidateConnection(PrinterConnection connection) => _ = GetBaseAddress(connection.Host);
-
-    public static bool HasSameEndpoint(string firstHost, string secondHost)
+    public ConnectionCheck CheckConnection(PrinterConnection connection)
     {
-        var first = GetBaseAddress(firstHost);
-        var second = GetBaseAddress(secondHost);
-        return first.Scheme == second.Scheme && first.Port == second.Port && first.DnsSafeHost == second.DnsSafeHost;
+        try
+        {
+            var endpoint = GetBaseAddress(connection.Host);
+            var host = endpoint.DnsSafeHost;
+            if (host.Contains(':'))
+                host = $"[{host}]";
+            return new(null, $"{endpoint.Scheme}://{host}:{endpoint.Port}");
+        }
+        catch (ArgumentException ex)
+        {
+            return new(ex.Message, null);
+        }
     }
 
-    public async Task<PrinterSnapshot> ReadStatusAsync(PrinterConnection connection, Func<string?> readCredential,
-        CancellationToken cancellationToken = default)
+    public async Task<PrinterObservation> ReadAsync(PrinterReadRequest request, CancellationToken cancellationToken)
     {
-        var endpoint = GetBaseAddress(connection.Host);
         cancellationToken.ThrowIfCancellationRequested();
-        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(endpoint, StatusQuery));
-        if (readCredential()?.Trim() is { Length: > 0 } apiKey)
+        var endpoint = GetBaseAddress(current.GetTarget(DriverKey).Connection.Host);
+        bool status = request.Sections.Contains("status", StringComparer.Ordinal);
+        bool toolheads = request.Sections.Contains("toolheads", StringComparer.Ordinal);
+        MoonrakerToolheads? inventory = null;
+        if (toolheads)
+        {
+            using var response = await GetAsync(endpoint, "printer/objects/list", cancellationToken);
+            inventory = MoonrakerToolheads.Parse(response.RootElement);
+        }
+
+        var fields = new List<string>();
+        if (status)
+            fields.Add(StatusFields);
+        inventory?.AddQueryFields(fields, status);
+        using var reading = fields.Count == 0 ? null
+            : await GetAsync(endpoint, Query + string.Join('&', fields), cancellationToken);
+        var snapshot = new SnapshotBuilder(DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+        foreach (string section in request.Sections.Distinct(StringComparer.Ordinal))
+        {
+            switch (section)
+            {
+                case "status":
+                    snapshot.Root.Add(FaberComponents.PrintStatus, MoonrakerStatus.Parse(reading!.RootElement));
+                    snapshot.SetCoverage(section, "complete");
+                    break;
+                case "toolheads":
+                    snapshot.SetCoverage(section, inventory!.AddTo(snapshot, reading?.RootElement ?? default));
+                    break;
+                default:
+                    snapshot.SetCoverage(section, "unsupported");
+                    break;
+            }
+        }
+        return snapshot.Build();
+    }
+
+    public async Task<MoonrakerServerInfo> ReadServerInfoAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var endpoint = GetBaseAddress(current.GetTarget(DriverKey).Connection.Host);
+        using var doc = await GetAsync(endpoint, "server/info", cancellationToken);
+        var result = MoonrakerStatus.Property(doc.RootElement, "result");
+        if (result.ValueKind != JsonValueKind.Object)
+            throw new IOException("Moonraker 返回的响应缺少服务信息。");
+        var connected = MoonrakerStatus.Property(result, "klippy_connected");
+        return new(connected.ValueKind is JsonValueKind.True or JsonValueKind.False ? connected.GetBoolean() : null,
+            MoonrakerStatus.Text(result, "klippy_state"), MoonrakerStatus.Text(result, "moonraker_version"),
+            MoonrakerStatus.Text(result, "api_version_string"));
+    }
+
+    private async Task<JsonDocument> GetAsync(Uri endpoint, string path, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(endpoint, path));
+        if (current.ReadCredential(DriverKey)?.Trim() is { Length: > 0 } apiKey)
         {
             if (apiKey.Any(character => character is < '!' or > '~'))
                 throw new ArgumentException("Moonraker API Key 格式无效。");
@@ -55,8 +116,7 @@ public sealed class MoonrakerDriver : IPrinterDriver
                 throw new IOException($"Moonraker 状态查询返回 HTTP {(int)response.StatusCode}。");
 
             await using var body = await response.Content.ReadAsStreamAsync(cancellationToken);
-            using var document = await JsonDocument.ParseAsync(body, cancellationToken: cancellationToken);
-            return MoonrakerStatus.Parse(document.RootElement, DateTimeOffset.UtcNow);
+            return await JsonDocument.ParseAsync(body, cancellationToken: cancellationToken);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {

@@ -6,6 +6,35 @@ namespace Faber.Tests;
 public sealed class BambuLanSnapshotTests
 {
     [Fact]
+    public async Task Does_not_lose_last_live_status_to_a_later_report_without_state()
+    {
+        const string serial = "01P00A000000001";
+        const string code = "testcode";
+        await using var printer = await BrokerPrinter.StartAsync(serial, code);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var read = BambuLanReader.ReadAsync("127.0.0.1", serial, code, printer.Port, [printer.Root], deadline.Token);
+        await printer.Request.Task.WaitAsync(deadline.Token);
+        await printer.ReportAsync("""{"print":{"msg":1,"gcode_state":"PAUSE","mc_percent":40}}""", deadline.Token);
+        await printer.ReportAsync("""{"print":{"msg":0,"bed_temper":51}}""", deadline.Token);
+        Assert.Equal("PAUSE", (await read).State);
+    }
+
+    [Fact]
+    public async Task Reads_components_over_mqtt_even_without_a_print_state()
+    {
+        const string serial = "01P00A000000001";
+        const string code = "testcode";
+        await using var printer = await BrokerPrinter.StartAsync(serial, code);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var read = BambuLanReader.ReadObservationAsync("127.0.0.1", serial, code, printer.Port, [printer.Root],
+            ["toolheads","feeders"], deadline.Token);
+        await printer.Request.Task.WaitAsync(deadline.Token);
+        await printer.ReportAsync(BambuComponentsTests.DualAms.Replace("\"gcode_state\":\"RUNNING\",", ""), deadline.Token);
+        var observation = await read;
+        Assert.Equal(14, observation.Entities.Length);
+        Assert.Contains(observation.Relations, r => r.From == "ams-1" && r.Kind == "feeds" && r.To == "nozzle-1");
+    }
+    [Fact]
     public async Task Prefers_full_pushall_reply_when_a_routine_delta_arrives_first()
     {
         const string serial = "01P00A000000001";

@@ -1,0 +1,15 @@
+using Faber.Drivers.Moonraker;
+using Faber.Sdk;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace SuperCli;
+
+internal static partial class PluginServices
+{
+    static partial void Configure(IServiceCollection services)
+    {
+        services.ImportService<ICurrentPrinter>();
+        services.AddScoped<MoonrakerDriver>();
+        services.ExportScoped<IPrinterDriver>(sp => sp.GetRequiredService<MoonrakerDriver>(), key: MoonrakerDriver.DriverKey);
+    }
+}

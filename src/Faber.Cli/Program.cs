@@ -2,15 +2,17 @@ using Faber;
 using Faber.Registry;
 using Microsoft.Extensions.DependencyInjection;
 using SuperCli;
+using SuperCli.Exceptions;
 
-[assembly: CliDescription("登记本机的 3D 打印机，通过局域网查询拓竹和 Klipper 打印状态。")]
+[assembly: CliDescription("登记本机的 3D 打印机，通过驱动查询状态和部件。")]
 
 try
 {
     var builder = CliApplication.CreateBuilder();
-    builder.Services.AddSingleton(PrinterDrivers.BuiltIn);
-    builder.Services.AddSingleton<PrinterRegistry>();
-    return await builder.Build().RunAsync(args);
+    builder.Services.AddSingleton(DriverCatalog.Load(builder));
+    builder.Services.AddScoped(sp => new PrinterRegistry(sp.GetRequiredService<PrinterDrivers>()));
+    await using var app = PrinterApplication.Build(builder);
+    return await app.RunAsync(args);
 }
 catch (OperationCanceledException)
 {
@@ -18,8 +20,8 @@ catch (OperationCanceledException)
     return 130;
 }
 catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException
-                              or UnauthorizedAccessException or TimeoutException)
+                              or UnauthorizedAccessException or TimeoutException or PluginServiceException or PluginConfigurationException)
 {
-    Console.Error.WriteLine(ex.Message);
+    Console.Error.WriteLine(ex is PluginServiceException service ? service.Reason : ex.Message);
     return 1;
 }
