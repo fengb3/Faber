@@ -75,11 +75,11 @@ Moonraker 会在 Klipper 上报层数和温度时填充相应字段。剩余时�
 ```powershell
 dotnet test tests/Faber.Tests
 python -B scripts/publish_bundle.py --rid win-x64 --verify
-dotnet tool install Faber.Cli --version 0.1.1 --add-source ./artifacts/release/win-x64/packages --tool-path ./artifacts/tools
+dotnet tool install Faber.Cli --version 0.1.1 --framework net10.0 --add-source ./artifacts/release/win-x64/packages --tool-path ./artifacts/tools
 .\artifacts\tools\faber printer --help
 ```
 
-脚本在 `artifacts/release/<rid>/` 输出 ZIP（Windows）或 tar.gz（Linux、macOS）。其中的 `packages/` 包含 `Faber.Sdk`、.NET tool 索引包 `Faber.Cli` 和对应的 `Faber.Cli.<rid>` 实现包。工具安装需要 .NET 10 SDK 和本机对应的实现包。三个平台的包进入同一包源后，一个 `dotnet tool install Faber.Cli` 命令即可按平台选择。已有安装使用 `dotnet tool update`。构建和验证不会向任何包源发布。
+脚本在 `artifacts/release/<rid>/` 输出 ZIP（Windows）或 tar.gz（Linux、macOS）。其中的 `packages/` 包含 `Faber.Sdk`、.NET tool 索引包 `Faber.Cli` 和对应的 `Faber.Cli.<rid>` 实现包。工具安装需要 .NET 10 SDK 和本机对应的实现包。三个平台的包进入同一包源后，`dotnet tool install Faber.Cli --framework net10.0` 会按平台选择实现包。在 Apple Silicon 上显式指定框架可避免 .NET 10 SDK 尝试从包源下载旧的 x64 启动器。已有安装使用 `dotnet tool update`。构建和验证不会向任何包源发布。
 
 ## 安装第三方驱动
 

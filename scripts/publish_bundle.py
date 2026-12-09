@@ -58,7 +58,9 @@ def publish_test_driver(rid, feed, version, temp):
 def build(rid, output, verify):
     if rid != current_rid():
         raise SystemExit(f"Native AOT release for {rid} must run on that platform (current {current_rid()}).")
-    version = ET.parse(CLI).findtext("PropertyGroup/Version")
+    project = ET.parse(CLI)
+    version = project.findtext("PropertyGroup/Version")
+    framework = project.findtext("PropertyGroup/TargetFramework")
     exe = "faber.exe" if rid.startswith("win-") else "faber"
     feed = output / "packages"
     feed.mkdir(parents=True, exist_ok=True)
@@ -90,7 +92,10 @@ def build(rid, output, verify):
             config = temp / "NuGet.Config"
             config.write_text("<configuration><packageSources><clear/></packageSources></configuration>",
                               encoding="utf-8")
+            # The native RID package uses tools/any. On arm64 macOS .NET 10 otherwise
+            # interprets "any" as a legacy framework and tries to fetch an x64 apphost.
             run("dotnet", "tool", "install", "Faber.Cli", "--version", version, "--tool-path", tools,
+                "--framework", framework,
                 "--configfile", config, "--add-source", feed,
                 env={**os.environ, "NUGET_PACKAGES": str(temp / "nuget-cache")})
             # A native .NET 10 tool can be launched through faber.cmd on Windows.

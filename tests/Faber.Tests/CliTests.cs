@@ -189,6 +189,7 @@ public sealed class CliTests : IDisposable
     {
         var result = await Run("add", "--help");
         Assert.Equal(0, result.Code);
+        Assert.Contains("登记打印机", result.Output);
         Assert.Contains("FABER_BAMBU_ACCESS_CODE", result.Output);
     }
 
@@ -273,7 +274,9 @@ public sealed class CliTests : IDisposable
             UseShellExecute = false,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
-            RedirectStandardError = true
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
         };
         start.Environment["FABER_HOME"] = home.FullName;
         start.Environment.Remove("FABER_BAMBU_ACCESS_CODE");

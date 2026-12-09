@@ -8,6 +8,12 @@ using SuperCli.Exceptions;
 
 try
 {
+    // StreamWriter defaults to UTF-8 without a BOM. Leave attached terminals on their own code page.
+    if (Console.IsOutputRedirected)
+        Console.SetOut(new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true });
+    if (Console.IsErrorRedirected)
+        Console.SetError(new StreamWriter(Console.OpenStandardError()) { AutoFlush = true });
+
     var builder = CliApplication.CreateBuilder();
     builder.Services.AddSingleton(DriverCatalog.Load(builder));
     builder.Services.AddScoped(sp => new PrinterRegistry(sp.GetRequiredService<PrinterDrivers>()));
