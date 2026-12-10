@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+from urllib.parse import parse_qsl, urlsplit
 
 
 class Moonraker(BaseHTTPRequestHandler):
@@ -15,19 +16,30 @@ class Moonraker(BaseHTTPRequestHandler):
         if self.headers.get("X-Api-Key") != "smoke-key":
             self.send_error(401)
             return
-        path = self.path.partition("?")[0]
+        request = urlsplit(self.path)
+        path = request.path
         replies = {
             "/printer/objects/query": {"status": {
-                "print_stats": {"state": "printing", "filename": "smoke.gcode"},
-                "display_status": {"progress": 0.5}}},
+                "print_stats": {"state": "printing", "filename": "smoke.gcode",
+                                "info": {"current_layer": 12, "total_layer": 24}},
+                "display_status": {"progress": 0.5}, "heater_bed": {"temperature": 60.0},
+                "toolhead": {"extruder": "extruder1"}, "extruder": {"temperature": 210.5},
+                "extruder1": {"temperature": 185.0}}},
             "/server/info": {"klippy_state": "ready", "moonraker_version": "test-version",
                              "klippy_connected": True},
-            "/printer/objects/list": {"objects": ["print_stats", "display_status"]},
+            "/printer/objects/list": {"objects": ["print_stats", "display_status", "heater_bed",
+                                                   "toolhead", "extruder", "extruder1"]},
         }
         if path not in replies:
             self.send_error(404)
             return
-        data = json.dumps({"result": replies[path]}).encode()
+        result = replies[path]
+        if path == "/printer/objects/query":
+            objects = result["status"]
+            result = {"status": {
+                obj: {key: value for key, value in objects[obj].items() if not fields or key in fields.split(",")}
+                for obj, fields in parse_qsl(request.query, keep_blank_values=True) if obj in objects}}
+        data = json.dumps({"result": result}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
@@ -60,17 +72,31 @@ def smoke(cli, home, bundle):
             desk = json.loads(run("printer", "register", "moonraker", "--printerName", "desk", "--host", f"127.0.0.1:{server.server_port}"))
             del env["FABER_MOONRAKER_API_KEY"]
             status = json.loads(run("printer", "status", "--printerName", "desk"))
-            assert (status["jobName"], status["progressPercent"]) == ("smoke.gcode", 50)
+            assert (status["state"], status["jobName"], status["progressPercent"]) == ("printing", "smoke.gcode", 50)
+            assert (status["layer"], status["totalLayers"], status["remainingMinutes"]) == (12, 24, None)
+            assert (status["nozzleCelsius"], status["bedCelsius"]) == (210.5, 60)
             assert json.loads(run("printer", "status"))[0]["status"]["printerName"] == "desk"
-            run("printer", "inspect", "--printerName", "desk", "--section", "toolheads")
-            assert "ready" in run("moonraker", "server-info", "--printerName", "desk")
+            details = json.loads(run("printer", "inspect", "--printerName", "desk"))
+            assert {s["section"]: s["coverage"] for s in details["sections"]} == {
+                "toolheads": "complete", "feeders": "unsupported"}
+            temperatures = {e["id"]: c["payload"]["celsius"] for e in details["entities"]
+                            for c in e["components"] if c["type"] == "faber.temperature"}
+            assert temperatures == {"extruder": 210.5, "extruder1": 185.0}
+            assert {"from": "toolhead", "kind": "contains", "to": "extruder1"} in details["relations"]
+            info_args = ("moonraker", "server-info", "--printerName", "desk")
+            assert json.loads(run(*info_args)) == {
+                "klippyConnected": True, "klippyState": "ready",
+                "moonrakerVersion": "test-version", "apiVersion": None}
+            markdown = run(*info_args, "--output", "markdown")
+            assert markdown.lstrip().startswith("#") and "ready" in markdown, markdown
+            assert "test-version" in markdown and "**ApiVersion**: (none)" in markdown, markdown
         finally:
             server.shutdown()
     run("printer", "register", "bambu", "--host", "localhost",
         "--printerName", "other")
     assert "--device-id" in run("printer", "status", "--printerName", "other", code=1)
     assert "--device-id" in run("bambu", "ams", "list", "--printerName", "other", code=1)
-    mismatch = run("bambu", "ams", "list", "--printerName", "desk", code=1)
+    mismatch = run("bambu", "ams", "list", "--printerName", "desk", "--output", "markdown", code=1)
     assert "moonraker/lan" in mismatch and "bambu/lan" in mismatch, mismatch
     if bundle:
         # All changes here are made to the temporary copy of the install.

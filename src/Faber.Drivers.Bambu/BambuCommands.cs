@@ -1,6 +1,5 @@
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using Faber.Sdk;
+using SuperCli;
 using SuperCli.Attributes;
 using SuperCli.Exceptions;
 
@@ -10,7 +9,7 @@ namespace Faber.Drivers.Bambu;
 internal partial class BambuCommands
 {
     [Command("ams")]
-    internal partial class AmsCommands(BambuLanDriver driver, IPrinterCommandHost host)
+    internal partial class AmsCommands(BambuLanDriver driver, IPrinterCommandHost host, IOutputFormatter output)
     {
         /// <summary>列出当前拓竹打印机报告的 AMS 和槽位。</summary>
         /// <param name="printername">已登记的拓竹打印机别名。</param>
@@ -21,7 +20,10 @@ internal partial class BambuCommands
             {
                 host.SelectPrinter(BambuLanDriver.DriverKey, printername);
                 var result = await driver.ListAmsAsync(cancellationToken);
-                Console.WriteLine(JsonSerializer.Serialize(result, BambuJson.Default.AmsList));
+                Console.WriteLine(output.Serialize(result));
+                if (output.Format == "markdown" && result.Units.Any(unit => unit.Slots.Any(slot =>
+                    slot.Occupied is null || slot.Material is null)))
+                    Console.WriteLine("槽位表中的空白表示打印机未提供该值。");
             }
             catch (PluginServiceException ex)
             {
@@ -36,10 +38,9 @@ internal partial class BambuCommands
     }
 }
 
+[Output]
 internal sealed record AmsList(string Coverage, AmsUnit[] Units);
+[Output]
 internal sealed record AmsUnit(string Id, AmsSlot[] Slots);
+[Output]
 internal sealed record AmsSlot(string Id, bool? Occupied, string? Material);
-
-[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true)]
-[JsonSerializable(typeof(AmsList))]
-internal partial class BambuJson : JsonSerializerContext;

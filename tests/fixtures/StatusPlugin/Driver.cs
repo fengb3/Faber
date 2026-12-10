@@ -9,12 +9,21 @@ internal static partial class PluginServices
     {
         services.ImportService<ICurrentPrinter>();
         services.ImportService<IPrinterCommandHost>();
-        services.ExportScoped<IPrinterDriver>(sp => new StatusDriver(sp.GetRequiredService<ICurrentPrinter>()), key: "fixture/lan");
+        services.AddScoped<StatusDriver>();
+        services.ExportScoped<IPrinterDriver>(sp => sp.GetRequiredService<StatusDriver>(), key: "fixture/lan");
     }
 }
 
-internal sealed class StatusDriver(ICurrentPrinter current) : IPrinterDriver
+internal sealed class StatusDriver(ICurrentPrinter current) : IPrinterDriver, IDisposable
 {
+    private bool failCleanup;
+
+    public void Dispose()
+    {
+        if (failCleanup)
+            throw new IOException("fixture-cleanup-diagnostic");
+    }
+
     public CredentialInput? CredentialInput => new("FABER_FIXTURE_KEY", "测试凭据", "测试凭据不能为空。", null);
     public ConnectionCheck CheckConnection(PrinterConnection connection) => new(null, null);
 
@@ -22,6 +31,9 @@ internal sealed class StatusDriver(ICurrentPrinter current) : IPrinterDriver
     {
         cancellationToken.ThrowIfCancellationRequested();
         var target = current.GetTarget("fixture/lan");
+        failCleanup = target.Connection.Host is "cleanup.local" or "read-and-cleanup.local";
+        if (target.Connection.Host == "read-and-cleanup.local")
+            throw new IOException("模拟读取失败。");
         if (target.Connection.Host == "timeout.local")
             throw new OperationCanceledException("模拟驱动内部超时。");
         if (target.Connection.Host == "leak.local")

@@ -38,6 +38,8 @@ Moonraker 会在 Klipper 上报层数和温度时填充相应字段。剩余时�
 
 省略设备名时，`faber printer status` 按别名返回所有登记，每项包含 `printerName`、`status` 和 `error`。没有登记时返回 `[]`。全部成功返回 0，有设备失败仍输出其余设备的结果，并返回 1。相机拍照、直播和持续监看进度保留在[后续路线图](ROADMAP.md)。
 
+要看单个喷嘴温度、AMS 槽位或材料，运行 `faber printer inspect --printerName home`。在输出的 `sections` 中，`complete` 表示已取得该范围的清单，`partial` 表示本次只确认了部分信息，`unsupported` 表示驱动无法提供该范围。拓竹用户也可以用 `faber bambu ams list --printerName home --output markdown` 直接查看供料器。
+
 ## 本机登记
 
 | 命令 | 用途 |
@@ -62,7 +64,7 @@ Moonraker 会在 Klipper 上报层数和温度时填充相应字段。剩余时�
 
 访问码和 API Key 单独保存在登记目录的 `credentials.json` 中，以设备登记 ID 为键。Faber 创建文件时将读写权限限制为当前用户。文件内容是明文，备份和分享时应将它视为密码文件。改别名会沿用原凭据，移除登记会删除对应的凭据。
 
-原有打印机登记可继续使用。此前将访问码保存在系统凭据库中的用户，可用 `printer auth set --printerName <别名>` 补录一次。
+从 0.1.0 升级时，原有打印机登记可继续使用。脚本中的 `printer add --driver bambu --via lan` 改为 `printer register bambu`，Moonraker 改为 `printer register moonraker`。保留别名和地址参数。此前将访问码保存在系统凭据库中的用户，可用 `printer auth set --printerName <别名>` 补录一次。
 
 状态查询会验证拓竹的设备证书和机身序列号，并通过 MQTT 请求一份状态报告。证书来自 [Bambu Studio 的打印机 CA 集合](https://github.com/bambulab/BambuStudio/blob/master/resources/cert/printer.cer)。
 

@@ -77,9 +77,6 @@ internal sealed class BambuHardware
     {
         seenAms = true;
         amsMask = ReadHex(ams, "ams_exist_bits", amsMask);
-        if (amsMask is ulong connected)
-            foreach (int id in units.Keys.Where(id => id < 4 && (connected & 1UL << id) == 0).ToArray())
-                units.Remove(id);
         ulong? newOccupied = ReadHex(ams, "tray_exist_bits", occupiedMask);
         if (newOccupied != occupiedMask)
         {
@@ -93,14 +90,23 @@ internal sealed class BambuHardware
         }
         occupiedMask = newOccupied;
 
-        if (!TryArray(ams, "ams", out var array))
-            return;
+        if (TryArray(ams, "ams", out var array))
+            MergeUnits(array, full);
+
+        // Firmware may repeat a disconnected unit's list entry. Reconcile after the
+        // delta so that even an abbreviated row can use the unit's cached model.
+        if (amsMask is ulong connected)
+            foreach (var (id, unit) in units.ToArray())
+                if (UnitIndex(id, unit.Info) is int bit && Bit(connected, bit) == false)
+                    units.Remove(id);
+    }
+
+    private void MergeUnits(JsonElement array, bool full)
+    {
         bool valid = true;
         foreach (var item in array.EnumerateArray())
         {
             if (Id(item) is not int id) { valid = false; continue; }
-            if (id < 4 && Bit(amsMask, id) == false)
-                continue;
             if (!units.TryGetValue(id, out var unit))
                 units[id] = unit = new();
             unit.Info = ReadHex(item, "info", unit.Info);
@@ -171,33 +177,48 @@ internal sealed class BambuHardware
             if (!unit.HasTrayList)
                 return false;
             foreach (int slot in unit.Materials.Keys)
-                if (SlotIndex(id, slot, unit.Info) is int index)
-                    listed |= 1UL << index;
+            {
+                if (SlotIndex(id, slot, unit.Info) is not int index)
+                    return false;
+                listed |= 1UL << index;
+            }
         }
         return occupiedMask is not ulong occupied || (occupied & ~listed) == 0;
     }
 
     private bool HasAllUnits()
     {
-        if (amsMask is not ulong mask)
-            return units.Count > 0;
-        for (int i = 0; i < 4; i++)
-            if (Bit(mask, i) == true && !units.ContainsKey(i))
+        ulong listed = 0;
+        foreach (var (id, unit) in units)
+        {
+            if (UnitIndex(id, unit.Info) is not int bit)
                 return false;
-        // Extended masks have model-specific assignments. Only claim a complete
-        // inventory when we can reconcile all bits with observed identifiers.
-        return (mask >> 4) == 0;
+            listed |= 1UL << bit;
+        }
+        return amsMask is ulong mask ? mask == listed : units.Count > 0;
+    }
+
+    private static int? UnitIndex(int id, ulong? info)
+    {
+        // Fleet Hub §§4.1.4 and 5.3 assign AMS/Pro and AMS HT separate ID ranges.
+        // Older reports may omit the type. An explicit conflicting type is unknown.
+        return (id, info & 15) switch
+        {
+            (< 4, null or 1 or 2 or 3) => id,
+            (>= 128 and <= 135, null or 4) => 4 + id - 128,
+            _ => null,
+        };
     }
 
     private static int? SlotIndex(int unit, int slot, ulong? info)
     {
-        // Bambu Studio DevAms.GetTrayId. Unknown models keep slot occupancy unknown.
-        int? type = info is ulong raw ? (int)(raw & 15) : null;
-        if (unit < 4 && slot < 4 && type is null or 1 or 2 or 3)
-            return unit * 4 + slot;
-        if (type == 4 && unit is >= 128 and <= 135 && slot == 0)
-            return 16 + unit - 128;
-        return null;
+        // The first four units have four tray bits each, followed by one per AMS HT.
+        return UnitIndex(unit, info) switch
+        {
+            >= 0 and < 4 when slot < 4 => unit * 4 + slot,
+            >= 4 and <= 11 when slot == 0 => 16 + unit - 128,
+            _ => null,
+        };
     }
 
     private static bool? Bit(ulong? mask, int bit) => mask is ulong value ? (value & 1UL << bit) != 0 : null;

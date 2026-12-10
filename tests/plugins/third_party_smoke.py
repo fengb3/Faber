@@ -46,6 +46,18 @@ def verify(cli: Path, fixture: Path):
         assert malformed[0]["error"] is None and malformed[1]["error"] is None
         assert malformed[2]["error"]["code"] == "query_failed"
         data("printer", "remove", "--printerName", "broken")
+        for endpoint in ("cleanup.local", "read-and-cleanup.local"):
+            data("printer", "register", "fixture", "--printerName", "cleanup", "--host", endpoint)
+            single = run("printer", "status", "--printerName", "cleanup", code=1)
+            assert single.stderr.strip() and not single.stdout
+            assert "fixture-cleanup-diagnostic" not in single.stderr
+            fleet = run("printer", "status", code=1)
+            assert "fixture-cleanup-diagnostic" not in fleet.stdout + fleet.stderr
+            rows = {r["printerName"]: r for r in json.loads(fleet.stdout)}
+            assert rows["cleanup"]["error"]["code"] == "query_failed"
+            assert rows["alpha"]["status"]["jobName"] == "first.local"
+            assert rows["beta"]["status"]["jobName"] == "second.local"
+            data("printer", "remove", "--printerName", "cleanup")
         env["FABER_FIXTURE_KEY"] = "fixture-key-do-not-print"
         data("printer", "register", "fixture",
              "--printerName", "leaky", "--host", "leak.local")

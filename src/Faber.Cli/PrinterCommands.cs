@@ -83,8 +83,30 @@ internal partial class PrinterCommands(PrinterRegistry registry, IOutputFormatte
 
     private async Task<PrinterObservation> Read(RegisteredPrinter printer, string[] sections, CancellationToken token)
     {
-        await using var scope = createScope();
-        var provider = scope.ServiceProvider;
+        var scope = createScope();
+        try
+        {
+            return await ReadFromScope(scope.ServiceProvider, printer, sections, token);
+        }
+        finally
+        {
+            try
+            {
+                await scope.DisposeAsync();
+            }
+            catch (Exception)
+            {
+                token.ThrowIfCancellationRequested();
+                // Teardown diagnostics may contain private driver state.
+                throw new InvalidOperationException("打印机驱动清理资源失败，请稍后重试。");
+            }
+            token.ThrowIfCancellationRequested();
+        }
+    }
+
+    private static async Task<PrinterObservation> ReadFromScope(IServiceProvider provider, RegisteredPrinter printer,
+        string[] sections, CancellationToken token)
+    {
         using var call = PluginApplicationSession.EnterLocalCommand(provider);
         var current = provider.GetRequiredService<CurrentPrinter>();
         current.Bind(printer);

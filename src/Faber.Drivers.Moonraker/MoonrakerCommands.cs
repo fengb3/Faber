@@ -1,13 +1,12 @@
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using Faber.Sdk;
+using SuperCli;
 using SuperCli.Attributes;
 using SuperCli.Exceptions;
 
 namespace Faber.Drivers.Moonraker;
 
 [Command("moonraker")]
-internal partial class MoonrakerCommands(MoonrakerDriver client, IPrinterCommandHost host)
+internal partial class MoonrakerCommands(MoonrakerDriver client, IPrinterCommandHost host, IOutputFormatter output)
 {
     /// <summary>查询当前打印机的 Moonraker 版本和 Klipper 连接状态。</summary>
     /// <param name="printername">已登记的 Moonraker 打印机别名。</param>
@@ -18,7 +17,7 @@ internal partial class MoonrakerCommands(MoonrakerDriver client, IPrinterCommand
         {
             host.SelectPrinter(MoonrakerDriver.DriverKey, printername);
             var info = await client.ReadServerInfoAsync(cancellationToken);
-            Console.WriteLine(JsonSerializer.Serialize(info, MoonrakerJson.Default.MoonrakerServerInfo));
+            Console.WriteLine(output.Serialize(info));
         }
         catch (Exception ex) when (ex is IOException or ArgumentException or InvalidOperationException or TimeoutException or PluginServiceException)
         {
@@ -27,8 +26,5 @@ internal partial class MoonrakerCommands(MoonrakerDriver client, IPrinterCommand
     }
 }
 
+[Output]
 public sealed record MoonrakerServerInfo(bool? KlippyConnected, string? KlippyState, string? MoonrakerVersion, string? ApiVersion);
-
-[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true)]
-[JsonSerializable(typeof(MoonrakerServerInfo))]
-internal partial class MoonrakerJson : JsonSerializerContext;

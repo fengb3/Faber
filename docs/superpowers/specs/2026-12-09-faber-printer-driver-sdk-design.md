@@ -78,7 +78,7 @@ public sealed record PrinterReadRequest(string[] Sections);
 
 `GetTarget` 和 `ReadCredential` 都限定到已绑定的设备和匹配的 key，调用者不能传其他别名去取凭据。单机命令未选设备或驱动不匹配时，在联网前失败。驱动在需要使用凭据时才调用 `ReadCredential`。宿主保留现有连接版本及凭据读前读后核对，防止并发修改期间把旧调用的凭据用于新端点。一个作用域内复用选中的目标和连接版本，不能在读取凭据时悄悄改选同名的新登记。
 
-旧 SDK 的 `ReadStatusAsync(connection, Func<string?>, token)` 和快照中的 `DateTimeOffset` 已在正式包上做过编译对照。前者的委托参数触发 SCGEN204，后者作为服务 DTO 字段触发 SCGEN205。新 SDK 用宿主服务方法保留按需读取的语义，并将观测时间以文本传过边界。内置驱动要迁移到新接口并重新发布。现有用户的 CLI 调用、登记和凭据属于本次兼容范围。
+旧 SDK 的 `ReadStatusAsync(connection, Func<string?>, token)` 和快照中的 `DateTimeOffset` 已在正式包上做过编译对照。前者的委托参数触发 SCGEN204，后者作为服务 DTO 字段触发 SCGEN205。新 SDK 用宿主服务方法保留按需读取的语义，并将观测时间以文本传过边界。内置驱动要迁移到新接口并重新发布。现有单机状态查询、登记数据和凭据继续兼容。新增登记改用 `printer register <驱动>`，旧脚本中的 `printer add` 需要迁移。
 
 ### 内置驱动兼容行为
 
@@ -88,7 +88,7 @@ public sealed record PrinterReadRequest(string[] Sections);
 | 凭据输入 | `FABER_BAMBU_ACCESS_CODE`、隐藏输入和缺失提示沿用现有行为。 | `FABER_MOONRAKER_API_KEY` 和隐藏输入沿用现有行为。缺 Key 可继续查询。 |
 | 更新连接 | 返回空的凭据端点。单纯改变地址沿用现有规则。 | 返回包含协议、主机和有效端口的规范值。等价写法保留 Key，换端点清除 Key。 |
 
-两者共用宿主的保存和删除逻辑。状态查询先读已保存凭据，再按驱动配置读环境变量。`add --prompt` 使用隐藏输入，未指定时按现有方式从环境变量读取。`auth set` 保留原有输入优先级。宿主继续按连接方式变化、已登记序列号变化及端点变化决定是否清除旧凭据，并保持登记写锁、回滚和文件权限语义。改名保留登记 ID，移除登记时删除其凭据。凭据不属于组件载荷或正常输出。[输入规则](../../../src/Faber.Cli/PrinterAccessCodeInput.cs) · [凭据存储](../../../src/Faber.Cli/Credentials/PrinterCredentialStore.cs)
+两者共用宿主的保存和删除逻辑。状态查询先读已保存凭据，再按驱动配置读环境变量。`printer register <驱动> --prompt` 使用隐藏输入，未指定时按现有方式从环境变量读取。`auth set` 保留原有输入优先级。宿主继续按连接方式变化、已登记序列号变化及端点变化决定是否清除旧凭据，并保持登记写锁、回滚和文件权限语义。改名保留登记 ID，移除登记时删除其凭据。凭据不属于组件载荷或正常输出。[输入规则](../../../src/Faber.Cli/PrinterAccessCodeInput.cs) · [凭据存储](../../../src/Faber.Cli/Credentials/PrinterCredentialStore.cs)
 
 ## 5. 一次读取返回一份组件快照
 
@@ -156,7 +156,7 @@ ams.ConnectTo(nozzle, "feeds");
 | `printer status` | 新的多机形式。建议按现有别名排序查询每条登记并返回数组，空登记返回 `[]`。每台一个作用域，其中一台失败仍返回其他设备的结果。具体错误包和退出码见下文。 |
 | `printer inspect --printerName bench` | 新的详情入口。首版默认请求 `toolheads` 和 `feeders`，输出 `observedAt`、`sections`、`entities`、`relations`。适用于通用及品牌组件。 |
 | `printer inspect --printerName bench --section acme.chamber` | 建议提供可选的单值 `--section`。指定后只请求该范围，宿主原样转交范围名。驱动不支持时可正常返回 `unsupported`。插入已有公共范围的品牌组件会随默认详情直接出现。 |
-| 品牌命令 | 由插件声明命令树和输出。全局 `--printerName` 由宿主解析。需要已登记设备的命令在实际获取目标时校验。无需目标的品牌操作无需读取当前设备。 |
+| 品牌命令 | 由插件声明命令树和输出。需要设备别名的命令声明局部选项 `--printerName`。需要已登记设备的命令在实际获取目标时校验。无需目标的品牌操作无需读取当前设备。 |
 
 范围名与组件类型分别标识“查什么”和“读到了什么”。例如 AMS 干燥状态可以作为 `bambu.ams-drying` 组件随 `feeders` 返回。若驱动新增独立的机箱湿度查询，可以在驱动说明中公布 `acme.chamber`，用户通过上述选项请求它。首版按已知名称查询，自动列举插件全部可查范围留待后续需求。
 

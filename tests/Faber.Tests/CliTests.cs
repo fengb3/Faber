@@ -116,6 +116,8 @@ public sealed class CliTests : IDisposable
         Assert.StartsWith("GET /printer/objects/query?", request[0]);
         Assert.Contains("print_stats=state,filename,info", request[0]);
         Assert.Contains("extruder=temperature", request[0]);
+        Assert.Contains("virtual_sdcard=progress", request[0]);
+        Assert.Contains("webhooks=state", request[0]);
         Assert.DoesNotContain(request, line => line.Contains(bambuCode, StringComparison.Ordinal));
         var keyHeaders = request.Where(line => line.StartsWith("X-Api-Key:", StringComparison.OrdinalIgnoreCase)).ToArray();
         if (requiresKey)

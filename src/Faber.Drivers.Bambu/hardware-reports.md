@@ -6,6 +6,7 @@
 |---|---|
 | `device.nozzle.info[].id` 与 `device.nozzle.exist` | 核对实际存在的头部喷嘴。地址高半字节标为料架的喷嘴暂不映射到打印头。[DevNozzleSystem](https://github.com/bambulab/BambuStudio/blob/2273faba1db5df289d62bb06884547c632bb9768/src/slic3r/GUI/DeviceCore/DevNozzleSystem.cpp) |
 | `device.extruder.info[].hnow` 与 `temp` | 前者标识该挤出机当前的喷嘴。后者的低 16 位为当前摄氏温度。整机摘要继续取独立的 `nozzle_temper`。[DevExtruderSystem](https://github.com/bambulab/BambuStudio/blob/2273faba1db5df289d62bb06884547c632bb9768/src/slic3r/GUI/DeviceCore/DevExtruderSystem.cpp) |
+| `ams.ams_exist_bits` | 第 0 至 3 位对应常规 AMS 的 ID 0–3，第 4 至 11 位对应 AMS HT 的 ID 128–135。对应位清零时移除该单元和槽位。遇到无法对应的型号或置位时保留部分覆盖。[拓竹 Fleet Hub 技术文档 §4.1.4、§5.3](https://portal.bblmw.cn/fleet-hub/wb76oog4i8k/Bambu%20Fleet%20Hub%20HTTP%20API%20ZH%20v1.0.0.pdf) |
 | `ams.ams[].info`、`tray[].id`、`tray_exist_bits` | 十六进制 info 的第 8 至 11 位给出挤出机绑定。直连时可由挤出机追到喷嘴。槽位占用取存在位，材料取该槽位的 `tray_type`。驱动保留未知绑定和未知占用，不为换料器、未验证的单元类型猜测连接。[DevFilaSystem](https://github.com/bambulab/BambuStudio/blob/2273faba1db5df289d62bb06884547c632bb9768/src/slic3r/GUI/DeviceCore/DevFilaSystem.cpp) |
 
 每次查询独立采集。完整报告替换基线，增量按 AMS、槽位、挤出机和喷嘴的设备 ID 合并。仅有增量或掩码与清单冲突时会报告部分覆盖。旧打印机只上报整机喷嘴温度时，读数仍在 `printer status` 返回，不创建虚拟喷嘴。

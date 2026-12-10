@@ -19,8 +19,30 @@ try
     var builder = CliApplication.CreateBuilder();
     builder.Services.AddSingleton(DriverCatalog.Load(builder));
     builder.Services.AddScoped(sp => new PrinterRegistry(sp.GetRequiredService<PrinterDrivers>()));
-    await using var app = PrinterApplication.Build(builder);
-    return await app.RunAsync(args);
+    var app = PrinterApplication.Build(builder);
+    int exitCode = 1;
+    try
+    {
+        exitCode = await app.RunAsync(args);
+    }
+    finally
+    {
+        try
+        {
+            await app.DisposeAsync();
+        }
+        catch (Exception)
+        {
+            // SuperCli can report a child scope's cleanup failure again during application shutdown.
+            // Keep the command's error or cancellation and never print raw plugin teardown diagnostics.
+            if (exitCode == 0)
+            {
+                Console.Error.WriteLine("关闭打印机驱动失败。");
+                exitCode = 1;
+            }
+        }
+    }
+    return exitCode;
 }
 catch (OperationCanceledException)
 {

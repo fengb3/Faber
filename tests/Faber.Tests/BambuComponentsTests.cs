@@ -110,6 +110,85 @@ public sealed class BambuComponentsTests
         Assert.Equal("partial", Coverage(snapshot, "feeders"));
         Assert.DoesNotContain(snapshot.Entities, e => e.Id == "ams-0/slot-3");
     }
+
+    [Fact]
+    public void Disconnecting_an_ams_ht_removes_its_cached_unit_and_slot()
+    {
+        var reports = new BambuReports();
+        Merge(reports, """{"print":{"msg":0,"ams":{"ams_exist_bits":"10","tray_exist_bits":"10000","ams":[{"id":"128","info":"4","tray":[{"id":"0","tray_type":"PLA"}]}]}}}""");
+        Merge(reports, """{"print":{"msg":1,"ams":{"ams_exist_bits":"0","tray_exist_bits":"0","ams":[]}}}""");
+
+        var snapshot = reports.Observe(["feeders"]);
+        Assert.Equal("printer", Assert.Single(snapshot.Entities).Id);
+        Assert.Empty(snapshot.Relations);
+        Assert.Equal("complete", Coverage(snapshot, "feeders"));
+    }
+
+    [Fact]
+    public void Reconciles_mixed_ams_units_across_partial_updates_and_stale_list_rows()
+    {
+        var reports = new BambuReports();
+        Merge(reports, """
+            {"print":{"msg":0,"ams":{"ams_exist_bits":"801","tray_exist_bits":"800001","ams":[
+              {"id":"0","tray":[{"id":"0","tray_type":"PLA"}]},
+              {"id":"135","info":"4","tray":[{"id":"0","tray_type":"ABS"}]}]}}}
+            """);
+        Merge(reports, """{"print":{"msg":1,"ams":{"ams":[{"id":"0","tray":[{"id":"0","tray_type":"PETG"}]}]}}}""");
+
+        var both = reports.Observe(["feeders"]);
+        Assert.True(Field(both, "ams-135/slot-0", "faber.filament-slot", "occupied").GetBoolean());
+        Assert.Equal("ABS", Field(both, "ams-135/slot-0", "faber.filament-slot", "material").GetString());
+        Assert.Equal("complete", Coverage(both, "feeders"));
+
+        Merge(reports, """{"print":{"msg":1,"ams":{"ams_exist_bits":"1","tray_exist_bits":"1","ams":[{"id":"135","tray":[{"id":"0"}]}]}}}""");
+        var standardOnly = reports.Observe(["feeders"]);
+        Assert.DoesNotContain(standardOnly.Entities, e => e.Id.StartsWith("ams-135", StringComparison.Ordinal));
+        Assert.Equal("PETG", Field(standardOnly, "ams-0/slot-0", "faber.filament-slot", "material").GetString());
+        Assert.Equal("complete", Coverage(standardOnly, "feeders"));
+    }
+
+    [Theory]
+    [InlineData("0", "128", "f")]    // Conflicting model at a documented address.
+    [InlineData("0", "160", "4")]    // Unmapped unit ID.
+    [InlineData("1001", "0", "3")]   // Unmapped presence bit.
+    [InlineData("30", "128", "4")]   // A second HT is connected but unlisted.
+    public void Unreconciled_presence_evidence_keeps_reported_units_visible_and_coverage_partial(
+        string mask, string id, string info)
+    {
+        var reports = new BambuReports();
+        Merge(reports, $$"""
+            { "print": { "msg": 0, "ams": {
+              "ams_exist_bits": "{{mask}}",
+              "ams": [{ "id": "{{id}}", "info": "{{info}}", "tray": [{ "id": "0" }] }]
+            } } }
+            """);
+        var snapshot = reports.Observe(["feeders"]);
+        Assert.Contains(snapshot.Entities, e => e.Id == $"ams-{id}");
+        Assert.Equal("partial", Coverage(snapshot, "feeders"));
+    }
+
+    [Fact]
+    public void Identifies_the_ht_slot_from_its_documented_address_when_info_is_omitted()
+    {
+        var reports = new BambuReports();
+        Merge(reports, """{"print":{"msg":0,"ams":{"ams_exist_bits":"10","tray_exist_bits":"10000","ams":[{"id":"128","tray":[{"id":"0"}]}]}}}""");
+        var snapshot = reports.Observe(["feeders"]);
+
+        Assert.True(Field(snapshot, "ams-128/slot-0", "faber.filament-slot", "occupied").GetBoolean());
+        Assert.Equal("complete", Coverage(snapshot, "feeders"));
+    }
+
+    [Fact]
+    public void Keeps_an_unmapped_ht_slot_visible_with_unknown_occupancy_and_partial_coverage()
+    {
+        var reports = new BambuReports();
+        Merge(reports, """{"print":{"msg":0,"ams":{"ams_exist_bits":"10","tray_exist_bits":"0","ams":[{"id":"128","info":"4","tray":[{"id":"1"}]}]}}}""");
+        var snapshot = reports.Observe(["feeders"]);
+
+        Assert.Equal(JsonValueKind.Null, Field(snapshot, "ams-128/slot-1", "faber.filament-slot", "occupied").ValueKind);
+        Assert.Equal("partial", Coverage(snapshot, "feeders"));
+    }
+
     private sealed class TestCurrent : ICurrentPrinter
     {
         public PrinterTarget Target { get; set; } = new("test", new("localhost", "01P00A000000001"));
