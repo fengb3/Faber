@@ -5,17 +5,6 @@ namespace Faber;
 internal sealed class PrinterAccessCodeInput(string environmentVariable, string prompt, string emptyInputError,
     string? missingStatusCredentialError = null)
 {
-    public static PrinterAccessCodeInput BambuLan { get; } = new(
-        "FABER_BAMBU_ACCESS_CODE",
-        "请输入机身网络设置中显示的 LAN 访问码，按回车确认（输入隐藏）：",
-        "LAN 访问码不能为空。",
-        "这台打印机尚无可用的访问码。请运行 printer auth set --printerName <别名> 保存，或设置 FABER_BAMBU_ACCESS_CODE。");
-
-    public static PrinterAccessCodeInput Moonraker { get; } = new(
-        "FABER_MOONRAKER_API_KEY",
-        "请输入 Moonraker API Key，按回车确认（输入隐藏）：",
-        "Moonraker API Key 不能为空。");
-
     public bool RequiredForStatus => missingStatusCredentialError is not null;
 
     public string? ReadAccessCodeFromEnvironment()

@@ -1,23 +1,37 @@
 namespace Faber.Sdk;
 
-/// <summary>Validates connections and reads status for a printer backend.</summary>
+/// <summary>A printer protocol exposed as a keyed plugin service (for example, bambu/lan).</summary>
 public interface IPrinterDriver
 {
-    /// <summary>The stable identifier of the backend.</summary>
-    string Id { get; }
+    /// <summary>Describes credential input, or null when the driver does not accept saved credentials.</summary>
+    CredentialInput? CredentialInput { get; }
 
-    /// <summary>The stable identifier of the connection method supported by this implementation.</summary>
-    string Via { get; }
+    /// <summary>Validates connection settings offline, before any printer is bound to the scope.</summary>
+    ConnectionCheck CheckConnection(PrinterConnection connection);
 
-    /// <summary>Validates saved connection settings without contacting the printer.</summary>
-    /// <exception cref="ArgumentException">The settings cannot be stored for this backend.</exception>
-    void ValidateConnection(PrinterConnection connection);
-
-    /// <summary>Reads the printer's current status using the supplied connection.</summary>
-    /// <param name="connection">The settings of the printer to query.</param>
-    /// <param name="readCredential">Provides the saved credential on demand, or null if none is saved.</param>
-    /// <param name="cancellationToken">Cancels the status query.</param>
-    /// <returns>A snapshot of the fields reported by the backend.</returns>
-    Task<PrinterSnapshot> ReadStatusAsync(PrinterConnection connection, Func<string?> readCredential,
-        CancellationToken cancellationToken = default);
+    /// <summary>Collects the requested sections from the printer selected for this scope.</summary>
+    Task<PrinterObservation> ReadAsync(PrinterReadRequest request, CancellationToken cancellationToken);
 }
+
+/// <summary>Access to the host's selected registration, limited to the expected driver key.</summary>
+public interface ICurrentPrinter
+{
+    /// <summary>Returns the selected target after checking that its driver matches.</summary>
+    PrinterTarget GetTarget(string expectedDriverKey);
+
+    /// <summary>Reads the selected printer's credential on demand, after checking its driver and connection.</summary>
+    string? ReadCredential(string expectedDriverKey);
+}
+
+/// <summary>The selected printer's alias and connection settings.</summary>
+public sealed record PrinterTarget(string Name, PrinterConnection Connection);
+
+/// <summary>The validation error, if any, and the canonical endpoint used to determine whether credentials still apply.</summary>
+public sealed record ConnectionCheck(string? Error, string? CredentialEndpoint);
+
+/// <summary>Configures the host's environment and interactive credential input for a driver.</summary>
+public sealed record CredentialInput(
+    string EnvironmentVariable,
+    string Prompt,
+    string EmptyInputMessage,
+    string? MissingForStatusMessage);

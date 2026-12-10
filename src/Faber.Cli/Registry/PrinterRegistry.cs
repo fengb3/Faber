@@ -26,6 +26,7 @@ internal sealed class PrinterRegistry
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     };
 
+    private static readonly RegistryJson Json = new(JsonOptions);
     private readonly string directory;
     private readonly string filePath;
     private readonly IPrinterCredentialStore credentials;
@@ -34,23 +35,23 @@ internal sealed class PrinterRegistry
     public PrinterRegistry(PrinterDrivers drivers) : this(Environment.GetEnvironmentVariable("FABER_HOME") is { Length: > 0 } home
         ? home
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData,
-            Environment.SpecialFolderOption.DoNotVerify), "Faber"), drivers: drivers)
+            Environment.SpecialFolderOption.DoNotVerify), "Faber"), null, drivers)
     {
     }
 
-    public PrinterRegistry(string directory, IPrinterCredentialStore? credentials = null, PrinterDrivers? drivers = null)
+    public PrinterRegistry(string directory, IPrinterCredentialStore? credentials, PrinterDrivers drivers)
     {
         this.directory = Path.GetFullPath(directory);
         filePath = Path.Combine(this.directory, "printers.json");
         this.credentials = credentials ?? new PrinterCredentialStore(this.directory);
-        this.drivers = drivers ?? PrinterDrivers.BuiltIn;
+        this.drivers = drivers;
     }
 
     public RegisteredPrinter Add(string name, string driver, string via, string host, string? deviceId, string? accessCode = null)
     {
         ValidateName(name);
-        var backend = drivers.Resolve(driver, via).Driver;
-        backend.ValidateConnection(new PrinterConnection(host, deviceId));
+        var backend = drivers.Resolve(driver, via);
+        backend.Check(new PrinterConnection(host, deviceId));
         if (accessCode is not null) ArgumentException.ThrowIfNullOrWhiteSpace(accessCode);
         return WithLock(printers =>
         {
@@ -119,15 +120,19 @@ internal sealed class PrinterRegistry
         {
             var current = Find(printers, name);
             var registration = drivers.Resolve(current.Driver, via);
-            var backend = registration.Driver;
+
             var connection = new PrinterConnection(host, deviceId ?? current.DeviceId);
-            backend.ValidateConnection(connection);
-            bool identityChanged = !Names.Equals(current.Via, backend.Via)
-                || (current.DeviceId is not null && current.DeviceId != connection.DeviceId)
-                || (registration.IsSameCredentialEndpoint is { } sameEndpoint && !sameEndpoint(current.Host, connection.Host));
+            var validated = registration.Check(connection);
+            bool identityChanged = !Names.Equals(current.Via, registration.Via)
+                || (current.DeviceId is not null && current.DeviceId != connection.DeviceId);
+            if (!identityChanged)
+            {
+                var previous = registration.InspectConnection(new PrinterConnection(current.Host, current.DeviceId));
+                identityChanged = previous.Error is not null || previous.CredentialEndpoint != validated.CredentialEndpoint;
+            }
             var updated = current with
             {
-                Via = backend.Via, Host = connection.Host, DeviceId = connection.DeviceId,
+                Via = registration.Via, Host = connection.Host, DeviceId = connection.DeviceId,
                 HasSavedAccessCode = current.HasSavedAccessCode && !identityChanged,
                 ConnectionRevision = identityChanged ? Guid.NewGuid() : current.ConnectionRevision
             };
@@ -207,7 +212,7 @@ internal sealed class PrinterRegistry
             if (file is null)
                 return [];
 
-            var printers = JsonSerializer.Deserialize<List<RegisteredPrinter>>(file, JsonOptions) ?? throw new JsonException();
+            var printers = JsonSerializer.Deserialize(file, Json.ListRegisteredPrinter) ?? throw new JsonException();
             var ids = new HashSet<Guid>();
             var names = new HashSet<string>(Names);
             foreach (var printer in printers)
@@ -216,8 +221,9 @@ internal sealed class PrinterRegistry
                     throw new JsonException();
 
                 ValidateName(printer.Name);
-                var backend = drivers.Resolve(printer.Driver, printer.Via).Driver;
-                backend.ValidateConnection(new PrinterConnection(printer.Host, printer.DeviceId));
+                if (string.IsNullOrWhiteSpace(printer.Driver) || string.IsNullOrWhiteSpace(printer.Via) ||
+                    printer.Driver.Contains('/') || printer.Via.Contains('/') || string.IsNullOrWhiteSpace(printer.Host))
+                    throw new JsonException();
             }
 
             return printers;
@@ -251,7 +257,7 @@ internal sealed class PrinterRegistry
         {
             using (var file = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                JsonSerializer.Serialize(file, printers, JsonOptions);
+                JsonSerializer.Serialize(file, printers, Json.ListRegisteredPrinter);
                 file.Flush(flushToDisk: true);
             }
 
@@ -295,6 +301,10 @@ internal sealed class PrinterRegistry
     private static void ValidateName(string name)
     {
         if (string.IsNullOrWhiteSpace(name) || name != name.Trim() || name.Any(char.IsControl))
-            throw new ArgumentException("请输入打印机别名，去掉首尾空白和控制字符。");
+            throw new ArgumentException("请用 --printerName 指定非空打印机别名，去掉首尾空白和控制字符。");
     }
 }
+
+[JsonSerializable(typeof(List<RegisteredPrinter>))]
+[JsonSerializable(typeof(Dictionary<string, string>))]
+internal partial class RegistryJson : JsonSerializerContext;

@@ -14,13 +14,25 @@ internal static class BambuLanReader
     private static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(20);
     private static readonly Lazy<X509Certificate2Collection> PrinterRoots = new(LoadPrinterRoots);
 
-    public static Task<PrinterSnapshot> ReadAsync(
-        string host, string deviceId, string accessCode, CancellationToken cancellationToken) =>
-        ReadAsync(host, deviceId, accessCode, 8883, PrinterRoots.Value, cancellationToken);
+    internal static Task<PrinterObservation> ReadObservationAsync(
+        string host, string deviceId, string accessCode, string[] sections, CancellationToken cancellationToken) =>
+        ReadObservationAsync(host, deviceId, accessCode, 8883, PrinterRoots.Value, sections, cancellationToken);
 
-    internal static async Task<PrinterSnapshot> ReadAsync(
+    internal static Task<PrinterObservation> ReadObservationAsync(
         string host, string deviceId, string accessCode, int port, X509Certificate2Collection trustedRoots,
-        CancellationToken cancellationToken, TimeSpan? timeout = null)
+        string[] sections, CancellationToken cancellationToken, TimeSpan? timeout = null) =>
+        ReadAsync(host, deviceId, accessCode, port, trustedRoots, cancellationToken, timeout,
+            sections.Contains("status", StringComparer.Ordinal), reports => reports.Observe(sections));
+
+    internal static Task<PrinterSnapshot> ReadAsync(
+        string host, string deviceId, string accessCode, int port, X509Certificate2Collection trustedRoots,
+        CancellationToken cancellationToken, TimeSpan? timeout = null) =>
+        ReadAsync(host, deviceId, accessCode, port, trustedRoots, cancellationToken, timeout,
+            true, reports => reports.Latest!);
+
+    private static async Task<T> ReadAsync<T>(
+        string host, string deviceId, string accessCode, int port, X509Certificate2Collection trustedRoots,
+        CancellationToken cancellationToken, TimeSpan? timeout, bool requireState, Func<BambuReports, T> project) where T : class
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (trustedRoots.Count == 0)
@@ -50,18 +62,28 @@ internal static class BambuLanReader
         var reports = new BambuReports();
         var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var fullReport = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        PrinterSnapshot? latest = null;
+        T? latest = null;
         client.ApplicationMessageReceivedAsync += message =>
         {
             if (message.ApplicationMessage.Topic == reportTopic && !message.ApplicationMessage.Retain)
             {
                 reports.Merge(message.ApplicationMessage.Payload, DateTimeOffset.UtcNow);
-                if (reports.Latest?.State is not null)
+                if (reports.Latest != null && (!requireState || reports.Latest.State is not null))
                 {
-                    Volatile.Write(ref latest, reports.Latest);
-                    received.TrySetResult();
-                    if (reports.HasFullReport)
-                        fullReport.TrySetResult();
+                    // Store an immutable result. A later, incomplete pushall can replace
+                    // the parser baseline while the first usable result is awaiting delivery.
+                    try
+                    {
+                        Volatile.Write(ref latest, project(reports));
+                        received.TrySetResult();
+                        if (reports.HasFullReport)
+                            fullReport.TrySetResult();
+                    }
+                    catch (Exception ex)
+                    {
+                        received.TrySetException(ex);
+                        fullReport.TrySetException(ex);
+                    }
                 }
             }
             return Task.CompletedTask;
@@ -108,6 +130,7 @@ internal static class BambuLanReader
             {
                 // A live state is already available when this shorter wait expires.
             }
+            cancellationToken.ThrowIfCancellationRequested();
             return Volatile.Read(ref latest)!;
         }
         catch (Exception) when (cancellationToken.IsCancellationRequested)

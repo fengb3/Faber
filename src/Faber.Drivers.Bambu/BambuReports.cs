@@ -7,6 +7,7 @@ namespace Faber.Drivers.Bambu;
 
 internal sealed class BambuReports
 {
+    private BambuHardware hardware = new();
     private string? subtaskName;
     private string? gcodeFile;
 
@@ -44,12 +45,36 @@ internal sealed class BambuReports
                 ReadTemperature(print, "bed_temper", previous?.BedCelsius),
                 receivedAt);
 
+            if (full)
+                hardware = new BambuHardware();
+            hardware.Merge(print, full);
             HasFullReport |= full;
         }
         catch (JsonException)
         {
             // Wait for the next report if a payload is incomplete or malformed.
         }
+    }
+
+    public PrinterObservation Observe(string[] sections)
+    {
+        var status = Latest ?? throw new InvalidOperationException("打印机尚未提供报告。");
+        var builder = new SnapshotBuilder(status.ObservedAt.ToString("O", CultureInfo.InvariantCulture));
+        if (sections.Contains("status", StringComparer.Ordinal))
+            builder.Root.Add(FaberComponents.PrintStatus, new PrintStatus(status.State, status.JobName,
+                status.ProgressPercent, status.Layer, status.TotalLayers, status.RemainingMinutes,
+                status.NozzleCelsius, status.BedCelsius));
+
+        hardware.AddEntities(builder, sections);
+        foreach (string section in sections.Distinct(StringComparer.Ordinal))
+            builder.SetCoverage(section, section switch
+            {
+                "status" => status.State is null ? "partial" : "complete",
+                "toolheads" => hardware.ToolheadCoverage,
+                "feeders" => hardware.FeederCoverage,
+                _ => "unsupported",
+            });
+        return builder.Build();
     }
 
     private static string? ReadString(JsonElement print, string name, string? previous)

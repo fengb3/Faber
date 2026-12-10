@@ -7,8 +7,21 @@ namespace Faber.Tests;
 public sealed class PrinterRegistryTests : IDisposable
 {
     private readonly DirectoryInfo directory = Directory.CreateTempSubdirectory("faber-registry-");
-    private PrinterRegistry Open() => new(directory.FullName);
+    private PrinterRegistry Open() => ManagedDrivers.Registry(directory.FullName);
     private PrinterCredentialStore Credentials => new(directory.FullName);
+
+    [Fact]
+    public void CanRepairAnAddressRejectedByANewerDriverWithoutReusingItsCredential()
+    {
+        var printer = Open().Add("old", "moonraker", "lan", "old.local", null, "old-key");
+        var path = Path.Combine(directory.FullName, "printers.json");
+        File.WriteAllText(path, File.ReadAllText(path).Replace("old.local", "legacy://old.local"));
+        var repaired = Open().SetConnection("old", "lan", "new.local", null);
+        Assert.Equal("new.local", repaired.Host);
+        Assert.False(repaired.HasSavedAccessCode);
+        Assert.NotEqual(printer.ConnectionRevision, repaired.ConnectionRevision);
+        Assert.Null(Credentials.Read(printer.Id));
+    }
 
     [Fact]
     public void AccessCodesFollowRegistryIdentityThroughRenameAndHostChange()
@@ -113,7 +126,7 @@ public sealed class PrinterRegistryTests : IDisposable
             return intermediateCode;
         });
 
-        var reader = new PrinterRegistry(directory.FullName, store);
+        var reader = ManagedDrivers.Registry(directory.FullName, store);
         Assert.Throws<InvalidOperationException>(() => reader.GetSavedAccessCode(first));
         Assert.Equal("restored-test-code", Open().GetSavedAccessCode(Open().Get("p")));
     }
@@ -160,7 +173,7 @@ public sealed class PrinterRegistryTests : IDisposable
             Directory.CreateDirectory(Path.Combine(directory.FullName, "printers.json"));
         });
 
-        var registry = new PrinterRegistry(directory.FullName, store);
+        var registry = ManagedDrivers.Registry(directory.FullName, store);
         Assert.Throws<IOException>(() => registry.Add("bench", "bambu", "lan", "desk.local", null, "first-test-code"));
         Assert.NotEqual(Guid.Empty, attemptedId);
         Assert.Null(Credentials.Read(attemptedId));
@@ -182,7 +195,7 @@ public sealed class PrinterRegistryTests : IDisposable
             }
         });
 
-        var registry = new PrinterRegistry(directory.FullName, store);
+        var registry = ManagedDrivers.Registry(directory.FullName, store);
         Assert.Throws<IOException>(() => registry.SetAccessCode(printer, "replacement-test-code"));
         Assert.Equal("previous-test-code", Credentials.Read(printer.Id));
     }
@@ -196,7 +209,7 @@ public sealed class PrinterRegistryTests : IDisposable
             File.WriteAllText(Path.Combine(directory.FullName, "credentials.json"), "{");
         });
 
-        var registry = new PrinterRegistry(directory.FullName, store);
+        var registry = ManagedDrivers.Registry(directory.FullName, store);
         var error = Assert.Throws<InvalidOperationException>(() => registry.Add("bench", "bambu", "lan", "desk.local", null, "first-test-code"));
         Assert.Contains("printers.json", error.Message);
         Assert.Contains("credentials.json", error.Message);
@@ -251,7 +264,10 @@ public sealed class PrinterRegistryTests : IDisposable
     [InlineData("bench", "bambu", "lan", "printer.local", "")]
     public void InvalidInputLeavesRegistryEmpty(string name, string driver, string via, string host, string? serial)
     {
-        Assert.Throws<ArgumentException>(() => Open().Add(name, driver, via, host, serial));
+        if (driver == "unknown" || via == "cloud")
+            Assert.Throws<MissingPrinterDriverException>(() => Open().Add(name, driver, via, host, serial));
+        else
+            Assert.Throws<ArgumentException>(() => Open().Add(name, driver, via, host, serial));
         Assert.Empty(Open().List());
     }
 

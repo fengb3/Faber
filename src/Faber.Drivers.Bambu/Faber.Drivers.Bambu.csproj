@@ -3,10 +3,14 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>0.1.0</Version>
+    <Version>0.1.1</Version>
+    <PublishAot>true</PublishAot>
+    <SuperCliInstallSkill>false</SuperCliInstallSkill>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Faber.Cli/PrinterNameFilter.cs" Link="PrinterNameFilter.cs" />
     <ProjectReference Include="../Faber.Sdk/Faber.Sdk.csproj" />
+    <PackageReference Include="SuperCli.PluginSdk" Version="[0.2.2]" />
     <PackageReference Include="MQTTnet" Version="5.2.0.1603" />
     <EmbeddedResource Include="printer.cer" LogicalName="Faber.Drivers.Bambu.printer.cer" />
     <InternalsVisibleTo Include="Faber.Tests" />

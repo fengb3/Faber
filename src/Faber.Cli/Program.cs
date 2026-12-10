@@ -2,15 +2,47 @@ using Faber;
 using Faber.Registry;
 using Microsoft.Extensions.DependencyInjection;
 using SuperCli;
+using SuperCli.Exceptions;
 
-[assembly: CliDescription("登记本机的 3D 打印机，通过局域网查询拓竹和 Klipper 打印状态。")]
+[assembly: CliDescription("登记本机的 3D 打印机，通过驱动查询状态和部件。")]
 
 try
 {
+    // StreamWriter defaults to UTF-8 without a BOM. Leave attached terminals on their own code page.
+    if (Console.IsOutputRedirected)
+        Console.SetOut(new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true });
+    if (Console.IsErrorRedirected)
+        Console.SetError(new StreamWriter(Console.OpenStandardError()) { AutoFlush = true });
+    if (args.Any(arg => arg is "--help" or "-h" or "-?"))
+        Console.SetOut(new PrinterHelpWriter(Console.Out));
+
     var builder = CliApplication.CreateBuilder();
-    builder.Services.AddSingleton(PrinterDrivers.BuiltIn);
-    builder.Services.AddSingleton<PrinterRegistry>();
-    return await builder.Build().RunAsync(args);
+    builder.Services.AddSingleton(DriverCatalog.Load(builder));
+    builder.Services.AddScoped(sp => new PrinterRegistry(sp.GetRequiredService<PrinterDrivers>()));
+    var app = PrinterApplication.Build(builder);
+    int exitCode = 1;
+    try
+    {
+        exitCode = await app.RunAsync(args);
+    }
+    finally
+    {
+        try
+        {
+            await app.DisposeAsync();
+        }
+        catch (Exception)
+        {
+            // SuperCli can report a child scope's cleanup failure again during application shutdown.
+            // Keep the command's error or cancellation and never print raw plugin teardown diagnostics.
+            if (exitCode == 0)
+            {
+                Console.Error.WriteLine("关闭打印机驱动失败。");
+                exitCode = 1;
+            }
+        }
+    }
+    return exitCode;
 }
 catch (OperationCanceledException)
 {
@@ -18,8 +50,8 @@ catch (OperationCanceledException)
     return 130;
 }
 catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException
-                              or UnauthorizedAccessException or TimeoutException)
+                              or UnauthorizedAccessException or TimeoutException or PluginServiceException or PluginConfigurationException)
 {
-    Console.Error.WriteLine(ex.Message);
+    Console.Error.WriteLine(ex is PluginServiceException service ? service.Reason : ex.Message);
     return 1;
 }

@@ -12,6 +12,35 @@ public sealed class CliTests : IDisposable
     private readonly DirectoryInfo home = Directory.CreateTempSubdirectory("faber-cli-");
 
     [Fact]
+    public async Task EmptyFleetReturnsAnEmptyArray() =>
+        Assert.Empty((await Success("status")).EnumerateArray());
+
+    [Fact]
+    public async Task ExplicitEmptyPrinterNameDoesNotQueryTheWholeFleet()
+    {
+        var response = await Run("status", "--printerName", "");
+        Assert.NotEqual(0, response.Code);
+        Assert.Contains("--printerName", response.Error);
+        Assert.Empty(response.Output);
+    }
+
+    [Fact]
+    public async Task RemovedDriverDoesNotPreventManagingItsRegistration()
+    {
+        File.WriteAllText(Path.Combine(home.FullName, "printers.json"), """
+            [{"id":"de210e0e-b0dc-49b2-9f08-a3ceb32741c1","name":"desk","driver":"absent","via":"lan","host":"offline"}]
+            """);
+        Assert.Equal("desk", (await Success("info", "--printerName", "desk")).GetProperty("name").GetString());
+        var fleet = await Run("status");
+        Assert.Equal(1, fleet.Code);
+        using var json = JsonDocument.Parse(fleet.Output);
+        Assert.Equal("driver_unavailable", json.RootElement[0].GetProperty("error").GetProperty("code").GetString());
+        await Success("rename", "--printerName", "desk", "--new-name", "old");
+        await Success("remove", "--printerName", "old");
+        Assert.Empty((await Success("list")).EnumerateArray());
+    }
+
+    [Fact]
     public async Task VersionMatchesTheBuiltCli()
     {
         var result = await RunRoot("--version");
@@ -23,7 +52,7 @@ public sealed class CliTests : IDisposable
     [Fact]
     public async Task RegistryCommandsWorkAcrossSeparateInvocations()
     {
-        var added = await Success("add", "--printerName", "bench", "--driver", "bambu", "--via", "lan", "--host", "desk.local");
+        var added = await Success("register", "bambu", "--printerName", "bench", "--host", "desk.local");
         string id = added.GetProperty("id").GetString()!;
         var set = await Success("connection", "set", "--printerName", "bench", "--via", "lan", "--host", "192.0.2.10", "--device-id", "TEST123");
         Assert.Equal("TEST123", set.GetProperty("deviceId").GetString());
@@ -40,7 +69,7 @@ public sealed class CliTests : IDisposable
     [Fact]
     public async Task StatusExplainsHowToSupplyMissingConnectionDetails()
     {
-        await Success("add", "--printerName", "bench", "--driver", "bambu", "--via", "lan", "--host", "desk.local");
+        await Success("register", "bambu", "--printerName", "bench", "--host", "desk.local");
         var missingSerial = await Run("status", "--printerName", "bench");
         Assert.NotEqual(0, missingSerial.Code);
         Assert.Contains("--device-id", missingSerial.Error);
@@ -67,7 +96,7 @@ public sealed class CliTests : IDisposable
         const string apiKey = "moonraker-test-key";
         const string bambuCode = "bambu-only-test-code";
         var added = await RunWithCredentials(bambuCode, requiresKey ? $" {apiKey} " : null,
-            ["printer", "add", "--printerName", "klipper", "--driver", "moonraker", "--via", "lan", "--host", $"127.0.0.1:{port}"]);
+            ["printer", "register", "moonraker", "--printerName", "klipper", "--host", $"127.0.0.1:{port}"]);
         Assert.True(added.Code == 0, added.Error);
         Assert.DoesNotContain(apiKey, added.Output + added.Error);
         Assert.DoesNotContain(bambuCode, added.Output + added.Error);
@@ -87,6 +116,8 @@ public sealed class CliTests : IDisposable
         Assert.StartsWith("GET /printer/objects/query?", request[0]);
         Assert.Contains("print_stats=state,filename,info", request[0]);
         Assert.Contains("extruder=temperature", request[0]);
+        Assert.Contains("virtual_sdcard=progress", request[0]);
+        Assert.Contains("webhooks=state", request[0]);
         Assert.DoesNotContain(request, line => line.Contains(bambuCode, StringComparison.Ordinal));
         var keyHeaders = request.Where(line => line.StartsWith("X-Api-Key:", StringComparison.OrdinalIgnoreCase)).ToArray();
         if (requiresKey)
@@ -117,7 +148,7 @@ public sealed class CliTests : IDisposable
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        await Success("add", "--printerName", "klipper", "--driver", "moonraker", "--via", "lan", "--host", $"http://127.0.0.1:{port}");
+        await Success("register", "moonraker", "--printerName", "klipper", "--host", $"http://127.0.0.1:{port}");
 
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         var command = Run("status", "--printerName", "klipper");
@@ -149,24 +180,25 @@ public sealed class CliTests : IDisposable
     [Fact]
     public async Task UnknownRemoveOptionLeavesTheRegistrationIntact()
     {
-        await Success("add", "--printerName", "bench", "--driver", "bambu", "--via", "lan", "--host", "desk.local");
+        await Success("register", "bambu", "--printerName", "bench", "--host", "desk.local");
         var result = await Run("remove", "--printerName", "bench", "--dry-run");
         Assert.NotEqual(0, result.Code);
         Assert.Equal("bench", (await Success("info", "--printerName", "bench")).GetProperty("name").GetString());
     }
 
     [Fact]
-    public async Task AddHelpExplainsWhereTheAccessCodeComesFrom()
+    public async Task BambuRegistrationHelpExplainsWhereTheAccessCodeComesFrom()
     {
-        var result = await Run("add", "--help");
+        var result = await Run("register", "bambu", "--help");
         Assert.Equal(0, result.Code);
+        Assert.Contains("--device-id", result.Output);
         Assert.Contains("FABER_BAMBU_ACCESS_CODE", result.Output);
     }
 
     [Fact]
     public async Task CanRegisterWithoutACodeAndConfigureItLater()
     {
-        var result = await Run("add", "--printerName", "desk", "--driver", "bambu", "--via", "lan", "--host", "desk.local");
+        var result = await Run("register", "bambu", "--printerName", "desk", "--host", "desk.local");
         Assert.Equal(0, result.Code);
         using var entry = JsonDocument.Parse(result.Output);
         Assert.False(entry.RootElement.GetProperty("hasSavedAccessCode").GetBoolean());
@@ -181,8 +213,7 @@ public sealed class CliTests : IDisposable
     public async Task PrinterCredentialsPersistInTheSelectedHomeAcrossProcesses()
     {
         string code = Guid.NewGuid().ToString("N");
-        var added = await RunWithCode(code, "printer", "add", "--printerName", "desk", "--driver", "bambu",
-            "--via", "lan", "--host", "127.0.0.1", "--device-id", "TEST123");
+        var added = await RunWithCode(code, "printer", "register", "bambu", "--printerName", "desk", "--host", "127.0.0.1", "--device-id", "TEST123");
         Assert.True(added.Code == 0, added.Error);
         Assert.DoesNotContain(code, added.Output + added.Error);
         using var printer = JsonDocument.Parse(added.Output);
@@ -209,12 +240,98 @@ public sealed class CliTests : IDisposable
         return document.RootElement.TryGetProperty(id.ToString("N"), out var code) ? code.GetString() : null;
     }
 
-    [Fact]
-    public async Task SingleDeviceCommandsRequireNamedTarget()
+    [Theory]
+    [InlineData("info")]
+    [InlineData("inspect")]
+    [InlineData("remove")]
+    public async Task SingleDeviceCommandsRequireNamedTarget(string command)
     {
-        var result = await Run("status");
+        var result = await Run(command);
         Assert.NotEqual(0, result.Code);
         Assert.Contains("--printerName", result.Error);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("printer")]
+    [InlineData("printer list")]
+    [InlineData("printer register")]
+    [InlineData("printer auth")]
+    [InlineData("printer connection")]
+    [InlineData("bambu")]
+    [InlineData("bambu ams")]
+    [InlineData("moonraker")]
+    public async Task GroupsAndListDoNotAdvertisePrinterName(string path)
+    {
+        var result = await RunRoot([.. path.Split(' ', StringSplitOptions.RemoveEmptyEntries), "--help"]);
+        Assert.Equal(0, result.Code);
+        Assert.DoesNotContain("--printername", result.Output, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("--printer-name", result.Output);
+    }
+
+    [Theory]
+    [InlineData("printer status")]
+    [InlineData("printer info")]
+    [InlineData("printer inspect")]
+    [InlineData("printer rename")]
+    [InlineData("printer remove")]
+    [InlineData("printer connection set")]
+    [InlineData("printer auth set")]
+    [InlineData("printer register bambu")]
+    [InlineData("printer register moonraker")]
+    [InlineData("bambu ams list")]
+    [InlineData("moonraker server-info")]
+    public async Task TargetedCommandHelpShowsCanonicalPrinterName(string path)
+    {
+        var result = await RunRoot([.. path.Split(' '), "--help"]);
+        Assert.Equal(0, result.Code);
+        Assert.Matches(@"(?m)^  --printerName\s+<", result.Output);
+        Assert.DoesNotContain("--printername", result.Output);
+        Assert.DoesNotContain("--printer-name", result.Output);
+    }
+
+    [Theory]
+    [InlineData("bambu", "FABER_BAMBU_ACCESS_CODE")]
+    [InlineData("moonraker", "FABER_MOONRAKER_API_KEY")]
+    public async Task RegistrationHelpDescribesTheDriversOwnOptions(string driver, string credential)
+    {
+        var result = await Run("register", driver, "--help");
+        Assert.Equal(0, result.Code);
+        Assert.Contains(credential, result.Output);
+        Assert.Contains("--host", result.Output);
+        Assert.Contains("--prompt", result.Output);
+        Assert.DoesNotContain("--driver", result.Output);
+        Assert.DoesNotContain("--via", result.Output);
+        if (driver == "moonraker")
+            Assert.DoesNotContain("--device-id", result.Output);
+    }
+
+    [Theory]
+    [InlineData("printer register bambu --host localhost")]
+    [InlineData("printer register moonraker --host localhost")]
+    [InlineData("printer auth set")]
+    [InlineData("bambu ams list")]
+    [InlineData("moonraker server-info")]
+    public async Task MissingTargetErrorsUseTheCanonicalOption(string invocation)
+    {
+        var result = await RunRoot(invocation.Split(' '));
+        Assert.NotEqual(0, result.Code);
+        Assert.Contains("--printerName", result.Error);
+        Assert.DoesNotContain("--printer-name", result.Error);
+    }
+
+    [Theory]
+    [InlineData("add --printerName desk --driver bambu --via lan --host example.local")]
+    [InlineData("register bambu --printerName desk --host example.local --driver bambu")]
+    [InlineData("register bambu --printerName desk --host example.local --via lan")]
+    [InlineData("register moonraker --printerName desk --host example.local --device-id SERIAL")]
+    [InlineData("register bambu --printerName desk --host example.local unexpected")]
+    [InlineData("list --printerName desk")]
+    public async Task InvalidRegistryArgumentsDoNotCreatePrinters(string invocation)
+    {
+        var result = await Run(invocation.Split(' '));
+        Assert.NotEqual(0, result.Code);
+        Assert.Empty((await Success("list")).EnumerateArray());
     }
 
     private async Task<JsonElement> Success(params string[] args)
@@ -241,7 +358,9 @@ public sealed class CliTests : IDisposable
             UseShellExecute = false,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
-            RedirectStandardError = true
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
         };
         start.Environment["FABER_HOME"] = home.FullName;
         start.Environment.Remove("FABER_BAMBU_ACCESS_CODE");

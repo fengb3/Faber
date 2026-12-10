@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PublishAot>true</PublishAot>
+    <SuperCliInstallSkill>false</SuperCliInstallSkill>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Faber.Sdk" Version="[0.1.1]" />
+    <PackageReference Include="SuperCli.PluginSdk" Version="[0.2.2]" />
+  </ItemGroup>
+</Project>

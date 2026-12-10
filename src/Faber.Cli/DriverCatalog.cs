@@ -1,0 +1,55 @@
+using System.Text.Json;
+using SuperCli;
+
+namespace Faber;
+
+internal sealed record DriverCatalog(IReadOnlySet<string> Keys)
+{
+    // SuperCli contract identity consists of the assembly name, public key token and metadata name.
+    private const string DriverContract = "Faber.Sdk::Faber.Sdk.IPrinterDriver";
+
+    internal static string? UserPlugins(string? home, string profile) =>
+        home is { Length: > 0 } ? Path.Combine(home, "plugins") :
+        Path.IsPathFullyQualified(profile) ? Path.Combine(profile, ".faber", "plugins") : null;
+
+    internal static DriverCatalog Load(CliApplicationBuilder builder)
+    {
+        var user = UserPlugins(Environment.GetEnvironmentVariable("FABER_HOME"),
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile, Environment.SpecialFolderOption.DoNotVerify));
+        var roots = new[] { Path.Combine(AppContext.BaseDirectory, "plugins"), user }.OfType<string>();
+        var paths = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        var keys = new Dictionary<string, string>(StringComparer.Ordinal);
+        var commands = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var root in roots.Where(Directory.Exists))
+        {
+            foreach (var dir in Directory.GetDirectories(root).Prepend(root))
+            foreach (var manifest in Directory.EnumerateFiles(dir, "*.supercli.json").Order(StringComparer.Ordinal))
+            {
+                var path = Path.GetFullPath(manifest);
+                if (!paths.Add(path)) continue;
+                builder.LoadPlugin(path); // SuperCli validates schema, RID and native library before indexing.
+                using var file = File.OpenRead(path);
+                using var doc = JsonDocument.Parse(file);
+                var data = doc.RootElement;
+                foreach (var export in data.GetProperty("exports").EnumerateArray())
+                {
+                    if (export.GetProperty("contractId").GetString() != DriverContract) continue;
+                    string? key = export.TryGetProperty("key", out var field) ? field.GetString() : null;
+                    if (key is null || key.Split('/') is not [ { Length: > 0 }, { Length: > 0 } ]
+                        || key != key.ToLowerInvariant() || key.Any(char.IsWhiteSpace))
+                        throw new InvalidOperationException($"插件 {path} 需要小写的 driver/via 驱动标识。");
+                    AddUnique(keys, key, path);
+                }
+                foreach (var command in data.GetProperty("commands").EnumerateArray())
+                    AddUnique(commands, string.Join(' ', command.GetProperty("path").EnumerateArray().Select(p => p.GetString())), path);
+            }
+        }
+        return new(keys.Keys.ToHashSet(StringComparer.Ordinal));
+    }
+
+    private static void AddUnique(Dictionary<string, string> index, string key, string path)
+    {
+        if (!index.TryAdd(key, path))
+            throw new InvalidOperationException($"插件声明冲突 {key}，来源为 {index[key]} 和 {path}。");
+    }
+}

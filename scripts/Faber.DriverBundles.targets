@@ -1,0 +1,53 @@
+<Project>
+  <PropertyGroup>
+    <_FaberRoot>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..'))</_FaberRoot>
+    <_FaberRid Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</_FaberRid>
+    <_FaberRid Condition="'$(_FaberRid)' == ''">$(NETCoreSdkPortableRuntimeIdentifier)</_FaberRid>
+    <_FaberStage>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(BaseIntermediateOutputPath)', 'native-plugins', '$(Configuration)', '$(_FaberRid)'))</_FaberStage>
+    <_FaberLibraryExt Condition="$(_FaberRid.StartsWith('win-'))">.dll</_FaberLibraryExt>
+    <_FaberLibraryExt Condition="$(_FaberRid.StartsWith('osx-'))">.dylib</_FaberLibraryExt>
+    <_FaberLibraryExt Condition="'$(_FaberLibraryExt)' == ''">.so</_FaberLibraryExt>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <_FaberDriverInput Include="$(_FaberRoot)src/Faber.Cli/PrinterNameFilter.cs" />
+    <_FaberDriver Include="Bambu" Id="bambu" />
+    <_FaberDriver Include="Moonraker" Id="moonraker" />
+    <_FaberDriverInput Include="$(_FaberRoot)src/Faber.Drivers.*/**/*.cs;$(_FaberRoot)src/Faber.Sdk/**/*.cs;$(_FaberRoot)src/Faber.Drivers.*/**/*.cer"
+                       Exclude="$(_FaberRoot)src/*/obj/**/*;$(_FaberRoot)src/*/bin/**/*" />
+    <_FaberDriverInput Include="$(_FaberRoot)src/Faber.Drivers.*/*.csproj;$(_FaberRoot)src/Faber.Sdk/*.csproj;$(_FaberRoot)global.json;$(MSBuildThisFileFullPath)" />
+  </ItemGroup>
+
+  <!-- Record the list as well as individual timestamps, so deleting a source triggers a new publish. -->
+  <Target Name="_FaberDriverInputs">
+    <MakeDir Directories="$(_FaberStage)" />
+    <WriteLinesToFile File="$(_FaberStage)/inputs.txt" Lines="@(_FaberDriverInput);$(NETCoreSdkVersion)"
+                      WriteOnlyWhenDifferent="true" Overwrite="true" />
+    <Delete Files="$(_FaberStage)/%(_FaberDriver.Id).stamp"
+            Condition="!Exists('$(_FaberStage)/plugins/%(_FaberDriver.Id)/Faber.Drivers.%(_FaberDriver.Identity).supercli.json') or !Exists('$(_FaberStage)/plugins/%(_FaberDriver.Id)/Faber.Drivers.%(_FaberDriver.Identity)$(_FaberLibraryExt)')" />
+  </Target>
+
+  <!-- Each driver gets isolated intermediate files. Solution builds can build the managed test
+       assemblies concurrently. Do not propagate the host's Pack, PublishDir or AOT properties. -->
+  <Target Name="_FaberPublishDriver" DependsOnTargets="_FaberDriverInputs"
+          Inputs="@(_FaberDriverInput);$(_FaberStage)/inputs.txt"
+          Outputs="$(_FaberStage)/%(_FaberDriver.Id).stamp">
+    <Exec WorkingDirectory="$(_FaberRoot)"
+          Command="dotnet publish &quot;src/Faber.Drivers.%(_FaberDriver.Identity)/Faber.Drivers.%(_FaberDriver.Identity).csproj&quot; -c Release -r $(_FaberRid) --artifacts-path &quot;$(_FaberStage)/build/%(_FaberDriver.Id)&quot; -o &quot;$(_FaberStage)/plugins/%(_FaberDriver.Id)&quot; -p:SuperCliInstallSkill=false" />
+    <Touch Files="$(_FaberStage)/%(_FaberDriver.Id).stamp" AlwaysCreate="true" />
+  </Target>
+
+  <!-- ContentWithTargetPath is copied on build and publish, including transitively to
+       Faber.Tests via its CLI ProjectReference. Evaluate the glob after the first publish. -->
+  <Target Name="FaberIncludeDrivers" BeforeTargets="AssignTargetPaths"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(FaberBuildPlugins)' != 'false'"
+          DependsOnTargets="_FaberPublishDriver">
+    <ItemGroup>
+      <_FaberBundleFile Include="$(_FaberStage)/plugins/**/*"
+                        Exclude="$(_FaberStage)/plugins/**/*.pdb;$(_FaberStage)/plugins/**/*.dbg;$(_FaberStage)/plugins/**/*.lib;$(_FaberStage)/plugins/**/*.exp;$(_FaberStage)/plugins/**/*.dSYM/**/*" />
+      <Content Include="@(_FaberBundleFile)"
+               Link="plugins/%(_FaberBundleFile.RecursiveDir)%(_FaberBundleFile.Filename)%(_FaberBundleFile.Extension)" Pack="false"
+               CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+</Project>

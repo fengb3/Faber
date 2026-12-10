@@ -2,7 +2,7 @@
 
 ## Project Structure
 
-Faber registers Bambu and Klipper printers and reads LAN status. In `src/Faber.Cli/`, `Program.cs` starts SuperCli, `PrinterCommands.cs` defines commands, and `PrinterDrivers.cs` registers printer drivers. Use `Registry/` for registration and `Credentials/` for credential storage. `src/Faber.Sdk/` defines the driver contracts. `src/Faber.Drivers.Bambu/` implements Bambu LAN via MQTT, parses reports, and embeds `printer.cer`. `src/Faber.Drivers.Moonraker/` reads Klipper status through the Moonraker HTTP API.
+Faber registers printers and reads status through Native AOT driver plugins. In `src/Faber.Cli/`, `Program.cs` starts SuperCli, `DriverCatalog.cs` discovers bundled and user plugins, `PrinterDrivers.cs` resolves keyed drivers, and `PrinterCommands.cs` defines the generic commands. Use `Registry/` for registration and `Credentials/` for credential storage. `src/Faber.Sdk/` defines the driver contracts and component model. `src/Faber.Drivers.Bambu/` implements Bambu LAN via MQTT and embeds `printer.cer`. `src/Faber.Drivers.Moonraker/` reads Klipper status through the Moonraker HTTP API. Both are published as plugins and own their brand commands.
 
 See `README.md` for usage and `docs/printer-routes.md` for proposals.
 
@@ -14,7 +14,7 @@ From the root, use .NET 10.
 - `dotnet test tests/Faber.Tests` runs xUnit tests.
 - `python -B -m unittest discover -s tests/release -v` tests release eligibility and hooks (Python 3, Git, PowerShell 7.4+).
 - `dotnet run --project src/Faber.Cli -- printer --help` shows printer commands.
-- `dotnet pack src/Faber.Cli -c Release -o artifacts/packages` packages the CLI.
+- `python -B scripts/publish_bundle.py --rid win-x64 --verify` builds and checks the native CLI bundle and the platform-specific .NET tool packages. Use the matching RID on Linux and macOS.
 
 ## Coding Style and Naming
 

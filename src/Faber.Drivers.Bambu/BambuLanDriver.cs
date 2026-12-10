@@ -1,47 +1,72 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Text.Json;
 using Faber.Sdk;
 
 namespace Faber.Drivers.Bambu;
 
 public sealed class BambuLanDriver : IPrinterDriver
 {
-    private readonly Func<string, string, string, CancellationToken, Task<PrinterSnapshot>> read;
+    public const string DriverKey = "bambu/lan";
+    private readonly ICurrentPrinter current;
+    private readonly Func<string, string, string, string[], CancellationToken, Task<PrinterObservation>> read;
 
-    public BambuLanDriver() : this(BambuLanReader.ReadAsync)
+    public BambuLanDriver(ICurrentPrinter current) : this(current, BambuLanReader.ReadObservationAsync)
     {
     }
 
-    internal BambuLanDriver(Func<string, string, string, CancellationToken, Task<PrinterSnapshot>> read)
+    internal BambuLanDriver(ICurrentPrinter current,
+        Func<string, string, string, string[], CancellationToken, Task<PrinterObservation>> read)
     {
+        this.current = current;
         this.read = read;
     }
 
-    public string Id => "bambu";
-    public string Via => "lan";
+    public CredentialInput CredentialInput { get; } = new(
+        "FABER_BAMBU_ACCESS_CODE",
+        "请输入机身网络设置中显示的 LAN 访问码，按回车确认（输入隐藏）：",
+        "LAN 访问码不能为空。",
+        "这台打印机尚无可用的访问码。请运行 printer auth set --printerName <别名> 保存，或设置 FABER_BAMBU_ACCESS_CODE。");
 
-    public void ValidateConnection(PrinterConnection connection)
+    public ConnectionCheck CheckConnection(PrinterConnection connection)
     {
         if (!IsHost(connection.Host))
-            throw new ArgumentException("--host 需要 IP 地址或 DNS 主机名，请去掉协议、路径及端口。");
+            return new("--host 需要 IP 地址或 DNS 主机名，请去掉协议、路径及端口。", null);
         if (connection.DeviceId is { } deviceId && (deviceId.Length == 0 || !deviceId.All(char.IsAsciiLetterOrDigit)))
-            throw new ArgumentException("--device-id 需要打印机序列号，仅接受英文字母和数字。");
+            return new("--device-id 需要打印机序列号，仅接受英文字母和数字。", null);
+        return new(null, null);
     }
 
-    public Task<PrinterSnapshot> ReadStatusAsync(PrinterConnection connection, Func<string?> readCredential,
-        CancellationToken cancellationToken = default)
+    public Task<PrinterObservation> ReadAsync(PrinterReadRequest request, CancellationToken cancellationToken)
     {
-        ValidateConnection(connection);
+        cancellationToken.ThrowIfCancellationRequested();
+        var connection = current.GetTarget(DriverKey).Connection;
+        if (CheckConnection(connection).Error is { } error)
+            throw new ArgumentException(error);
         if (connection.DeviceId is null)
             throw new InvalidOperationException("读取状态需要机身序列号。请使用 printer connection set 并提供 --device-id。");
 
-        string? accessCode = readCredential();
+        string? accessCode = current.ReadCredential(DriverKey);
         if (string.IsNullOrWhiteSpace(accessCode))
             throw new InvalidOperationException("读取拓竹 LAN 状态需要访问码。");
 
-        return read(connection.Host, connection.DeviceId, accessCode, cancellationToken);
+        return read(connection.Host, connection.DeviceId, accessCode, request.Sections, cancellationToken);
     }
 
+    internal async Task<AmsList> ListAmsAsync(CancellationToken cancellationToken)
+    {
+        var snapshot = await ReadAsync(new(["feeders"]), cancellationToken);
+        var children = snapshot.Relations.Where(r => r.Kind == "contains").ToLookup(r => r.From, r => r.To);
+        var entities = snapshot.Entities.ToDictionary(e => e.Id);
+        var units = snapshot.Entities.Where(e => e.Components.Any(c => c.Type == FaberComponents.Feeder.Type))
+            .Select(e => new AmsUnit(e.Id, children[e.Id].Select(id =>
+            {
+                var slot = entities[id].Components.Single(c => c.Type == FaberComponents.Slot.Type);
+                var data = JsonSerializer.Deserialize(slot.PayloadJson, ComponentJson.Default.FilamentSlot)!;
+                return new AmsSlot(id, data.Occupied, data.Material);
+            }).ToArray())).ToArray();
+        return new(snapshot.Sections.Single(s => s.Section == "feeders").Coverage, units);
+    }
     private static bool IsHost(string host)
     {
         if (string.IsNullOrWhiteSpace(host) || host.Length > 254 || host[0] == '[' || host.Any(char.IsWhiteSpace))

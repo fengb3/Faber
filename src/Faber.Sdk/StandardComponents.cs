@@ -1,0 +1,68 @@
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
+
+namespace Faber.Sdk;
+
+/// <summary>Identifies a component schema and provides its AOT-compatible payload serializer.</summary>
+public sealed record ComponentDefinition<T>(string Type, int Version, JsonTypeInfo<T> JsonType);
+
+/// <summary>The standard component schemas shared across drivers.</summary>
+public static class FaberComponents
+{
+    /// <summary>Whole-printer status on the root entity.</summary>
+    public static readonly ComponentDefinition<PrintStatus> PrintStatus = new("faber.print-status", 1, ComponentJson.Default.PrintStatus);
+    /// <summary>A print head.</summary>
+    public static readonly ComponentDefinition<Marker> Toolhead = new("faber.toolhead", 1, ComponentJson.Default.Marker);
+    /// <summary>A nozzle.</summary>
+    public static readonly ComponentDefinition<Marker> Nozzle = new("faber.nozzle", 1, ComponentJson.Default.Marker);
+    /// <summary>A measured temperature on the associated entity.</summary>
+    public static readonly ComponentDefinition<Temperature> Temperature = new("faber.temperature", 1, ComponentJson.Default.Temperature);
+    /// <summary>A filament feeder.</summary>
+    public static readonly ComponentDefinition<Marker> Feeder = new("faber.filament-feeder", 1, ComponentJson.Default.Marker);
+    /// <summary>A filament slot in a feeder.</summary>
+    public static readonly ComponentDefinition<FilamentSlot> Slot = new("faber.filament-slot", 1, ComponentJson.Default.FilamentSlot);
+}
+
+/// <summary>Helpers for building entities from named component schemas.</summary>
+public static class NodeExtensions
+{
+    /// <summary>Attaches a component to an existing entity.</summary>
+    public static void Add<T>(this SnapshotBuilder.Node node, ComponentDefinition<T> definition, T value) =>
+        node.Add(definition.Type, definition.Version, value, definition.JsonType);
+
+    /// <summary>Creates a contained entity and attaches a component.</summary>
+    public static SnapshotBuilder.Node AddChild<T>(
+        this SnapshotBuilder.Node parent, string id, ComponentDefinition<T> definition, T value)
+    {
+        var node = parent.AddChild(id);
+        node.Add(definition, value);
+        return node;
+    }
+
+    /// <summary>Creates a contained entity carrying a marker.</summary>
+    public static SnapshotBuilder.Node AddChild(
+        this SnapshotBuilder.Node parent, string id, ComponentDefinition<Marker> definition) =>
+        parent.AddChild(id, definition, new Marker());
+}
+
+/// <summary>A component that identifies the kind of an entity without additional properties.</summary>
+public sealed record Marker;
+
+/// <summary>A measured temperature in degrees Celsius.</summary>
+public sealed record Temperature(double Celsius);
+
+/// <summary>Filament slot state. Unknown occupancy and material are independently nullable.</summary>
+public sealed record FilamentSlot(bool? Occupied, string? Material);
+
+/// <summary>The printer's summary fields. Unavailable readings are null.</summary>
+public sealed record PrintStatus(
+    string? State, string? JobName, int? ProgressPercent, int? Layer, int? TotalLayers,
+    int? RemainingMinutes, double? NozzleCelsius, double? BedCelsius);
+
+/// <summary>Source-generated JSON metadata for the standard v1 component payloads.</summary>
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(Marker))]
+[JsonSerializable(typeof(PrintStatus))]
+[JsonSerializable(typeof(Temperature))]
+[JsonSerializable(typeof(FilamentSlot))]
+public partial class ComponentJson : JsonSerializerContext;

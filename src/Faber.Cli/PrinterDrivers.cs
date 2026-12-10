@@ -1,33 +1,35 @@
-using Faber.Drivers.Bambu;
-using Faber.Drivers.Moonraker;
 using Faber.Sdk;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Faber;
 
-internal sealed record PrinterDriverRegistration(IPrinterDriver Driver, PrinterAccessCodeInput? AccessCodeInput = null,
-    Func<string, string, bool>? IsSameCredentialEndpoint = null)
+internal sealed class MissingPrinterDriverException(string message) : ArgumentException(message);
+
+internal sealed record PrinterDriverRegistration(string Id, string Via, IPrinterDriver Driver)
 {
-    public string? ReadCredential(string? savedAccessCode) =>
-        AccessCodeInput is { } input ? input.ReadForStatus(savedAccessCode) : savedAccessCode;
+    public PrinterAccessCodeInput? AccessCodeInput => Driver.CredentialInput is { } c ? new(c.EnvironmentVariable,
+        c.Prompt, c.EmptyInputMessage, c.MissingForStatusMessage) : null;
+
+    public ConnectionCheck InspectConnection(PrinterConnection connection) => Driver.CheckConnection(connection)
+        ?? throw new InvalidOperationException("驱动没有返回连接校验结果。");
+
+    public ConnectionCheck Check(PrinterConnection connection)
+    {
+        var check = InspectConnection(connection);
+        if (check.Error is not null) throw new ArgumentException(check.Error);
+        return check;
+    }
 }
 
-internal sealed class PrinterDrivers(IEnumerable<PrinterDriverRegistration> drivers)
+internal sealed class PrinterDrivers(IServiceProvider services, DriverCatalog catalog)
 {
-    public static PrinterDrivers BuiltIn { get; } = new([
-        new(new BambuLanDriver(), PrinterAccessCodeInput.BambuLan),
-        new(new MoonrakerDriver(), PrinterAccessCodeInput.Moonraker, MoonrakerDriver.HasSameEndpoint)
-    ]);
-
-    private readonly PrinterDriverRegistration[] available = drivers.ToArray();
-    private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
+    internal static string Key(string driver, string via) => $"{driver.ToLowerInvariant()}/{via.ToLowerInvariant()}";
 
     public PrinterDriverRegistration Resolve(string id, string via)
     {
-        var matching = available.Where(registration => Names.Equals(registration.Driver.Id, id)).ToArray();
-        if (matching.Length == 0)
-            throw new ArgumentException($"当前版本的 --driver 仅支持 {string.Join("、", available.Select(registration => registration.Driver.Id).Distinct(Names))}。");
-
-        return matching.SingleOrDefault(registration => Names.Equals(registration.Driver.Via, via))
-            ?? throw new ArgumentException($"当前版本的 --via 仅支持 {string.Join("、", matching.Select(registration => registration.Driver.Via))}。");
+        string key = Key(id, via);
+        if (!catalog.Keys.Contains(key) || id.Contains('/') || via.Contains('/'))
+            throw new MissingPrinterDriverException($"未安装打印机驱动 {key}。请安装匹配的插件。");
+        return new(id.ToLowerInvariant(), via.ToLowerInvariant(), services.GetRequiredKeyedService<IPrinterDriver>(key));
     }
 }
