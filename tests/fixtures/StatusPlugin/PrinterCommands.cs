@@ -5,10 +5,10 @@ using SuperCli.Exceptions;
 namespace SuperCli;
 
 [Command("printer")]
-internal partial class PrinterCommands
+internal sealed partial class PrinterCommands
 {
     [Command("register")]
-    internal partial class RegisterCommands(IPrinterCommandHost commandHost)
+    internal sealed partial class RegisterCommands(IPrinterCommandHost commandHost)
     {
         /// <summary>在本机登记测试打印机。</summary>
         /// <param name="printername">要登记的打印机别名。</param>

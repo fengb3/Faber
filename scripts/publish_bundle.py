@@ -46,7 +46,8 @@ def publish_test_driver(rid, feed, version, temp):
     fixture = temp / "status-plugin"
     cache = temp / "author-cache"
     run("dotnet", "publish", ROOT / "tests/fixtures/StatusPlugin", "-c", "Release", "-r", rid,
-        f"-p:RestoreConfigFile={config_path}", "--artifacts-path", temp / "fixture-build", "-o", fixture,
+        f"-p:FaberSdkPackageVersion={version}", f"-p:RestoreConfigFile={config_path}",
+        "--artifacts-path", temp / "fixture-build", "-o", fixture,
         env={**os.environ, "NUGET_PACKAGES": str(cache)})
     restored = cache / "faber.sdk" / version / f"faber.sdk.{version}.nupkg"
     built = feed / f"Faber.Sdk.{version}.nupkg"
@@ -65,6 +66,8 @@ def build(rid, output, verify):
     feed = output / "packages"
     feed.mkdir(parents=True, exist_ok=True)
     intermediates = ROOT / "artifacts" / "bundle-build" / rid
+    if os.environ.get("FaberStrictBuild", "").lower() == "true":
+        intermediates /= "strict"
     common = ("-c", "Release", "--artifacts-path", intermediates, "-o", feed)
     with tempfile.TemporaryDirectory(prefix="faber-publish-") as tmp:
         temp = Path(tmp)

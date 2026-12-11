@@ -6,7 +6,7 @@ namespace Faber;
 internal sealed class CurrentPrinter(PrinterRegistry registry, PrinterDrivers drivers) : ICurrentPrinter
 {
     private RegisteredPrinter? selected;
-    private readonly object gate = new();
+    private readonly Lock gate = new();
     private readonly HashSet<string> issuedCredentials = new(StringComparer.Ordinal);
 
     public void Bind(RegisteredPrinter printer, string? expectedDriverKey = null)

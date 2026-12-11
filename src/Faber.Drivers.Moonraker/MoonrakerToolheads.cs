@@ -33,9 +33,8 @@ internal sealed record MoonrakerToolheads(bool HasToolhead, string[] Extruders)
         if (HasToolhead)
             fields.Add("toolhead=extruder");
 
-        foreach (var extruder in Extruders)
-            if (!includesStatus || extruder != "extruder")
-                fields.Add($"{extruder}=temperature");
+        foreach (var extruder in Extruders.Where(name => !includesStatus || name != "extruder"))
+            fields.Add($"{extruder}=temperature");
     }
 
     internal string AddTo(SnapshotBuilder snapshot, JsonElement response)

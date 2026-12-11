@@ -6,7 +6,7 @@ using SuperCli.Exceptions;
 namespace Faber.Drivers.Moonraker;
 
 [Command("moonraker")]
-internal partial class MoonrakerCommands(MoonrakerDriver client, IPrinterCommandHost host, IOutputFormatter output)
+internal sealed partial class MoonrakerCommands(MoonrakerDriver client, IPrinterCommandHost host, IOutputFormatter output)
 {
     /// <summary>查询当前打印机的 Moonraker 版本和 Klipper 连接状态。</summary>
     /// <param name="printername">已登记的 Moonraker 打印机别名。</param>

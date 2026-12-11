@@ -27,7 +27,7 @@ public sealed class BambuLanSnapshotTests
         await using var printer = await BrokerPrinter.StartAsync(serial, code);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         var read = BambuLanReader.ReadObservationAsync("127.0.0.1", serial, code, printer.Port, [printer.Root],
-            ["toolheads","feeders"], deadline.Token);
+            ["toolheads", "feeders"], deadline.Token);
         await printer.Request.Task.WaitAsync(deadline.Token);
         await printer.ReportAsync(BambuComponentsTests.DualAms.Replace("\"gcode_state\":\"RUNNING\",", ""), deadline.Token);
         var observation = await read;

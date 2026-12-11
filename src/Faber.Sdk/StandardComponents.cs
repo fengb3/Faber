@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 
@@ -46,6 +47,7 @@ public static class NodeExtensions
 }
 
 /// <summary>A component that identifies the kind of an entity without additional properties.</summary>
+[SuppressMessage("Major Code Smell", "S2094", Justification = "The marker component's wire payload is an empty JSON object.")]
 public sealed record Marker;
 
 /// <summary>A measured temperature in degrees Celsius.</summary>

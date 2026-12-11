@@ -84,9 +84,13 @@ internal partial class PrinterCommands(PrinterRegistry registry, IOutputFormatte
     private async Task<PrinterObservation> Read(RegisteredPrinter printer, string[] sections, CancellationToken token)
     {
         var scope = createScope();
+        Task<PrinterObservation> read;
+        bool cleanupFailed = false;
         try
         {
-            return await ReadFromScope(scope.ServiceProvider, printer, sections, token);
+            read = ReadFromScope(scope.ServiceProvider, printer, sections, token);
+            // Finish the read before disposal. Propagate its result after checking cancellation and cleanup.
+            await ((Task)read).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
         finally
         {
@@ -96,12 +100,14 @@ internal partial class PrinterCommands(PrinterRegistry registry, IOutputFormatte
             }
             catch (Exception)
             {
-                token.ThrowIfCancellationRequested();
                 // Teardown diagnostics may contain private driver state.
-                throw new InvalidOperationException("打印机驱动清理资源失败，请稍后重试。");
+                cleanupFailed = true;
             }
-            token.ThrowIfCancellationRequested();
         }
+
+        token.ThrowIfCancellationRequested();
+        if (cleanupFailed) throw new InvalidOperationException("打印机驱动清理资源失败，请稍后重试。");
+        return await read;
     }
 
     private static async Task<PrinterObservation> ReadFromScope(IServiceProvider provider, RegisteredPrinter printer,

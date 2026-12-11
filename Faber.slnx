@@ -4,4 +4,5 @@
   <Project Path="src/Faber.Drivers.Moonraker/Faber.Drivers.Moonraker.csproj" />
   <Project Path="src/Faber.Sdk/Faber.Sdk.csproj" />
   <Project Path="tests/Faber.Tests/Faber.Tests.csproj" />
+  <Project Path="tests/fixtures/StatusPlugin/StatusPlugin.csproj" />
 </Solution>

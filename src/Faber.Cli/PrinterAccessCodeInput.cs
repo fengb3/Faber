@@ -27,7 +27,7 @@ internal sealed class PrinterAccessCodeInput(string environmentVariable, string 
         if (Console.IsInputRedirected)
             throw new InvalidOperationException($"隐藏输入需要交互终端。脚本请通过环境变量 {environmentVariable} 提供访问码。");
 
-        Console.Error.Write(prompt);
+        await Console.Error.WriteAsync(prompt);
         var code = new StringBuilder();
         try
         {
@@ -47,7 +47,7 @@ internal sealed class PrinterAccessCodeInput(string environmentVariable, string 
         }
         finally
         {
-            Console.Error.WriteLine();
+            await Console.Error.WriteLineAsync();
         }
         string value = code.ToString();
         return string.IsNullOrWhiteSpace(value) ? throw new ArgumentException(emptyInputError) : value;

@@ -34,7 +34,9 @@ internal static class ObservationOutput
         }
         catch (JsonException)
         {
+#pragma warning disable MA0054 // Parser diagnostics can include private data from the driver payload.
             throw new InvalidOperationException("驱动返回了格式无效的打印状态摘要。");
+#pragma warning restore MA0054
         }
         if ((data.NozzleCelsius is double nozzle && !double.IsFinite(nozzle)) ||
             (data.BedCelsius is double bed && !double.IsFinite(bed)))

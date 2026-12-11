@@ -5,10 +5,10 @@ using SuperCli.Exceptions;
 namespace Faber.Drivers.Moonraker;
 
 [Command("printer")]
-internal partial class PrinterCommands
+internal sealed partial class PrinterCommands
 {
     [Command("register")]
-    internal partial class RegisterCommands(IPrinterCommandHost commandHost)
+    internal sealed partial class RegisterCommands(IPrinterCommandHost commandHost)
     {
         /// <summary>在本机登记 Moonraker 打印机。可通过 FABER_MOONRAKER_API_KEY 或 --prompt 提供凭据。</summary>
         /// <param name="printername">要登记的打印机别名。</param>

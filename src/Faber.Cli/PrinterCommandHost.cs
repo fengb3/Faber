@@ -23,7 +23,7 @@ internal sealed class PrinterCommandHost(PrinterRegistry registry, PrinterDriver
         cancellationToken.ThrowIfCancellationRequested();
         var printer = registry.Add(printerName, driver, via, connection.Host, connection.DeviceId, credential);
         if (input is { RequiredForStatus: true } && credential is null)
-            Console.Error.WriteLine("打印机已注册。本次未提供凭据，可用 printer auth set --printerName <别名> 补录。");
+            await Console.Error.WriteLineAsync("打印机已注册。本次未提供凭据，可用 printer auth set --printerName <别名> 补录。");
         Console.WriteLine(output.Serialize(printer));
     }
 

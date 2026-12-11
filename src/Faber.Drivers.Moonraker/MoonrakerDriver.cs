@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
@@ -95,6 +96,7 @@ public sealed class MoonrakerDriver(ICurrentPrinter current) : IPrinterDriver
             MoonrakerStatus.Text(result, "api_version_string"));
     }
 
+    [SuppressMessage("Usage", "MA0015", Justification = "The invalid credential comes from the host. The CLI displays the driver validation message verbatim.")]
     private async Task<JsonDocument> GetAsync(Uri endpoint, string path, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -118,9 +120,9 @@ public sealed class MoonrakerDriver(ICurrentPrinter current) : IPrinterDriver
             await using var body = await response.Content.ReadAsStreamAsync(cancellationToken);
             return await JsonDocument.ParseAsync(body, cancellationToken: cancellationToken);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new TimeoutException("等待 Moonraker 状态超时。请检查服务地址和网络连接。");
+            throw new TimeoutException("等待 Moonraker 状态超时。请检查服务地址和网络连接。", ex);
         }
         catch (HttpRequestException ex)
         {
@@ -132,6 +134,8 @@ public sealed class MoonrakerDriver(ICurrentPrinter current) : IPrinterDriver
         }
     }
 
+    [SuppressMessage("Usage", "MA0015", Justification = "CheckConnection returns the exception message verbatim as the Chinese CLI validation error.")]
+    [SuppressMessage("Security", "S5332", Justification = "Moonraker serves HTTP on LAN port 7125 by default. Explicit HTTPS endpoints retain their scheme.")]
     private static Uri GetBaseAddress(string host)
     {
         const string error = "--host 需要 Moonraker 的 IP、主机名或 HTTP(S) 根地址，可指定端口。";
