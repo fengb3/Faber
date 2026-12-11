@@ -1,6 +1,6 @@
-# Faber 打印机驱动插件实施计划
+# Faber 0.1.1 打印机驱动插件实施记录
 
-按 `superpowers:subagent-driven-development` 分工。目标是让用户解压兼容插件后即可查询已登记打印机，随包的拓竹和 Moonraker 通过同一接口工作。[设计稿](../specs/2026-12-09-faber-printer-driver-sdk-design.md)是接口定义和兼容要求的依据。
+本记录对应 0.1.1 的只读驱动改造。用户解压兼容插件后即可查询已登记打印机，随包的拓竹和 Moonraker 通过同一接口工作。该版本的兼容要求见[0.1.1 SDK 设计](../specs/2026-12-09-faber-printer-driver-sdk-design.md)。各系列的规划入口见[项目路线图](../../../ROADMAP.md)。
 
 ## 公共约束与重点检查
 

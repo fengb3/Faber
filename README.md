@@ -1,6 +1,6 @@
 # Faber CLI
 
-Faber 可以登记本机的 3D 打印机，通过局域网读取实时状态和部件信息。每个平台的安装包均附带拓竹 LAN 和 Klipper / Moonraker 两个驱动，也可以安装第三方驱动。
+Faber CLI 0.1.1 可以在本机登记 3D 打印机，通过局域网单次读取状态和部件信息。每个平台的安装包均附带拓竹 LAN 和 Klipper / Moonraker 两个驱动，也可以安装第三方驱动。
 
 ## 从源码运行
 
@@ -36,11 +36,11 @@ Moonraker 会在 Klipper 上报层数和温度时填充相应字段。剩余时�
 
 默认输出 JSON，支持 `--output markdown`。指定 `--printerName` 时返回单台设备的采集时间、来源、打印状态、任务名、进度、层数、预计剩余分钟以及喷嘴和热床温度。设备未上报的值为 `null`。单机查询失败时，错误信息写到标准错误，命令返回非零退出码。
 
-省略设备名时，`faber printer status` 按别名返回所有登记，每项包含 `printerName`、`status` 和 `error`。没有登记时返回 `[]`。全部成功返回 0，有设备失败仍输出其余设备的结果，并返回 1。相机拍照、直播和持续监看进度保留在[后续路线图](ROADMAP.md)。
+省略设备名时，`faber printer status` 按别名返回所有登记，每项包含 `printerName`、`status` 和 `error`。没有登记时返回 `[]`。全部成功返回 0，有设备失败仍输出其余设备的结果，并返回 1。
 
 要看单个喷嘴温度、AMS 槽位或材料，运行 `faber printer inspect --printerName home`。在输出的 `sections` 中，`complete` 表示已取得该范围的清单，`partial` 表示本次只确认了部分信息，`unsupported` 表示驱动无法提供该范围。拓竹用户也可以用 `faber bambu ams list --printerName home --output markdown` 直接查看供料器。
 
-## 本机登记
+## 0.1.1 可用命令
 
 | 命令 | 用途 |
 |---|---|
@@ -103,4 +103,6 @@ services.ExportScoped<IPrinterDriver>(
 
 插件在 `printer register` 下提供自己的子命令，将别名、连接参数及是否提示输入凭据传给 `IPrinterCommandHost.RegisterAsync`。宿主负责登记和保存凭据。品牌命令通过构造函数接收 `IPrinterCommandHost` 和同一作用域中的 `AcmeDriver`，先调用 `SelectPrinter("acme/lan", printerName)` 绑定本次命令的设备。实际查询时，客户端调用 `ICurrentPrinter.GetTarget("acme/lan")` 取得目标，按需调用 `ReadCredential("acme/lan")`。用 `dotnet publish -c Release -r <rid>` 为各目标分别生成原生库和清单。可从 [Moonraker 注册入口](src/Faber.Drivers.Moonraker/Registration.cs)、[品牌命令](src/Faber.Drivers.Moonraker/MoonrakerCommands.cs)和 [SDK 组件示例](src/Faber.Sdk/README.md)开始。
 
-完整候选命令及后续规划见[打印机路由稿](docs/printer-routes.md)和[路线图](ROADMAP.md)。
+## 后续版本
+
+各版本的规划与进度见[项目路线图](ROADMAP.md)。0.1.x 的拟议命令和 X2D 验收步骤见[打印机路由](docs/versions/0.1.x-printer-routes.md)。
