@@ -90,7 +90,7 @@ public sealed class BrokerReaderTests
         using var caller = new CancellationTokenSource();
         var read = BambuLanReader.ReadAsync("127.0.0.1", DeviceId, AccessCode, printer.Port, [printer.Root], caller.Token);
         await WaitForRequest(printer, read, deadline.Token);
-        caller.Cancel();
+        await caller.CancelAsync();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read.WaitAsync(TestLimit));
     }

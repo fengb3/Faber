@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
@@ -21,18 +22,19 @@ internal static class BambuLanReader
     internal static Task<PrinterObservation> ReadObservationAsync(
         string host, string deviceId, string accessCode, int port, X509Certificate2Collection trustedRoots,
         string[] sections, CancellationToken cancellationToken, TimeSpan? timeout = null) =>
-        ReadAsync(host, deviceId, accessCode, port, trustedRoots, cancellationToken, timeout,
-            sections.Contains("status", StringComparer.Ordinal), reports => reports.Observe(sections));
+        ReadAsync(host, deviceId, accessCode, port, trustedRoots, timeout,
+            sections.Contains("status", StringComparer.Ordinal), reports => reports.Observe(sections), cancellationToken);
 
     internal static Task<PrinterSnapshot> ReadAsync(
         string host, string deviceId, string accessCode, int port, X509Certificate2Collection trustedRoots,
         CancellationToken cancellationToken, TimeSpan? timeout = null) =>
-        ReadAsync(host, deviceId, accessCode, port, trustedRoots, cancellationToken, timeout,
-            true, reports => reports.Latest!);
+        ReadAsync(host, deviceId, accessCode, port, trustedRoots, timeout,
+            true, reports => reports.Latest!, cancellationToken);
 
+    [SuppressMessage("Usage", "MA0054", Justification = "Keep broker-provided text and connection details out of user-visible MQTT exceptions.")]
     private static async Task<T> ReadAsync<T>(
         string host, string deviceId, string accessCode, int port, X509Certificate2Collection trustedRoots,
-        CancellationToken cancellationToken, TimeSpan? timeout, bool requireState, Func<BambuReports, T> project) where T : class
+        TimeSpan? timeout, bool requireState, Func<BambuReports, T> project, CancellationToken cancellationToken) where T : class
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (trustedRoots.Count == 0)
@@ -58,80 +60,9 @@ internal static class BambuLanReader
             .WithCleanSession()
             .Build();
 
-        var reportTopic = $"device/{deviceId}/report";
-        var reports = new BambuReports();
-        var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var fullReport = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        T? latest = null;
-        client.ApplicationMessageReceivedAsync += message =>
-        {
-            if (message.ApplicationMessage.Topic == reportTopic && !message.ApplicationMessage.Retain)
-            {
-                reports.Merge(message.ApplicationMessage.Payload, DateTimeOffset.UtcNow);
-                if (reports.Latest != null && (!requireState || reports.Latest.State is not null))
-                {
-                    // Store an immutable result. A later, incomplete pushall can replace
-                    // the parser baseline while the first usable result is awaiting delivery.
-                    try
-                    {
-                        Volatile.Write(ref latest, project(reports));
-                        received.TrySetResult();
-                        if (reports.HasFullReport)
-                            fullReport.TrySetResult();
-                    }
-                    catch (Exception ex)
-                    {
-                        received.TrySetException(ex);
-                        fullReport.TrySetException(ex);
-                    }
-                }
-            }
-            return Task.CompletedTask;
-        };
-        client.DisconnectedAsync += _ =>
-        {
-            received.TrySetResult();
-            fullReport.TrySetResult();
-            return Task.CompletedTask;
-        };
-
         try
         {
-            var token = deadline.Token;
-            var connection = await client.ConnectAsync(options, token);
-            if (connection.ResultCode is MqttClientConnectResultCode.BadUserNameOrPassword or MqttClientConnectResultCode.NotAuthorized)
-                throw new IOException("打印机拒绝登录。请核对机身显示的局域网访问码。");
-            if (connection.ResultCode != MqttClientConnectResultCode.Success)
-                throw new IOException("打印机拒绝了 MQTT 连接。请检查设备的局域网设置。");
-
-            var subscription = new MqttClientSubscribeOptionsBuilder().WithTopicFilter(reportTopic).Build();
-            var acknowledgement = await client.SubscribeAsync(subscription, token);
-            if (acknowledgement.Items.Count != 1 || acknowledgement.Items.First().ResultCode != MqttClientSubscribeResultCode.GrantedQoS0)
-                throw new IOException("打印机拒绝了状态订阅。请核对设备序列号与局域网权限。");
-
-            var request = new MqttApplicationMessageBuilder()
-                .WithTopic($"device/{deviceId}/request")
-                .WithPayload("""{"pushing":{"sequence_id":"0","command":"pushall"}}""")
-                .Build();
-            await client.PublishAsync(request, token);
-            await received.Task.WaitAsync(token);
-            if (Volatile.Read(ref latest) is null)
-                throw new IOException("读取状态时打印机断开了连接。");
-
-            // A routine delta can beat the pushall reply. Give the printer time to supply
-            // its full baseline, returning merged live fields if it only sends deltas.
-            using var waitForFull = CancellationTokenSource.CreateLinkedTokenSource(token);
-            waitForFull.CancelAfter(TimeSpan.FromSeconds(2));
-            try
-            {
-                await fullReport.Task.WaitAsync(waitForFull.Token);
-            }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-                // A live state is already available when this shorter wait expires.
-            }
-            cancellationToken.ThrowIfCancellationRequested();
-            return Volatile.Read(ref latest)!;
+            return await ReadReportsAsync(client, options, deviceId, requireState, project, deadline.Token, cancellationToken);
         }
         catch (Exception) when (cancellationToken.IsCancellationRequested)
         {
@@ -148,6 +79,94 @@ internal static class BambuLanReader
         catch (Exception ex) when (ex is MqttCommunicationException or MqttProtocolViolationException or SocketException)
         {
             throw new IOException("无法通过局域网读取打印机状态。请检查设备地址与 MQTT 连接。");
+        }
+    }
+
+    private static async Task<T> ReadReportsAsync<T>(
+        IMqttClient client, MqttClientOptions options, string deviceId, bool requireState, Func<BambuReports, T> project,
+        CancellationToken deadline, CancellationToken cancellationToken) where T : class
+    {
+        var reportTopic = $"device/{deviceId}/report";
+        var reports = new BambuReports();
+        var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fullReport = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        T? latest = null;
+        client.ApplicationMessageReceivedAsync += message =>
+        {
+            if (message.ApplicationMessage.Topic != reportTopic || message.ApplicationMessage.Retain)
+                return Task.CompletedTask;
+
+            reports.Merge(message.ApplicationMessage.Payload, DateTimeOffset.UtcNow);
+            if (reports.Latest is not { } snapshot || (requireState && snapshot.State is null))
+                return Task.CompletedTask;
+
+            // Store an immutable result. A later, incomplete pushall can replace
+            // the parser baseline while the first usable result is awaiting delivery.
+            try
+            {
+                Volatile.Write(ref latest, project(reports));
+                received.TrySetResult();
+                if (reports.HasFullReport)
+                    fullReport.TrySetResult();
+            }
+            catch (Exception ex)
+            {
+                received.TrySetException(ex);
+                fullReport.TrySetException(ex);
+            }
+            return Task.CompletedTask;
+        };
+        client.DisconnectedAsync += _ =>
+        {
+            received.TrySetResult();
+            fullReport.TrySetResult();
+            return Task.CompletedTask;
+        };
+
+        await RequestReportAsync(client, options, deviceId, reportTopic, deadline);
+        await received.Task.WaitAsync(deadline);
+        if (Volatile.Read(ref latest) is null)
+            throw new IOException("读取状态时打印机断开了连接。");
+
+        await WaitForFullReportAsync(fullReport.Task, deadline, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        return Volatile.Read(ref latest)!;
+    }
+
+    private static async Task RequestReportAsync(
+        IMqttClient client, MqttClientOptions options, string deviceId, string reportTopic, CancellationToken cancellationToken)
+    {
+        var connection = await client.ConnectAsync(options, cancellationToken);
+        if (connection.ResultCode is MqttClientConnectResultCode.BadUserNameOrPassword or MqttClientConnectResultCode.NotAuthorized)
+            throw new IOException("打印机拒绝登录。请核对机身显示的局域网访问码。");
+        if (connection.ResultCode != MqttClientConnectResultCode.Success)
+            throw new IOException("打印机拒绝了 MQTT 连接。请检查设备的局域网设置。");
+
+        var subscription = new MqttClientSubscribeOptionsBuilder().WithTopicFilter(reportTopic).Build();
+        var acknowledgement = await client.SubscribeAsync(subscription, cancellationToken);
+        if (acknowledgement.Items.Count != 1 || acknowledgement.Items.First().ResultCode != MqttClientSubscribeResultCode.GrantedQoS0)
+            throw new IOException("打印机拒绝了状态订阅。请核对设备序列号与局域网权限。");
+
+        var request = new MqttApplicationMessageBuilder()
+            .WithTopic($"device/{deviceId}/request")
+            .WithPayload("""{"pushing":{"sequence_id":"0","command":"pushall"}}""")
+            .Build();
+        await client.PublishAsync(request, cancellationToken);
+    }
+
+    private static async Task WaitForFullReportAsync(Task fullReport, CancellationToken deadline, CancellationToken cancellationToken)
+    {
+        // A routine delta can beat the pushall reply. Give the printer time to supply
+        // its full baseline, returning merged live fields if it only sends deltas.
+        using var waitForFull = CancellationTokenSource.CreateLinkedTokenSource(deadline);
+        waitForFull.CancelAfter(TimeSpan.FromSeconds(2));
+        try
+        {
+            await fullReport.WaitAsync(waitForFull.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // A live state is already available when this shorter wait expires.
         }
     }
 

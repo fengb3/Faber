@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Faber.Sdk;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -18,6 +19,7 @@ internal sealed class StatusDriver(ICurrentPrinter current) : IPrinterDriver, ID
 {
     private bool failCleanup;
 
+    [SuppressMessage("Design", "S3877", Justification = "The smoke test verifies that the host isolates a third-party driver's disposal failure.")]
     public void Dispose()
     {
         if (failCleanup)

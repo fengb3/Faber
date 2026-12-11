@@ -142,4 +142,4 @@ public sealed class SnapshotBuilderTests
 }
 
 [JsonSerializable(typeof(JsonElement))]
-internal partial class SnapshotTestJson : JsonSerializerContext;
+internal sealed partial class SnapshotTestJson : JsonSerializerContext;

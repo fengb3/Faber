@@ -4,7 +4,9 @@ Faber CLI 0.1.1 可以在本机登记 3D 打印机，通过局域网单次读取
 
 ## 从源码运行
 
-使用 .NET 10 SDK 和本机的 [Native AOT 构建工具](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites)。首次运行或测试会编译两个原生插件，后续构建复用未变化的产物。
+使用 .NET 10 SDK 10.0.405 或更高的 10.0 补丁版本，以及本机的 [Native AOT 构建工具](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites)。首次运行或测试会编译两个原生插件，后续构建复用未变化的产物。
+
+向 `main` 提交 PR 时，**Code quality** 会构建解决方案并运行代码分析，任何警告都会使检查失败。原生插件和安装包的三平台验证可在 GitHub Actions 中手动运行 **Driver bundles**，其中裁剪和 AOT 编译警告同样会使验证失败。
 
 ### 拓竹 LAN
 

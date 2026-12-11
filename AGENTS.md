@@ -15,17 +15,22 @@ Faber registers printers and reads status through Native AOT driver plugins. In 
 
 ## Build, Test, and Run
 
-From the root, use .NET 10.
+From the root, use the .NET 10 SDK selected by `global.json` (10.0.405 or later in the 10.0 line).
 
 - `dotnet build Faber.slnx` builds the solution.
+- `dotnet build Faber.slnx -c Release -warnaserror -p:FaberBuildPlugins=false -p:FaberStrictBuild=true` runs the **Code quality** PR check locally. It builds all solution projects and runs the configured analyzers without publishing the native plugins.
 - `dotnet test tests/Faber.Tests` runs xUnit tests.
 - `python -B -m unittest discover -s tests/release -v` tests release eligibility and hooks (Python 3, Git, PowerShell 7.4+).
 - `dotnet run --project src/Faber.Cli -- printer --help` shows printer commands.
 - `python -B scripts/publish_bundle.py --rid win-x64 --verify` builds and checks the native CLI bundle and the platform-specific .NET tool packages. Use the matching RID on Linux and macOS.
 
+The **Driver bundles** workflow runs the native checks on all three platforms by manual dispatch. Both .NET workflows set `FaberStrictBuild=true` so build warnings, including trimming and AOT diagnostics during a native publish, fail the job.
+
 ## Coding Style and Naming
 
 Use four spaces, file-scoped namespaces, and new-line braces. Use PascalCase for types and methods, camelCase for parameters and locals. Write CLI help and errors in Chinese. Preserve options such as `--printerName`.
+
+`Directory.Build.props` enables the .NET SDK, SonarAnalyzer.CSharp, Meziantou.Analyzer and StyleCop.Analyzers for every C# project. Configure rule ownership and severity in `.editorconfig`. When a rule conflicts with a required protocol or error contract, document the exception at the narrowest applicable scope.
 
 ## Testing Guidelines
 
@@ -39,9 +44,9 @@ Use one Gitmoji and a short imperative subject, such as `🐛 Handle empty print
 
 Describe behavior changes, report tests, and link related issues in PRs. Include a redacted example for CLI output changes.
 
-The current plan lacks branch protection for this private repository.
+Merge changes into `main` through a pull request after **Code quality** passes. The current private repository plan requires contributors to follow this convention until branch protection becomes available.
 
-- [ ] If Faber becomes public, activate a branch ruleset for `main`. Enable **Require a pull request before merging** and leave the bypass list empty. [GitHub ruleset setup](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository)
+- [ ] When the repository plan or visibility supports rulesets, activate a ruleset for `main`. Enable **Require a pull request before merging** and **Require status checks to pass**, select the **Code quality** check from GitHub Actions, and leave the bypass list empty. [GitHub ruleset setup](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository)
 
 ## Versioning
 

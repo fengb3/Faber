@@ -29,12 +29,17 @@ internal sealed class BambuHardware
     private int? nozzleMask;
     private bool fullUnits, fullNozzles, seenAms, seenNozzles;
 
-    public string FeederCoverage => fullUnits && HasAllUnits() && AllReportedSlotsAccountedFor()
-        ? "complete" : seenAms ? "partial" : "unsupported";
+    public string FeederCoverage => Coverage(fullUnits && HasAllUnits() && AllReportedSlotsAccountedFor(), seenAms);
 
-    public string ToolheadCoverage => fullNozzles && nozzleMask is >= 0 and < 65536 &&
-        Enumerable.Range(0, 16).All(i => (nozzleMask.Value & 1 << i) == 0 || nozzles.Contains(i))
-        ? "complete" : seenNozzles ? "partial" : "unsupported";
+    public string ToolheadCoverage => Coverage(fullNozzles && nozzleMask is >= 0 and < 65536 &&
+        Enumerable.Range(0, 16).All(i => (nozzleMask.Value & 1 << i) == 0 || nozzles.Contains(i)), seenNozzles);
+
+    private static string Coverage(bool complete, bool seen)
+    {
+        if (complete)
+            return "complete";
+        return seen ? "partial" : "unsupported";
+    }
 
     public void Merge(JsonElement print, bool full)
     {
@@ -43,34 +48,41 @@ internal sealed class BambuHardware
         if (!TryObject(print, "device", out var device))
             return;
         if (TryObject(device, "nozzle", out var nozzle))
-        {
-            seenNozzles = true;
-            nozzleMask = ReadNumber(nozzle, "exist", nozzleMask);
-            if (TryArray(nozzle, "info", out var list))
-            {
-                bool parsed = true;
-                foreach (var item in list.EnumerateArray())
-                {
-                    if (Id(item) is int id)
-                        nozzles.Add(id);
-                    else
-                        parsed = false;
-                }
-                if (full || !parsed)
-                    fullNozzles = full && parsed;
-            }
-        }
-
+            MergeNozzles(nozzle, full);
         if (TryObject(device, "extruder", out var extruder) && TryArray(extruder, "info", out var tools))
-            foreach (var item in tools.EnumerateArray())
-            {
-                if (Id(item) is not int id)
-                    continue;
-                if (!extruders.TryGetValue(id, out var tool))
-                    extruders[id] = tool = new();
-                tool.Nozzle = ReadNumber(item, "hnow", tool.Nozzle);
-                tool.PackedTemperature = ReadNumber(item, "temp", tool.PackedTemperature);
-            }
+            MergeExtruders(tools);
+    }
+
+    private void MergeNozzles(JsonElement nozzle, bool full)
+    {
+        seenNozzles = true;
+        nozzleMask = ReadNumber(nozzle, "exist", nozzleMask);
+        if (!TryArray(nozzle, "info", out var list))
+            return;
+
+        bool parsed = true;
+        foreach (var item in list.EnumerateArray())
+        {
+            if (Id(item) is int id)
+                nozzles.Add(id);
+            else
+                parsed = false;
+        }
+        if (full || !parsed)
+            fullNozzles = full && parsed;
+    }
+
+    private void MergeExtruders(JsonElement tools)
+    {
+        foreach (var item in tools.EnumerateArray())
+        {
+            if (Id(item) is not int id)
+                continue;
+            if (!extruders.TryGetValue(id, out var tool))
+                extruders[id] = tool = new();
+            tool.Nozzle = ReadNumber(item, "hnow", tool.Nozzle);
+            tool.PackedTemperature = ReadNumber(item, "temp", tool.PackedTemperature);
+        }
     }
 
     private void MergeAms(JsonElement ams, bool full)
@@ -106,26 +118,40 @@ internal sealed class BambuHardware
         bool valid = true;
         foreach (var item in array.EnumerateArray())
         {
-            if (Id(item) is not int id) { valid = false; continue; }
+            if (Id(item) is not int id)
+            {
+                valid = false;
+                continue;
+            }
             if (!units.TryGetValue(id, out var unit))
                 units[id] = unit = new();
             unit.Info = ReadHex(item, "info", unit.Info);
-            if (!TryArray(item, "tray", out var trays))
-                continue;
-            bool validSlots = true;
-            foreach (var tray in trays.EnumerateArray())
-            {
-                if (Id(tray) is not int slot) { validSlots = false; continue; }
-                unit.Materials.TryAdd(slot, null);
-                if (tray.TryGetProperty("tray_type", out var material))
-                    unit.Materials[slot] = material.ValueKind == JsonValueKind.String &&
-                        !string.IsNullOrWhiteSpace(material.GetString()) ? material.GetString() : null;
-            }
-            if (full || !validSlots)
-                unit.HasTrayList = full && validSlots && unit.Materials.Count > 0;
+            if (TryArray(item, "tray", out var trays))
+                MergeTrays(unit, trays, full);
         }
         if (full || !valid)
             fullUnits = full && valid;
+    }
+
+    private static void MergeTrays(Unit unit, JsonElement trays, bool full)
+    {
+        bool validSlots = true;
+        foreach (var tray in trays.EnumerateArray())
+        {
+            if (Id(tray) is not int slot)
+            {
+                validSlots = false;
+                continue;
+            }
+            unit.Materials.TryAdd(slot, null);
+            if (tray.TryGetProperty("tray_type", out var material))
+            {
+                string? name = material.ValueKind == JsonValueKind.String ? material.GetString() : null;
+                unit.Materials[slot] = string.IsNullOrWhiteSpace(name) ? null : name;
+            }
+        }
+        if (full || !validSlots)
+            unit.HasTrayList = full && validSlots && unit.Materials.Count > 0;
     }
 
     public void AddEntities(SnapshotBuilder snapshot, string[] sections)
@@ -226,14 +252,20 @@ internal sealed class BambuHardware
     private static int? Id(JsonElement item) => item.ValueKind == JsonValueKind.Object &&
         ReadNumber(item, "id", null) is >= 0 and <= 255 and int id ? id : null;
 
-    private static int? ReadNumber(JsonElement obj, string key, int? previous) =>
-        !obj.TryGetProperty(key, out var value) ? previous :
-            int.TryParse(value.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed) && parsed >= 0 ? parsed : null;
+    private static int? ReadNumber(JsonElement obj, string key, int? previous)
+    {
+        if (!obj.TryGetProperty(key, out var value))
+            return previous;
+        return int.TryParse(value.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed) && parsed >= 0 ? parsed : null;
+    }
 
-    private static ulong? ReadHex(JsonElement obj, string key, ulong? previous) =>
-        !obj.TryGetProperty(key, out var value) ? previous :
-            value.ValueKind == JsonValueKind.String && ulong.TryParse(value.GetString(), NumberStyles.HexNumber,
-                CultureInfo.InvariantCulture, out ulong parsed) ? parsed : null;
+    private static ulong? ReadHex(JsonElement obj, string key, ulong? previous)
+    {
+        if (!obj.TryGetProperty(key, out var value))
+            return previous;
+        return value.ValueKind == JsonValueKind.String && ulong.TryParse(value.GetString(), NumberStyles.HexNumber,
+            CultureInfo.InvariantCulture, out ulong parsed) ? parsed : null;
+    }
 
     private static bool TryObject(JsonElement obj, string name, out JsonElement property) =>
         obj.TryGetProperty(name, out property) && property.ValueKind == JsonValueKind.Object;

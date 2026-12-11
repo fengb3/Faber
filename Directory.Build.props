@@ -1,0 +1,21 @@
+<Project>
+  <PropertyGroup>
+    <AnalysisLevel>10.0-recommended</AnalysisLevel>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(FaberStrictBuild)' == 'true'">
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <MSBuildTreatWarningsAsErrors>true</MSBuildTreatWarningsAsErrors>
+    <ILLinkTreatWarningsAsErrors>true</ILLinkTreatWarningsAsErrors>
+    <IlcTreatWarningsAsErrors>true</IlcTreatWarningsAsErrors>
+    <!-- The Darwin linker prints "ld: warning: ..." outside the MSBuild format. -->
+    <IlcCppLinkerCustomWarningRegularExpression>(?i)\bwarning(?:\s+[A-Z]+[0-9]+)?\s*:</IlcCppLinkerCustomWarningRegularExpression>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="SonarAnalyzer.CSharp" Version="10.38.0.16364" PrivateAssets="all" />
+    <PackageReference Include="Meziantou.Analyzer" Version="3.0.345" PrivateAssets="all" />
+    <PackageReference Include="StyleCop.Analyzers" Version="1.3.180" PrivateAssets="all" />
+  </ItemGroup>
+</Project>

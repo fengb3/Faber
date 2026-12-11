@@ -1,12 +1,13 @@
 name: Driver bundles
 
 on:
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
+
+env:
+  FaberStrictBuild: 'true'
 
 jobs:
   bundle:
@@ -35,9 +36,3 @@ jobs:
         run: dotnet test tests/Faber.Tests -c Release
       - name: Publish and smoke-test bundle and .NET tool
         run: python -B scripts/publish_bundle.py --rid ${{ matrix.rid }} --verify
-      - name: Upload native archive and local NuGet packages
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: faber-${{ matrix.rid }}
-          path: artifacts/release/${{ matrix.rid }}/
-          if-no-files-found: error

@@ -27,7 +27,7 @@ public sealed class CliTests : IDisposable
     [Fact]
     public async Task RemovedDriverDoesNotPreventManagingItsRegistration()
     {
-        File.WriteAllText(Path.Combine(home.FullName, "printers.json"), """
+        await File.WriteAllTextAsync(Path.Combine(home.FullName, "printers.json"), """
             [{"id":"de210e0e-b0dc-49b2-9f08-a3ceb32741c1","name":"desk","driver":"absent","via":"lan","host":"offline"}]
             """);
         Assert.Equal("desk", (await Success("info", "--printerName", "desk")).GetProperty("name").GetString());
@@ -89,7 +89,7 @@ public sealed class CliTests : IDisposable
         const string legacy = """
             [{"id":"de210e0e-b0dc-49b2-9f08-a3ceb32741c1","name":"old","driver":"bambu","via":"lan","host":"old.local","deviceId":"LEGACY123"}]
             """;
-        File.WriteAllText(Path.Combine(home.FullName, "printers.json"), legacy);
+        await File.WriteAllTextAsync(Path.Combine(home.FullName, "printers.json"), legacy);
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
@@ -220,7 +220,7 @@ public sealed class CliTests : IDisposable
         var id = printer.RootElement.GetProperty("id").GetGuid();
         var file = Path.Combine(home.FullName, "credentials.json");
         Assert.Equal(code, ReadCode(file, id));
-        Assert.DoesNotContain(code, File.ReadAllText(Path.Combine(home.FullName, "printers.json")));
+        Assert.DoesNotContain(code, await File.ReadAllTextAsync(Path.Combine(home.FullName, "printers.json")));
         await Success("rename", "--printerName", "desk", "--new-name", "office");
         Assert.Equal(code, ReadCode(file, id));
 

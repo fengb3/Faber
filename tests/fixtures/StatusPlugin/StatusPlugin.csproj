@@ -5,9 +5,11 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <PublishAot>true</PublishAot>
     <SuperCliInstallSkill>false</SuperCliInstallSkill>
+    <FaberSdkPackageVersion Condition="'$(FaberSdkPackageVersion)' == '' and !Exists('../../../src/Faber.Sdk/Faber.Sdk.csproj')">0.1.1</FaberSdkPackageVersion>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Faber.Sdk" Version="[0.1.1]" />
+    <ProjectReference Include="../../../src/Faber.Sdk/Faber.Sdk.csproj" Condition="'$(FaberSdkPackageVersion)' == ''" />
+    <PackageReference Include="Faber.Sdk" Version="[$(FaberSdkPackageVersion)]" Condition="'$(FaberSdkPackageVersion)' != ''" />
     <PackageReference Include="SuperCli.PluginSdk" Version="[0.2.2]" />
   </ItemGroup>
 </Project>

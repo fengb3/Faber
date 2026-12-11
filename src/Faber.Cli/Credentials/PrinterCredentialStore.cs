@@ -39,7 +39,7 @@ internal sealed class PrinterCredentialStore(string directory) : IPrinterCredent
         {
             using var file = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
             using var json = JsonDocument.Parse(file);
-            var codes = new Dictionary<string, string>();
+            var codes = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var property in json.RootElement.EnumerateObject())
             {
                 var key = property.Name;
@@ -53,12 +53,14 @@ internal sealed class PrinterCredentialStore(string directory) : IPrinterCredent
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
-            return [];
+            return new(StringComparer.Ordinal);
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
             // Parser diagnostics can contain credential data.
+#pragma warning disable MA0054
             throw new InvalidOperationException($"打印机凭据文件格式无效或内容损坏，请检查：{filePath}");
+#pragma warning restore MA0054
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
@@ -37,6 +38,7 @@ public sealed class BambuLanDriver : IPrinterDriver
         return new(null, null);
     }
 
+    [SuppressMessage("Usage", "MA0015", Justification = "The invalid connection comes from the registry. The CLI displays the driver validation message verbatim.")]
     public Task<PrinterObservation> ReadAsync(PrinterReadRequest request, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -56,8 +58,8 @@ public sealed class BambuLanDriver : IPrinterDriver
     internal async Task<AmsList> ListAmsAsync(CancellationToken cancellationToken)
     {
         var snapshot = await ReadAsync(new(["feeders"]), cancellationToken);
-        var children = snapshot.Relations.Where(r => r.Kind == "contains").ToLookup(r => r.From, r => r.To);
-        var entities = snapshot.Entities.ToDictionary(e => e.Id);
+        var children = snapshot.Relations.Where(r => r.Kind == "contains").ToLookup(r => r.From, r => r.To, StringComparer.Ordinal);
+        var entities = snapshot.Entities.ToDictionary(e => e.Id, StringComparer.Ordinal);
         var units = snapshot.Entities.Where(e => e.Components.Any(c => c.Type == FaberComponents.Feeder.Type))
             .Select(e => new AmsUnit(e.Id, children[e.Id].Select(id =>
             {

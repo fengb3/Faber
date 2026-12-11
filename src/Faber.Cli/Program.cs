@@ -37,7 +37,7 @@ try
             // Keep the command's error or cancellation and never print raw plugin teardown diagnostics.
             if (exitCode == 0)
             {
-                Console.Error.WriteLine("关闭打印机驱动失败。");
+                await Console.Error.WriteLineAsync("关闭打印机驱动失败。");
                 exitCode = 1;
             }
         }
@@ -46,12 +46,12 @@ try
 }
 catch (OperationCanceledException)
 {
-    Console.Error.WriteLine("查询已取消。");
+    await Console.Error.WriteLineAsync("查询已取消。");
     return 130;
 }
 catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException
                               or UnauthorizedAccessException or TimeoutException or PluginServiceException or PluginConfigurationException)
 {
-    Console.Error.WriteLine(ex is PluginServiceException service ? service.Reason : ex.Message);
+    await Console.Error.WriteLineAsync(ex is PluginServiceException service ? service.Reason : ex.Message);
     return 1;
 }

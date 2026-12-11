@@ -73,7 +73,7 @@ public sealed class PrinterScopeTests : IDisposable
         registry.Add("second", "moonraker", "lan", "second.local", null);
         var builder = CliApplication.CreateBuilder();
         builder.Services.AddSingleton(registry);
-        builder.Services.AddSingleton(new DriverCatalog(new HashSet<string> { "moonraker/lan" }));
+        builder.Services.AddSingleton(new DriverCatalog(new HashSet<string>(StringComparer.Ordinal) { "moonraker/lan" }));
         builder.Services.AddKeyedScoped<IPrinterDriver>("moonraker/lan", (sp, _) =>
             new StatusReader(sp.GetRequiredService<CurrentPrinter>().GetTarget("moonraker/lan").Name == "first"
                 ? failCleanup : null));

@@ -20,7 +20,7 @@ internal static class ManagedDrivers
     {
         var services = new ServiceCollection();
         foreach (var entry in entries) services.AddKeyedSingleton(entry.Key, entry.Driver);
-        return new(services.BuildServiceProvider(), new(entries.Select(e => e.Key).ToHashSet()));
+        return new(services.BuildServiceProvider(), new(entries.Select(e => e.Key).ToHashSet(StringComparer.Ordinal)));
     }
 
     public static PrinterDrivers BuiltIn { get; } = Create(("bambu/lan", new BambuLanDriver(new FixedPrinter())),

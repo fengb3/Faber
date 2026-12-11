@@ -1,0 +1,46 @@
+root = true
+
+[*.cs]
+indent_style = space
+indent_size = 4
+csharp_new_line_before_open_brace = all
+csharp_using_directive_placement = outside_namespace
+csharp_style_namespace_declarations = file_scoped
+dotnet_diagnostic.IDE0161.severity = warning
+
+# Flag hard-to-follow control flow as driver and command implementations grow.
+dotnet_diagnostic.S3776.severity = warning
+
+# The SDK owns namespace placement and formatting. StyleCop owns spacing and naming.
+# Keep the SDK's public XML documentation checks without imposing headers, member
+# order, one type per file, or a mandatory "this." prefix on every project.
+dotnet_analyzer_diagnostic.category-StyleCop.CSharp.DocumentationRules.severity = none
+dotnet_analyzer_diagnostic.category-StyleCop.CSharp.LayoutRules.severity = none
+dotnet_analyzer_diagnostic.category-StyleCop.CSharp.OrderingRules.severity = none
+dotnet_analyzer_diagnostic.category-StyleCop.CSharp.ReadabilityRules.severity = none
+dotnet_analyzer_diagnostic.category-StyleCop.CSharp.MaintainabilityRules.severity = none
+dotnet_diagnostic.SA0001.severity = none
+
+# CLI code uses ordinal string operators, and command records may share a file.
+# Asynchronous code can await directly in this console host.
+dotnet_diagnostic.MA0006.severity = none
+dotnet_diagnostic.MA0048.severity = none
+dotnet_diagnostic.MA0004.severity = suggestion
+
+# One warning per overlapping check: CA2219 for finally, CA1310 for culture,
+# Sonar S9422 for locks and S1117 for shadowing, S927 for interface parameters.
+dotnet_diagnostic.MA0072.severity = none
+dotnet_diagnostic.S1163.severity = none
+dotnet_diagnostic.MA0074.severity = none
+dotnet_diagnostic.MA0158.severity = none
+dotnet_diagnostic.MA0084.severity = none
+dotnet_diagnostic.SA1315.severity = none
+
+[src/Faber.Cli/**.cs]
+# CLI validation presents ArgumentException.Message verbatim in Chinese.
+dotnet_diagnostic.MA0015.severity = none
+
+[tests/Faber.Tests/**.cs]
+# xUnit uses descriptive test names and collection-definition marker classes.
+dotnet_diagnostic.CA1707.severity = none
+dotnet_diagnostic.CA1711.severity = none

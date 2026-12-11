@@ -87,7 +87,7 @@ public sealed class AccessCodeSelectionTests : IDisposable
             [{"id":"de210e0e-b0dc-49b2-9f08-a3ceb32741c1","name":"old","driver":"BAMBU","via":"LAN","host":"127.0.0.1","deviceId":"LEGACY123","hasSavedAccessCode":true}]
             """;
         string registryPath = Path.Combine(home.FullName, "printers.json");
-        File.WriteAllText(registryPath, registration);
+        await File.WriteAllTextAsync(registryPath, registration);
         var credentials = new PrinterCredentialStore(home.FullName);
         if (hasSavedCode)
             credentials.Write(Guid.Parse("de210e0e-b0dc-49b2-9f08-a3ceb32741c1"), code);
@@ -96,7 +96,7 @@ public sealed class AccessCodeSelectionTests : IDisposable
         await using var broker = await BrokerPrinter.StartAsync(serial, code);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         var builder = CliApplication.CreateBuilder();
-        builder.Services.AddSingleton(new DriverCatalog(new HashSet<string> { "bambu/lan" }));
+        builder.Services.AddSingleton(new DriverCatalog(new HashSet<string>(StringComparer.Ordinal) { "bambu/lan" }));
         builder.Services.AddScoped(sp => new PrinterRegistry(home.FullName, credentials, sp.GetRequiredService<PrinterDrivers>()));
         builder.Services.AddKeyedScoped<IPrinterDriver>("bambu/lan", (sp, _) =>
             new BambuLanDriver(sp.GetRequiredService<CurrentPrinter>(), (host, deviceId, accessCode, sections, token) =>
@@ -126,7 +126,7 @@ public sealed class AccessCodeSelectionTests : IDisposable
                 {"printerName":"old","source":"lan","observedAt":"{{observedAt}}","state":"RUNNING","jobName":"bracket","progressPercent":27,"layer":17,"totalLayers":63,"remainingMinutes":35,"nozzleCelsius":217.5,"bedCelsius":null}
                 """);
             Assert.True(JsonElement.DeepEquals(expected.RootElement, actual.RootElement), output.ToString());
-            Assert.Equal(registration, File.ReadAllText(registryPath));
+            Assert.Equal(registration, await File.ReadAllTextAsync(registryPath));
         }
         finally
         {
@@ -142,7 +142,7 @@ public sealed class AccessCodeSelectionTests : IDisposable
         var registry = new PrinterRegistry(home.FullName, null, drivers);
         var builder = CliApplication.CreateBuilder();
         builder.Services.AddSingleton(registry);
-        builder.Services.AddSingleton(new DriverCatalog(new HashSet<string> { "test/lan" }));
+        builder.Services.AddSingleton(new DriverCatalog(new HashSet<string>(StringComparer.Ordinal) { "test/lan" }));
         builder.Services.AddKeyedSingleton<IPrinterDriver>("test/lan", new TestDriver());
         await using var app = PrinterApplication.Build(builder);
 
@@ -162,12 +162,12 @@ public sealed class AccessCodeSelectionTests : IDisposable
         var installed = ManagedDrivers.Create(("test/lan", new TestDriver()));
         new PrinterRegistry(home.FullName, null, installed).Add("other", "test", "lan", "other.local", null);
         string path = Path.Combine(home.FullName, "printers.json");
-        string original = File.ReadAllText(path);
+        string originalRegistry = File.ReadAllText(path);
         var failing = ManagedDrivers.Create(("test/lan", new TestDriver(() => throw new FileNotFoundException())));
         var registry = new PrinterRegistry(home.FullName, null, failing);
 
         Assert.Throws<FileNotFoundException>(() => registry.Add("bench", "test", "lan", "printer.local", null));
-        Assert.Equal(original, File.ReadAllText(path));
+        Assert.Equal(originalRegistry, File.ReadAllText(path));
     }
 
     private sealed class TestDriver(Action? validate = null) : IPrinterDriver

@@ -4,6 +4,7 @@
     <_FaberRid Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</_FaberRid>
     <_FaberRid Condition="'$(_FaberRid)' == ''">$(NETCoreSdkPortableRuntimeIdentifier)</_FaberRid>
     <_FaberStage>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(BaseIntermediateOutputPath)', 'native-plugins', '$(Configuration)', '$(_FaberRid)'))</_FaberStage>
+    <_FaberStage Condition="'$(FaberStrictBuild)' == 'true'">$(_FaberStage)/strict</_FaberStage>
     <_FaberLibraryExt Condition="$(_FaberRid.StartsWith('win-'))">.dll</_FaberLibraryExt>
     <_FaberLibraryExt Condition="$(_FaberRid.StartsWith('osx-'))">.dylib</_FaberLibraryExt>
     <_FaberLibraryExt Condition="'$(_FaberLibraryExt)' == ''">.so</_FaberLibraryExt>
@@ -16,6 +17,7 @@
     <_FaberDriverInput Include="$(_FaberRoot)src/Faber.Drivers.*/**/*.cs;$(_FaberRoot)src/Faber.Sdk/**/*.cs;$(_FaberRoot)src/Faber.Drivers.*/**/*.cer"
                        Exclude="$(_FaberRoot)src/*/obj/**/*;$(_FaberRoot)src/*/bin/**/*" />
     <_FaberDriverInput Include="$(_FaberRoot)src/Faber.Drivers.*/*.csproj;$(_FaberRoot)src/Faber.Sdk/*.csproj;$(_FaberRoot)global.json;$(MSBuildThisFileFullPath)" />
+    <_FaberDriverInput Include="$(_FaberRoot)Directory.Build.props;$(_FaberRoot).editorconfig" />
   </ItemGroup>
 
   <!-- Record the list as well as individual timestamps, so deleting a source triggers a new publish. -->
@@ -32,7 +34,7 @@
   <Target Name="_FaberPublishDriver" DependsOnTargets="_FaberDriverInputs"
           Inputs="@(_FaberDriverInput);$(_FaberStage)/inputs.txt"
           Outputs="$(_FaberStage)/%(_FaberDriver.Id).stamp">
-    <Exec WorkingDirectory="$(_FaberRoot)"
+    <Exec WorkingDirectory="$(_FaberRoot)" EnvironmentVariables="FaberStrictBuild=$(FaberStrictBuild)"
           Command="dotnet publish &quot;src/Faber.Drivers.%(_FaberDriver.Identity)/Faber.Drivers.%(_FaberDriver.Identity).csproj&quot; -c Release -r $(_FaberRid) --artifacts-path &quot;$(_FaberStage)/build/%(_FaberDriver.Id)&quot; -o &quot;$(_FaberStage)/plugins/%(_FaberDriver.Id)&quot; -p:SuperCliInstallSkill=false" />
     <Touch Files="$(_FaberStage)/%(_FaberDriver.Id).stamp" AlwaysCreate="true" />
   </Target>

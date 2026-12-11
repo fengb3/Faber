@@ -69,13 +69,13 @@ public sealed class BambuComponentsTests
         var delta = reports.Observe(["toolheads", "feeders"]);
         Assert.Equal("partial", Coverage(delta, "feeders"));
         Assert.Equal(JsonValueKind.Null, Field(delta, "ams-0/slot-0", "faber.filament-slot", "occupied").ValueKind);
-        Assert.DoesNotContain(delta.Entities, e => e.Id.StartsWith("nozzle-"));
+        Assert.DoesNotContain(delta.Entities, e => e.Id.StartsWith("nozzle-", StringComparison.Ordinal));
 
         Merge(reports, """{"print":{"msg":0,"gcode_state":"IDLE","nozzle_temper":32}}""");
         var noData = reports.Observe(["toolheads", "feeders"]);
         Assert.Single(noData.Entities);
         Assert.Equal("unsupported", Coverage(noData, "toolheads"));
-        Assert.NotEqual("complete", Coverage(noData, "feeders"));
+        Assert.NotEqual("complete", Coverage(noData, "feeders"), StringComparer.Ordinal);
         Merge(reports, """{"print":{"msg":0,"gcode_state":"IDLE","ams":{"ams":[],"ams_exist_bits":"0"}}}""");
         Assert.Equal("complete", Coverage(reports.Observe(["feeders"]), "feeders"));
     }
@@ -92,13 +92,15 @@ public sealed class BambuComponentsTests
         Assert.Equal(2, units.Units.Length);
         Assert.Equal(8, units.Units.Sum(u => u.Slots.Length));
         Assert.Equal("PETG", units.Units[1].Slots[0].Material);
-        Assert.Equal(new[] { "target:bambu/lan", "credential:bambu/lan" }, current.Calls);
+        Assert.Collection(current.Calls,
+            call => Assert.Equal("target:bambu/lan", call),
+            call => Assert.Equal("credential:bambu/lan", call));
 
         current.Calls.Clear();
         current.Target = new("unit", new("host", null));
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => client.ListAmsAsync(default));
         Assert.Contains("序列号", error.Message);
-        Assert.Equal(new[] { "target:bambu/lan" }, current.Calls);
+        Assert.Equal("target:bambu/lan", Assert.Single(current.Calls));
     }
 
     [Fact]
@@ -148,10 +150,10 @@ public sealed class BambuComponentsTests
     }
 
     [Theory]
-    [InlineData("0", "128", "f")]    // Conflicting model at a documented address.
-    [InlineData("0", "160", "4")]    // Unmapped unit ID.
-    [InlineData("1001", "0", "3")]   // Unmapped presence bit.
-    [InlineData("30", "128", "4")]   // A second HT is connected but unlisted.
+    [InlineData("0", "128", "f")] // Conflicting model at a documented address.
+    [InlineData("0", "160", "4")] // Unmapped unit ID.
+    [InlineData("1001", "0", "3")] // Unmapped presence bit.
+    [InlineData("30", "128", "4")] // A second HT is connected but unlisted.
     public void Unreconciled_presence_evidence_keeps_reported_units_visible_and_coverage_partial(
         string mask, string id, string info)
     {
@@ -193,8 +195,17 @@ public sealed class BambuComponentsTests
     {
         public PrinterTarget Target { get; set; } = new("test", new("localhost", "01P00A000000001"));
         public List<string> Calls { get; } = [];
-        public PrinterTarget GetTarget(string key) { Calls.Add("target:" + key); return Target; }
-        public string? ReadCredential(string key) { Calls.Add("credential:" + key); return "testcode"; }
+        public PrinterTarget GetTarget(string expectedDriverKey)
+        {
+            Calls.Add("target:" + expectedDriverKey);
+            return Target;
+        }
+
+        public string? ReadCredential(string expectedDriverKey)
+        {
+            Calls.Add("credential:" + expectedDriverKey);
+            return "testcode";
+        }
     }
 
     private static void Merge(BambuReports reports, string json) =>
