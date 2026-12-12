@@ -95,8 +95,7 @@ internal partial class PrinterCommands(PrinterRegistry registry, IOutputFormatte
         {
             await foreach (var frame in PrinterWatch.ObserveAsync(target.Driver, target.Watch, Task.Delay, ct))
             {
-                await Console.Out.WriteLineAsync(PrinterWatch.Format(frame, output.Format == "markdown"));
-                await Console.Out.FlushAsync(ct);
+                await PrinterWatch.WriteAsync(Console.Out, frame, output.Format == "markdown", ct);
             }
             return 0;
         }, cancellationToken);
@@ -112,6 +111,44 @@ internal partial class PrinterCommands(PrinterRegistry registry, IOutputFormatte
 
     private static string? Optional(string value) => value.Length == 0 ? null : value;
     private void Write(RegisteredPrinter printer) => Console.WriteLine(output.Serialize(printer));
+
+    /// <summary>保存截图或观看实况。用 printer inspect --printerName home --section cameras 查看镜头。</summary>
+    [Command("camera")]
+    internal partial class CameraCommands(PrinterRegistry registry, IOutputFormatter output, PrinterSession session)
+    {
+        /// <summary>获取一张新截图，保存为 JPEG 图片。</summary>
+        /// <param name="printername">已登记的打印机别名。</param>
+        /// <param name="save">要新建的 .jpg 或 .jpeg 文件路径，必填。</param>
+        /// <param name="camera">完整镜头 ID，例如 cameras/4。省略时由驱动选择。</param>
+        [Command("snapshot"), CommandFilter<PrinterNameFilter>]
+        public async Task Snapshot(string printername, CancellationToken cancellationToken, string save = "", string? camera = null)
+        {
+            var printer = registry.Get(printername);
+            string path = CameraSnapshotFile.CheckPath(save);
+            var snapshot = await session.RunAsync(printer, (target, ct) =>
+                RequireCamera(target, camera).SnapshotAsync(camera, ct), cancellationToken);
+            await CameraSnapshotFile.SaveAsync(snapshot, camera, path, cancellationToken);
+            Console.WriteLine(output.Serialize(new SavedCameraSnapshot(snapshot.CameraId, snapshot.ObservedAt, save)));
+        }
+
+        /// <summary>在本机前台播放实时画面。关闭窗口或按 q 退出。</summary>
+        /// <param name="printername">已登记的打印机别名。</param>
+        /// <param name="camera">完整镜头 ID，例如 cameras/4。省略时由驱动选择。</param>
+        [Command("live"), CommandFilter<PrinterNameFilter>]
+        public Task<int> Live(string printername, CancellationToken cancellationToken, string? camera = null) =>
+            session.RunAsync<int>(registry.Get(printername), async (target, ct) =>
+            {
+                await RequireCamera(target, camera).LiveAsync(camera, ct);
+                return 0;
+            }, cancellationToken);
+
+        private static IPrinterCameraDriver RequireCamera(BoundPrinter target, string? camera)
+        {
+            if (camera is not null && string.IsNullOrWhiteSpace(camera))
+                throw new ArgumentException("请用 --camera 指定完整镜头 ID，或省略该选项。", nameof(camera));
+            return target.Camera ?? throw new InvalidOperationException("当前驱动不支持相机操作。");
+        }
+    }
 
     /// <summary>管理已登记打印机的凭据。</summary>
     [Command("auth")]

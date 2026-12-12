@@ -258,6 +258,7 @@ public sealed class CliTests : IDisposable
     [InlineData("printer register")]
     [InlineData("printer auth")]
     [InlineData("printer connection")]
+    [InlineData("printer camera")]
     [InlineData("bambu")]
     [InlineData("bambu ams")]
     [InlineData("moonraker")]
@@ -265,11 +266,13 @@ public sealed class CliTests : IDisposable
     {
         var result = await RunRoot([.. path.Split(' ', StringSplitOptions.RemoveEmptyEntries), "--help"]);
         Assert.Equal(0, result.Code);
-        Assert.DoesNotContain("--printername", result.Output, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotMatch(@"(?im)^\s+--printername\b", result.Output);
         Assert.DoesNotContain("--printer-name", result.Output);
     }
 
     [Theory]
+    [InlineData("printer camera live")]
+    [InlineData("printer camera snapshot")]
     [InlineData("printer watch")]
     [InlineData("printer status")]
     [InlineData("printer info")]
@@ -309,6 +312,8 @@ public sealed class CliTests : IDisposable
 
     [Theory]
     [InlineData("printer register bambu --host localhost")]
+    [InlineData("printer camera live")]
+    [InlineData("printer camera snapshot")]
     [InlineData("printer watch")]
     [InlineData("printer register moonraker --host localhost")]
     [InlineData("printer auth set")]
@@ -334,6 +339,28 @@ public sealed class CliTests : IDisposable
         var result = await Run(invocation.Split(' '));
         Assert.NotEqual(0, result.Code);
         Assert.Empty((await Success("list")).EnumerateArray());
+    }
+
+    [Theory]
+    [InlineData("camera")]
+    [InlineData("camera --help")]
+    public async Task CameraGroupExplainsOnlyActionsWithoutATarget(string command)
+    {
+        var result = await Run(command.Split(' '));
+        Assert.Equal(0, result.Code);
+        Assert.Contains("snapshot", result.Output);
+        Assert.Contains("live", result.Output);
+        Assert.Contains("inspect", result.Output);
+        Assert.Contains("cameras", result.Output);
+        Assert.DoesNotMatch(@"(?m)^\s+list\s", result.Output);
+        Assert.Empty(home.EnumerateFiles());
+    }
+
+    [Fact]
+    public async Task CameraListingIsNotACommand()
+    {
+        var result = await Run("camera", "list");
+        Assert.NotEqual(0, result.Code);
     }
 
     private async Task<JsonElement> Success(params string[] args)

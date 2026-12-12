@@ -13,6 +13,9 @@ try
         Console.SetOut(new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true });
     if (Console.IsErrorRedirected)
         Console.SetError(new StreamWriter(Console.OpenStandardError()) { AutoFlush = true });
+    if (args is [var group, var action] && group.Equals("printer", StringComparison.OrdinalIgnoreCase)
+        && action.Equals("camera", StringComparison.OrdinalIgnoreCase))
+        args = [.. args, "--help"];
     if (args.Any(arg => arg is "--help" or "-h" or "-?"))
         Console.SetOut(new PrinterHelpWriter(Console.Out));
 

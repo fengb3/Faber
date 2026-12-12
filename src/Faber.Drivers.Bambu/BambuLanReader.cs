@@ -18,7 +18,8 @@ internal static class BambuLanReader
     internal static X509Certificate2Collection TrustedRoots => PrinterRoots.Value;
 
     internal static MqttClientOptions CreateOptions(
-        string host, string deviceId, string accessCode, int port, X509Certificate2Collection trustedRoots)
+        string host, string deviceId, string accessCode, int port, X509Certificate2Collection trustedRoots,
+        X509Certificate2Collection? intermediates = null)
     {
         if (trustedRoots.Count == 0)
             throw new IOException("缺少拓竹打印机根证书。");
@@ -31,9 +32,21 @@ internal static class BambuLanReader
                 .WithTrustChain(trustedRoots)
                 .WithRevocationMode(X509RevocationMode.NoCheck)
                 .WithCertificateValidationHandler(certificate =>
-                    certificate.SslPolicyErrors == SslPolicyErrors.None
-                    && certificate.Certificate is X509Certificate2 leaf
-                    && leaf.MatchesHostname(deviceId, allowWildcards: false, allowCommonName: true)))
+                {
+                    if (certificate.SslPolicyErrors != SslPolicyErrors.None
+                        || certificate.Certificate is not X509Certificate2 leaf
+                        || !leaf.MatchesHostname(deviceId, allowWildcards: false, allowCommonName: true))
+                        return false;
+
+                    // Some X2D camera endpoints send only the leaf. Keep issuer candidates from
+                    // this verified MQTT session, without granting trust to any additional root.
+                    if (intermediates is not null && certificate.Chain is { } chain)
+                    {
+                        for (int i = 1; i < chain.ChainElements.Count - 1; i++)
+                            intermediates.Add(X509CertificateLoader.LoadCertificate(chain.ChainElements[i].Certificate.RawData));
+                    }
+                    return true;
+                }))
             .WithProtocolVersion(MqttProtocolVersion.V311)
             .WithClientId($"faber-{Guid.NewGuid():N}"[..22])
             .WithCredentials("bblp", accessCode)
@@ -53,18 +66,18 @@ internal static class BambuLanReader
         string host, string deviceId, string accessCode, int port, X509Certificate2Collection trustedRoots,
         string[] sections, CancellationToken cancellationToken, TimeSpan? timeout = null, IMqttClient? mqttClient = null) =>
         ReadAsync(host, deviceId, accessCode, port, trustedRoots, timeout,
-            sections.Contains("status", StringComparer.Ordinal), reports => reports.Observe(sections), cancellationToken, mqttClient);
+            sections, reports => reports.Observe(sections), cancellationToken, mqttClient);
 
     internal static Task<PrinterSnapshot> ReadAsync(
         string host, string deviceId, string accessCode, int port, X509Certificate2Collection trustedRoots,
         CancellationToken cancellationToken, TimeSpan? timeout = null) =>
         ReadAsync(host, deviceId, accessCode, port, trustedRoots, timeout,
-            true, reports => reports.Latest!, cancellationToken);
+            ["status"], reports => reports.Latest!, cancellationToken);
 
     [SuppressMessage("Usage", "MA0054", Justification = "Keep broker-provided text and connection details out of user-visible MQTT exceptions.")]
     private static async Task<T> ReadAsync<T>(
         string host, string deviceId, string accessCode, int port, X509Certificate2Collection trustedRoots,
-        TimeSpan? timeout, bool requireState, Func<BambuReports, T> project, CancellationToken cancellationToken,
+        TimeSpan? timeout, string[] sections, Func<BambuReports, T> project, CancellationToken cancellationToken,
         IMqttClient? mqttClient = null) where T : class
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -77,7 +90,7 @@ internal static class BambuLanReader
 
         try
         {
-            return await ReadReportsAsync(client, options, deviceId, requireState, project, deadline.Token, cancellationToken);
+            return await ReadReportsAsync(client, options, deviceId, sections, project, deadline.Token, cancellationToken);
         }
         catch (Exception) when (cancellationToken.IsCancellationRequested)
         {
@@ -90,9 +103,11 @@ internal static class BambuLanReader
     }
 
     private static async Task<T> ReadReportsAsync<T>(
-        IMqttClient client, MqttClientOptions options, string deviceId, bool requireState, Func<BambuReports, T> project,
+        IMqttClient client, MqttClientOptions options, string deviceId, string[] sections, Func<BambuReports, T> project,
         CancellationToken deadline, CancellationToken cancellationToken) where T : class
     {
+        bool requireState = sections.Contains("status", StringComparer.Ordinal);
+        bool allowCameraOnly = sections.All(section => section == "cameras");
         var reports = new BambuReports(deviceId);
         var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var fullReport = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -102,7 +117,7 @@ internal static class BambuLanReader
             if (!IsReport(message.ApplicationMessage, deviceId))
                 return Task.CompletedTask;
 
-            if (!reports.Merge(message.ApplicationMessage.Payload, DateTimeOffset.UtcNow)
+            if (!reports.Merge(message.ApplicationMessage.Payload, DateTimeOffset.UtcNow, allowCameraOnly)
                 || reports.Latest is not { } snapshot || (requireState && snapshot.State is null))
                 return Task.CompletedTask;
 

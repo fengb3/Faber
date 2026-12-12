@@ -37,7 +37,7 @@ internal sealed class BambuReports
     public PrinterSnapshot? Latest { get; private set; }
     public bool HasFullReport { get; private set; }
 
-    public bool Merge(ReadOnlySequence<byte> payload, DateTimeOffset receivedAt)
+    public bool Merge(ReadOnlySequence<byte> payload, DateTimeOffset receivedAt, bool allowCameraOnly = true)
     {
         try
         {
@@ -51,35 +51,47 @@ internal sealed class BambuReports
                 && (command.ValueKind != JsonValueKind.String || !command.ValueEquals("push_status")))
                 return false;
 
-            // Model metadata belongs to the connection and may arrive without any live fields.
-            bool modelChanged = MergeModel(print);
-            bool hasReadings = HasReportData(print);
-            if (!hasReadings && !print.TryGetProperty("ipcam", out _))
-                return modelChanged;
-
-            // Legacy push_status messages omit msg. An explicit unknown kind cannot establish a full baseline.
-            var kind = ReadInt(print, "msg", null);
-            var full = kind == 0 || (command.ValueKind == JsonValueKind.String && !print.TryGetProperty("msg", out _));
-            Cameras.Merge(print, full);
-            HasFullReport |= full;
-            // A standalone camera update has no new watch readings, even when it
-            // replaces the complete camera state.
-            if (!hasReadings)
-            {
-                Latest = Latest is null
-                    ? new PrinterSnapshot(null, null, null, null, null, null, null, null, receivedAt)
-                    : Latest with { ObservedAt = receivedAt };
-                return true;
-            }
-
-            MergeReadings(print, full, receivedAt);
-            return true;
+            return MergePrint(print, command, receivedAt, allowCameraOnly);
         }
         catch (JsonException)
         {
             // Wait for the next report if a payload is incomplete or malformed.
             return false;
         }
+    }
+
+    private bool MergePrint(JsonElement print, JsonElement command, DateTimeOffset receivedAt, bool allowCameraOnly)
+    {
+        // Model metadata belongs to the connection and may arrive without any live fields.
+        bool modelChanged = MergeModel(print);
+        bool hasReadings = HasReportData(print);
+        bool hasCamera = print.TryGetProperty("ipcam", out var camera);
+        if (!hasReadings && !hasCamera)
+            return modelChanged;
+
+        // Legacy push_status messages omit msg. An explicit unknown kind cannot establish a full baseline.
+        var kind = ReadInt(print, "msg", null);
+        var full = kind == 0 || (command.ValueKind == JsonValueKind.String && !print.TryGetProperty("msg", out _));
+        // A malformed camera update still revokes the current source. Only valid camera
+        // objects can satisfy discovery or a camera-only query without other readings.
+        bool validReport = hasReadings || camera.ValueKind == JsonValueKind.Object;
+        Cameras.Merge(print, full && validReport);
+        if (!hasReadings && (!allowCameraOnly || !validReport))
+            return true;
+
+        HasFullReport |= full;
+        // A standalone camera update has no new watch readings, even when it
+        // replaces the complete camera state.
+        if (!hasReadings)
+        {
+            Latest = Latest is null
+                ? new PrinterSnapshot(null, null, null, null, null, null, null, null, receivedAt)
+                : Latest with { ObservedAt = receivedAt };
+            return true;
+        }
+
+        MergeReadings(print, full, receivedAt);
+        return true;
     }
 
     public PrinterObservation Observe(string[] sections)
