@@ -25,8 +25,8 @@ public sealed class BambuRtspTests
             Assert.Equal(1, server.AuthenticatedDescribeCount);
             Assert.Equal(98, session.PayloadType);
             Assert.Equal<byte[][]>([[0x67, 1, 2], [0x68, 3, 4]], session.ParameterSets);
-            Assert.Equal(RtspPrinter.FirstPacket, await session.ReadRtpAsync(deadline.Token));
-            Assert.Equal(RtspPrinter.SecondPacket, await session.ReadRtpAsync(deadline.Token));
+            Assert.Equal(RtspPrinter.FirstPacket, (await session.ReadRtpAsync(deadline.Token)).Data);
+            Assert.Equal(RtspPrinter.SecondPacket, (await session.ReadRtpAsync(deadline.Token)).Data);
         }
 
         await server.Teardown.Task.WaitAsync(deadline.Token);
@@ -119,14 +119,15 @@ public sealed class BambuRtspTests
         await using var server = new RtspPrinter("rtcp");
         var clock = new RtspClock();
         await using var session = await OpenAsync(server, deadline.Token, clock);
-        Assert.Equal(RtspPrinter.FirstPacket, await session.ReadRtpAsync(deadline.Token));
+        Assert.Equal(RtspPrinter.FirstPacket, (await session.ReadRtpAsync(deadline.Token)).Data);
 
         for (var i = 0; i < 2; i++)
         {
             var next = session.ReadRtpAsync(deadline.Token);
             clock.Advance(TimeSpan.FromSeconds(2));
             var packet = await next;
-            Assert.Equal(i + 2, packet[3]);
+            Assert.Equal(i + 2, packet.Data[3]);
+            Assert.Equal(clock.GetUtcNow(), packet.ReceivedAt);
         }
         await server.KeepAlive.Task.WaitAsync(deadline.Token);
         await session.DisposeAsync();
@@ -142,7 +143,7 @@ public sealed class BambuRtspTests
         await using var session = await OpenAsync(server, deadline.Token, clock);
         var read = session.ReadRtpAsync(deadline.Token);
         clock.Advance(TimeSpan.FromSeconds(4));
-        Assert.Equal(RtspPrinter.SecondPacket, await read);
+        Assert.Equal(RtspPrinter.SecondPacket, (await read).Data);
     }
 
     [Fact]

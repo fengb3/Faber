@@ -16,7 +16,7 @@ internal sealed class BambuRtspSession : IAsyncDisposable
     private readonly RtcpReceiver receiver;
     private readonly TcpClient client = new();
     private readonly CancellationTokenSource stopped = new();
-    private readonly Queue<byte[]> early = new();
+    private readonly Queue<RtspPacket> early = new();
     private readonly byte[] prefix = new byte[4];
     private readonly Uri source;
     private SslStream stream = null!;
@@ -157,7 +157,7 @@ internal sealed class BambuRtspSession : IAsyncDisposable
         var total = 0;
         while (true)
         {
-            var message = await RtspMessage.ReadAsync(input, prefix, token);
+            var message = await RtspMessage.ReadAsync(input, prefix, clock, token);
             if (message is RtspResponse response)
                 return response;
             if (!playing)
@@ -168,7 +168,7 @@ internal sealed class BambuRtspSession : IAsyncDisposable
             if (total > MaxEarlyBytes || early.Count >= 8192)
                 throw new InvalidDataException("打印机相机在 PLAY 确认前发送的数据过多。");
             if (IsVideo(packet))
-                early.Enqueue(packet.Data);
+                early.Enqueue(packet);
         }
     }
 
@@ -187,7 +187,7 @@ internal sealed class BambuRtspSession : IAsyncDisposable
 
     // The caller reads packets serially. Only the keepalive loop writes after PLAY.
     [SuppressMessage("Usage", "MA0054", Justification = "Do not include transport details in user-visible camera errors.")]
-    public async Task<byte[]> ReadRtpAsync(CancellationToken token)
+    public async Task<RtspPacket> ReadRtpAsync(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         using var timeout = new CancellationTokenSource(Timeout, clock);
@@ -199,11 +199,11 @@ internal sealed class BambuRtspSession : IAsyncDisposable
                 return buffered;
             while (true)
             {
-                var message = await RtspMessage.ReadAsync(input, prefix, deadline.Token);
+                var message = await RtspMessage.ReadAsync(input, prefix, clock, deadline.Token);
                 if (message is RtspResponse response)
                     AcceptKeepAlive(response);
                 else if (message is RtspPacket packet && IsVideo(packet))
-                    return packet.Data;
+                    return packet;
             }
         }
         catch (Exception ex)

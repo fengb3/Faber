@@ -4,7 +4,7 @@ using System.Text;
 
 namespace Faber.Drivers.Bambu;
 
-internal sealed record RtspPacket(byte Channel, byte[] Data) : RtspMessage;
+internal sealed record RtspPacket(byte Channel, byte[] Data, DateTimeOffset ReceivedAt) : RtspMessage;
 
 internal sealed record RtspResponse(int Status, Dictionary<string, string> Headers, string Body) : RtspMessage
 {
@@ -77,7 +77,7 @@ internal abstract record RtspMessage
 
     // Both a '$' interleaved frame header and the RTSP response prefix take four bytes.
     public static async ValueTask<RtspMessage> ReadAsync(
-        Stream input, byte[] prefix, CancellationToken token)
+        Stream input, byte[] prefix, TimeProvider clock, CancellationToken token)
     {
         await input.ReadExactlyAsync(prefix, token);
         if (prefix[0] == '$')
@@ -87,7 +87,7 @@ internal abstract record RtspMessage
                 throw new InvalidDataException("打印机相机返回了空的数据包。");
             var packet = new byte[length];
             await input.ReadExactlyAsync(packet, token);
-            return new RtspPacket(prefix[1], packet);
+            return new RtspPacket(prefix[1], packet, clock.GetUtcNow());
         }
 
         if (!prefix.AsSpan().SequenceEqual("RTSP"u8))

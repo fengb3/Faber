@@ -82,6 +82,25 @@ public sealed class BambuCameraSessionTests
     }
 
     [Fact]
+    public async Task SnapshotUsesEarlyFrameArrivalEvenWhenPlayConfirmationIsDelayed()
+    {
+        await using var broker = await BrokerPrinter.StartAsync(RtspPrinter.Serial, RtspPrinter.Code);
+        await using var rtsp = new RtspPrinter("auth");
+        using var limit = new CancellationTokenSource(Limit);
+        var clock = new RtspClock();
+        var driver = new BambuCameraDriver(new Current(), broker.Port, rtsp.Port, [broker.Root, rtsp.Root], Media, clock);
+        var capture = driver.SnapshotAsync(null, limit.Token);
+        await broker.Request.Task.WaitAsync(limit.Token);
+        await broker.ReportAsync(Active, limit.Token);
+        await rtsp.EarlyPacket.Task.WaitAsync(limit.Token);
+        await clock.FirstVideoArrival.Task.WaitAsync(limit.Token);
+        clock.Advance(TimeSpan.FromSeconds(7));
+        Assert.False(capture.IsCompleted);
+        rtsp.ConfirmPlay.SetResult();
+        Assert.Equal("1970-01-01T00:00:00.0000000+00:00", (await capture).ObservedAt);
+    }
+
+    [Fact]
     public async Task IncompletePacketsDoNotRefreshHandshakeBudget()
     {
         await using var broker = await BrokerPrinter.StartAsync(RtspPrinter.Serial, RtspPrinter.Code);

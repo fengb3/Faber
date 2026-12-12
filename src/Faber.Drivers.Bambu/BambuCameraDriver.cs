@@ -67,7 +67,7 @@ internal sealed class BambuCameraDriver(ICurrentPrinter current, int mqttPort, i
         while (!token.IsCancellationRequested)
         {
             var packet = await WithinDeadlineAsync(session.ReadRtpAsync, deadline.Token, token);
-            if (frames.Push(packet, DateTimeOffset.UtcNow) is not { } frame)
+            if (frames.Push(packet.Data, packet.ReceivedAt) is not { } frame)
                 continue;
             timeout.CancelAfter(FrameTimeout);
             token.ThrowIfCancellationRequested();

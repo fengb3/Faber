@@ -331,7 +331,16 @@ internal sealed class RtspClock : TimeProvider
 
     public TaskCompletionSource ReadingMedia { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public override long TimestampFrequency => TimeSpan.TicksPerSecond;
-    public override long GetTimestamp() => Interlocked.Read(ref ticks);
+    public TaskCompletionSource FirstVideoArrival { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddTicks(Interlocked.Read(ref ticks));
+
+    public override long GetTimestamp()
+    {
+        // The receiver records the first RTP arrival before the delayed PLAY response.
+        var now = Interlocked.Read(ref ticks);
+        FirstVideoArrival.TrySetResult();
+        return now;
+    }
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {
