@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using Faber.Drivers.Bambu;
 
 namespace Faber.Tests;
@@ -111,6 +113,27 @@ public sealed class BambuRtspTests
     }
 
     [Fact]
+    public async Task Sends_periodic_receiver_reports_on_the_negotiated_rtcp_channel()
+    {
+        using var deadline = new CancellationTokenSource(Limit);
+        await using var server = new RtspPrinter("rtcp");
+        var clock = new RtspClock();
+        await using var session = await OpenAsync(server, deadline.Token, clock);
+        Assert.Equal(RtspPrinter.FirstPacket, await session.ReadRtpAsync(deadline.Token));
+
+        for (var i = 0; i < 2; i++)
+        {
+            var next = session.ReadRtpAsync(deadline.Token);
+            clock.Advance(TimeSpan.FromSeconds(2));
+            var packet = await next;
+            Assert.Equal(i + 2, packet[3]);
+        }
+        await server.KeepAlive.Task.WaitAsync(deadline.Token);
+        await session.DisposeAsync();
+        await server.Teardown.Task.WaitAsync(deadline.Token);
+    }
+
+    [Fact]
     public async Task Skips_authenticated_keepalive_response_then_reads_rtp()
     {
         using var deadline = new CancellationTokenSource(Limit);
@@ -180,9 +203,60 @@ public sealed class BambuRtspTests
         using var deadline = new CancellationTokenSource(Limit);
         await using var server = new RtspPrinter("disconnect");
         await using var session = await OpenAsync(server, deadline.Token);
-        var error = await Assert.ThrowsAsync<IOException>(() => session.ReadRtpAsync(deadline.Token));
+        var read = session.ReadRtpAsync(deadline.Token);
+        server.Disconnect.SetResult();
+        var error = await Assert.ThrowsAsync<IOException>(() => read);
         Assert.Contains("断开", error.Message);
         AssertRedacted(error);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Supplied_intermediate_completes_chain_but_cannot_be_a_trust_anchor(bool trustedRoot)
+    {
+        using var root = BrokerPrinter.CreateRoot();
+        using var key = RSA.Create(2048);
+        var request = new CertificateRequest("CN=Test issuer", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true));
+        var now = DateTimeOffset.UtcNow;
+        using var certificate = request.Create(root, now.AddHours(-2), now.AddHours(2), RandomNumberGenerator.GetBytes(16));
+        using var issuer = certificate.CopyWithPrivateKey(key);
+        using var deadline = new CancellationTokenSource(Limit);
+        await using var server = new RtspPrinter(issuer: issuer);
+        var open = BambuRtspSession.OpenAsync("127.0.0.1", RtspPrinter.Serial, RtspPrinter.Code, server.Port,
+            [trustedRoot ? root : server.Root], deadline.Token, intermediates: [certificate]);
+        if (trustedRoot)
+        {
+            await using var session = await open;
+            Assert.True(server.RequestReceived.Task.IsCompleted);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<IOException>(() => open);
+            Assert.False(server.RequestReceived.Task.IsCompleted);
+        }
+    }
+
+    [Theory]
+    [InlineData("rtsps://printer.local/streaming/live/1/", true)]
+    [InlineData("rtsps://printer.local:323/streaming/live/1/", false)]
+    [InlineData("rtsps://other.local/streaming/live/1/", false)]
+    [InlineData("rtsp://printer.local/streaming/live/1/", false)]
+    public void CameraBaseMayOmitOnlyTheDefaultSecurePort(string address, bool accepted)
+    {
+        var source = new Uri("rtsps://printer.local:322/streaming/live/1");
+        var description = new RtspResponse(200, new(StringComparer.OrdinalIgnoreCase) { ["Content-Base"] = address },
+            "m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=control:track1\r\n");
+        if (!accepted)
+        {
+            Assert.Throws<InvalidDataException>(() => RtspTrack.Select(description, source));
+            return;
+        }
+
+        var target = RtspTrack.Select(description, source).Target;
+        Assert.Equal("rtsps://printer.local:322/streaming/live/1/track1", target.AbsoluteUri);
     }
 
     private static Task<BambuRtspSession> OpenAsync(RtspPrinter server, CancellationToken token, TimeProvider? clock = null) =>

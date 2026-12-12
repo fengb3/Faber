@@ -157,6 +157,44 @@ public sealed class CameraMediaTests
         Assert.True(stopped);
     }
 
+    [Theory]
+    [InlineData("Failed to open file 'pipe:0' or configure filtergraph")]
+    [InlineData("pipe:0: could not find codec parameters")]
+    [InlineData("pipe:0: Invalid data found when processing input")]
+    public async Task FailsWhenPlayerReportsStartupFailureButExitsWithZero(string diagnostic)
+    {
+        var media = new CameraMedia(info => RunPython(info, $"""
+            sys.stdin.buffer.read(6)
+            sys.stderr.buffer.write(b'x' * 512000 + b"\n{diagnostic}\nfake-code-123\n")
+            """));
+        var error = await Assert.ThrowsAsync<IOException>(() =>
+            media.PlayAsync(Streaming(KeyFrame), CancellationToken.None).WaitAsync(TestTimeout));
+        Assert.Contains("ffplay", error.Message);
+        Assert.DoesNotContain("fake-code-123", error.ToString());
+        Assert.DoesNotContain("pipe:0", error.ToString());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ClosesAllRedirectedPipesAfterToolExit(bool live)
+    {
+        Stream[] pipes = [];
+        var media = new CameraMedia(info =>
+        {
+            var process = RunPython(info, live ? "sys.stdin.buffer.read(6)"
+                : "sys.stdin.buffer.read(); sys.stdout.buffer.write(bytes.fromhex('ffd8ffe00001ffd9'))");
+            pipes = [process.StandardInput.BaseStream, process.StandardOutput.BaseStream, process.StandardError.BaseStream];
+            return process;
+        });
+        if (live)
+            await media.PlayAsync(Streaming(KeyFrame), CancellationToken.None).WaitAsync(TestTimeout);
+        else
+            await media.DecodeAsync(KeyFrame, CancellationToken.None).WaitAsync(TestTimeout);
+        Assert.Equal(3, pipes.Length);
+        Assert.All(pipes, pipe => Assert.False(pipe.CanRead || pipe.CanWrite));
+    }
+
     [Fact]
     public async Task PlayerFailureEndsPendingReadAndHidesChildDiagnostics()
     {

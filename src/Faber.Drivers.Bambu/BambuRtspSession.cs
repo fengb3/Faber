@@ -13,6 +13,7 @@ internal sealed class BambuRtspSession : IAsyncDisposable
     private const int MaxEarlyBytes = 8 * 1024 * 1024;
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(20);
     private readonly TimeProvider clock;
+    private readonly RtcpReceiver receiver;
     private readonly TcpClient client = new();
     private readonly CancellationTokenSource stopped = new();
     private readonly Queue<byte[]> early = new();
@@ -36,12 +37,13 @@ internal sealed class BambuRtspSession : IAsyncDisposable
     {
         this.source = source;
         this.clock = clock;
+        receiver = new RtcpReceiver(clock);
     }
 
     [SuppressMessage("Usage", "MA0054", Justification = "Do not expose camera addresses, challenge fields or TLS credentials in diagnostics.")]
     public static async Task<BambuRtspSession> OpenAsync(
         string host, string deviceId, string accessCode, int port, X509Certificate2Collection trustedRoots,
-        CancellationToken cancellationToken, TimeProvider? clock = null)
+        CancellationToken cancellationToken, TimeProvider? clock = null, X509Certificate2Collection? intermediates = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (trustedRoots.Count == 0)
@@ -56,7 +58,7 @@ internal sealed class BambuRtspSession : IAsyncDisposable
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         try
         {
-            await camera.ConnectAsync(host, deviceId, trustedRoots, deadline.Token);
+            await camera.ConnectAsync(host, deviceId, trustedRoots, intermediates, deadline.Token);
             await camera.HandshakeAsync(accessCode, deadline.Token);
             deadline.Token.ThrowIfCancellationRequested();
             return camera;
@@ -78,7 +80,8 @@ internal sealed class BambuRtspSession : IAsyncDisposable
     }
 
     private async Task ConnectAsync(
-        string host, string deviceId, X509Certificate2Collection trustedRoots, CancellationToken token)
+        string host, string deviceId, X509Certificate2Collection trustedRoots,
+        X509Certificate2Collection? intermediates, CancellationToken token)
     {
         var policy = new X509ChainPolicy
         {
@@ -87,6 +90,7 @@ internal sealed class BambuRtspSession : IAsyncDisposable
             DisableCertificateDownloads = true,
         };
         policy.CustomTrustStore.AddRange(trustedRoots);
+        if (intermediates is not null) policy.ExtraStore.AddRange(intermediates);
         await client.ConnectAsync(host, source.Port, token);
         stream = new SslStream(client.GetStream());
         await stream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
@@ -171,9 +175,13 @@ internal sealed class BambuRtspSession : IAsyncDisposable
     private bool IsVideo(RtspPacket packet)
     {
         if (packet.Channel == rtcp)
+        {
+            receiver.ObserveControl(packet.Data);
             return false;
+        }
         if (packet.Channel != rtp)
             throw new InvalidDataException("打印机相机返回了未协商的交错通道。");
+        receiver.ObserveVideo(packet.Data, PayloadType);
         return true;
     }
 
@@ -219,16 +227,34 @@ internal sealed class BambuRtspSession : IAsyncDisposable
         Volatile.Write(ref pendingKeepAlive, 0);
     }
 
+    private static Task<bool> NextTickAsync(PeriodicTimer timer, CancellationToken token) =>
+        timer.WaitForNextTickAsync(token).AsTask();
+
     private async Task KeepAliveAsync(TimeSpan interval, CancellationToken token)
     {
         using var timer = new PeriodicTimer(interval, clock);
+        // Some printers stop sending RTP without RTCP feedback even with a live RTSP session.
+        using var feedback = new PeriodicTimer(TimeSpan.FromSeconds(2), clock);
         try
         {
-            while (await timer.WaitForNextTickAsync(token))
+            var ping = NextTickAsync(timer, token);
+            var report = NextTickAsync(feedback, token);
+            while (true)
             {
+                var tick = await Task.WhenAny(ping, report);
+                if (!await tick)
+                    return;
+                if (tick == report)
+                {
+                    if (receiver.CreateReport(rtcp) is { } message)
+                        await stream.WriteAsync(message, token);
+                    report = NextTickAsync(feedback, token);
+                    continue;
+                }
                 if (Interlocked.CompareExchange(ref pendingKeepAlive, sequence + 1, 0) != 0)
                     break;
                 await WriteAsync("GET_PARAMETER", source, "Content-Length: 0\r\n", token);
+                ping = NextTickAsync(timer, token);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)

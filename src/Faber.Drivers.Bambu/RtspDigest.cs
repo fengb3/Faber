@@ -12,6 +12,7 @@ internal sealed class RtspDigest
     private readonly string? opaque;
     private readonly string ha1;
     private readonly bool useQop;
+    private readonly bool explicitAlgorithm;
     private uint nonceCount;
 
     public RtspDigest(string? challenge, string accessCode)
@@ -23,7 +24,8 @@ internal sealed class RtspDigest
         realm = parameters.GetValueOrDefault("realm") ?? throw InvalidChallenge();
         nonce = parameters.GetValueOrDefault("nonce") ?? throw InvalidChallenge();
         opaque = parameters.GetValueOrDefault("opaque");
-        if (parameters.TryGetValue("algorithm", out var algorithm) && !algorithm.Equals("MD5", StringComparison.OrdinalIgnoreCase))
+        explicitAlgorithm = parameters.TryGetValue("algorithm", out var algorithm);
+        if (explicitAlgorithm && !string.Equals(algorithm, "MD5", StringComparison.OrdinalIgnoreCase))
             throw InvalidChallenge();
         if (parameters.TryGetValue("qop", out var qop))
         {
@@ -39,6 +41,8 @@ internal sealed class RtspDigest
     {
         var input = nonce;
         var options = opaque == null ? "" : $", opaque=\"{opaque}\"";
+        // Legacy live555 rejects unquoted parameters when no algorithm was advertised.
+        if (explicitAlgorithm) options += ", algorithm=MD5";
         if (useQop)
         {
             var nc = (++nonceCount).ToString("x8", CultureInfo.InvariantCulture);
@@ -50,7 +54,7 @@ internal sealed class RtspDigest
         var ha2 = Hash($"{method}:{uri}");
         var response = Hash($"{ha1}:{input}:{ha2}");
         return $"Authorization: Digest username=\"bblp\", realm=\"{realm}\", nonce=\"{nonce}\", "
-            + $"uri=\"{uri}\", response=\"{response}\", algorithm=MD5{options}\r\n";
+            + $"uri=\"{uri}\", response=\"{response}\"{options}\r\n";
     }
 
     private static Dictionary<string, string> Parse(string challenge)

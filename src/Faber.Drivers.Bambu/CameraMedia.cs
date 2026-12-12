@@ -183,7 +183,7 @@ internal sealed class CameraMedia(Func<ProcessStartInfo, Process> start, TimeSpa
     {
         using var player = Start("ffplay", PlayerArguments);
         var exit = player.WaitForExitAsync(CancellationToken.None);
-        var errors = DrainAsync(player.StandardError);
+        var errors = ReadPlayerErrorsAsync(player.StandardError.BaseStream);
         var output = DrainAsync(player.StandardOutput);
         lifetime.CancelAfter(TimeSpan.FromSeconds(20));
         var input = SendFirstAsync(player, stream.Current, snapshot: false, lifetime.Token);
@@ -197,7 +197,7 @@ internal sealed class CameraMedia(Func<ProcessStartInfo, Process> start, TimeSpa
             // A clean window close can break the input pipe before process exit is signalled.
             lifetime.CancelAfter(TimeSpan.FromSeconds(2));
             await exit.WaitAsync(lifetime.Token);
-            if (player.ExitCode != 0)
+            if (player.ExitCode != 0 || await errors.WaitAsync(lifetime.Token))
                 throw new IOException("ffplay 播放失败。请检查显示环境和本机解码支持。");
         }
         catch (Exception) when (lifetime.IsCancellationRequested)
@@ -231,10 +231,40 @@ internal sealed class CameraMedia(Func<ProcessStartInfo, Process> start, TimeSpa
         throw StreamLost();
     }
 
+    // ffplay can handle a fatal input error and a window close through the same exit(0)
+    // path. Keep a bounded overlap across reads and never forward child diagnostics.
+    private static async Task<bool> ReadPlayerErrorsAsync(Stream stream)
+    {
+        const int overlap = 64;
+        var buffer = new byte[8192 + overlap];
+        var retained = 0;
+        int read;
+        while ((read = await stream.ReadAsync(buffer.AsMemory(retained), CancellationToken.None)) != 0)
+        {
+            var text = buffer.AsSpan(0, retained + read);
+            if (text.IndexOf("Failed to open file 'pipe:0'"u8) >= 0
+                || text.IndexOf("Could not play 'pipe:0'"u8) >= 0
+                || text.IndexOf("pipe:0: Invalid data found"u8) >= 0
+                || text.IndexOf("pipe:0: could not find codec parameters"u8) >= 0
+                || text.IndexOf("Failed to configure output pad"u8) >= 0)
+            {
+                await stream.CopyToAsync(Stream.Null, CancellationToken.None);
+                return true;
+            }
+            retained = Math.Min(text.Length, overlap);
+            text[^retained..].CopyTo(buffer);
+        }
+        return false;
+    }
+
     private static Task DrainAsync(StreamReader reader) => reader.BaseStream.CopyToAsync(Stream.Null, CancellationToken.None);
 
     private static async Task ReapAsync(Process process, Task completed)
     {
+        // Process.Dispose leaves streams acquired through Standard* to the caller.
+        await using var input = process.StandardInput.BaseStream;
+        using var output = process.StandardOutput;
+        using var errors = process.StandardError;
         // Anonymous pipe writes can remain blocked until their reader exits.
         if (!process.HasExited)
         {

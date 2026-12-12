@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Globalization;
 using System.Net;
 using System.Net.Security;
@@ -22,6 +23,8 @@ internal sealed class RtspPrinter : IAsyncDisposable
     private readonly CancellationTokenSource stop = new();
     private readonly Task serve;
     private int nonceCount;
+    private uint? receiver;
+    private uint reportCount;
 
     public X509Certificate2 Root { get; } = BrokerPrinter.CreateRoot();
     public int Port { get; }
@@ -30,13 +33,14 @@ internal sealed class RtspPrinter : IAsyncDisposable
     public TaskCompletionSource RequestReceived { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource EarlyPacket { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource ConfirmPlay { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource Disconnect { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource KeepAlive { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource Teardown { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public RtspPrinter(string scenario = "")
+    public RtspPrinter(string scenario = "", X509Certificate2? issuer = null)
     {
         this.scenario = scenario;
-        certificate = BrokerPrinter.IssuePrinterCertificate(Serial, Root);
+        certificate = BrokerPrinter.IssuePrinterCertificate(Serial, issuer ?? Root);
         listener.Start();
         Port = ((IPEndPoint)listener.LocalEndpoint).Port;
         serve = ServeAsync(stop.Token);
@@ -49,9 +53,17 @@ internal sealed class RtspPrinter : IAsyncDisposable
             using var client = await listener.AcceptTcpClientAsync(token);
             await using var stream = new SslStream(client.GetStream());
             await stream.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = certificate }, token);
-            using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
-            while (await reader.ReadLineAsync(token) is { } request)
+            // Latin1 maps one byte to one character, including binary interleaved reports.
+            using var reader = new StreamReader(stream, Encoding.Latin1, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
+            var first = new char[1];
+            while (await reader.ReadAsync(first, token) != 0)
             {
+                if (first[0] == '$')
+                {
+                    await AcceptReportAsync(reader, stream, token);
+                    continue;
+                }
+                var request = first[0] + await reader.ReadLineAsync(token);
                 var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 while (await reader.ReadLineAsync(token) is { Length: > 0 } line)
                 {
@@ -63,7 +75,13 @@ internal sealed class RtspPrinter : IAsyncDisposable
                 RequestReceived.TrySetResult();
                 await ReplyAsync(stream, request, headers, token);
                 if (request.StartsWith("PLAY ", StringComparison.Ordinal) && scenario == "disconnect")
+                {
+                    // Wait until PLAY reached the client, then interrupt the active read explicitly.
+                    await Disconnect.Task.WaitAsync(token);
+                    client.Client.LingerState = new LingerOption(true, 0);
+                    client.Client.Close(0);
                     return;
+                }
             }
         }
         catch (Exception ex) when (ex is IOException or AuthenticationException or OperationCanceledException)
@@ -120,8 +138,14 @@ internal sealed class RtspPrinter : IAsyncDisposable
         Assert.Equal("test-nonce", fields["nonce"]);
         Assert.Equal(url, fields["uri"]);
         var middle = "test-nonce";
-        if (scenario != "legacy")
+        // The legacy server accepts only quoted parameter values in a Digest response.
+        if (scenario == "legacy")
         {
+            Assert.False(fields.ContainsKey("algorithm"));
+        }
+        else
+        {
+            Assert.Equal("MD5", fields["algorithm"]);
             Assert.Equal("auth", fields["qop"]);
             Assert.Equal("echo", fields["opaque"]);
             Assert.Equal((++nonceCount).ToString("x8", CultureInfo.InvariantCulture), fields["nc"]);
@@ -150,7 +174,12 @@ internal sealed class RtspPrinter : IAsyncDisposable
             case "SETUP":
                 Assert.Contains("RTP/AVP/TCP", headers["Transport"]);
                 var channels = scenario == "bad-channels" ? "4-4" : "4-5";
-                var timeout = scenario is "keepalive" or "missed-keepalive" ? 6 : 60;
+                var timeout = scenario switch
+                {
+                    "keepalive" or "missed-keepalive" => 6,
+                    "rtcp" => 8,
+                    _ => 60,
+                };
                 var id = scenario == "no-session" ? "" : "test-session";
                 await SendAsync(stream, reply + $"Session: {id};timeout={timeout}\r\nTransport: RTP/AVP/TCP;unicast;interleaved={channels}\r\n\r\n", token);
                 break;
@@ -164,7 +193,8 @@ internal sealed class RtspPrinter : IAsyncDisposable
                 if (scenario == "missed-keepalive")
                     return;
                 await SendAsync(stream, reply + session + "Content-Length: 2\r\n\r\nok", token);
-                await PacketAsync(stream, 4, SecondPacket, token);
+                if (scenario != "rtcp")
+                    await PacketAsync(stream, 4, SecondPacket, token);
                 break;
             case "TEARDOWN":
                 Assert.Equal("test-session", headers["Session"]);
@@ -187,7 +217,7 @@ internal sealed class RtspPrinter : IAsyncDisposable
         };
         var parameters = scenario switch
         {
-            "absolute" => "",
+            "absolute" or "no-params" => "",
             "bad-sprop" => "; sprop-parameter-sets=ZQEC",
             _ => "; sprop-parameter-sets=ZwEC,aAME",
         };
@@ -215,7 +245,7 @@ internal sealed class RtspPrinter : IAsyncDisposable
             for (var i = 0; i < 129; i++)
                 await PacketAsync(stream, 4, data, token);
         }
-        if (scenario is "auth" or "legacy" or "rejected-play")
+        if (scenario is "auth" or "legacy" or "no-params" or "rejected-play")
         {
             await PacketAsync(stream, 5, [128, 200, 0, 0], token);
             await PacketAsync(stream, 4, FirstPacket, token);
@@ -228,11 +258,42 @@ internal sealed class RtspPrinter : IAsyncDisposable
         if (scenario == "rejected-play")
             reply = $"RTSP/1.0 455 {Code}\r\nCSeq: {sequence}\r\n";
         await SendAsync(stream, reply + $"Session: {session}\r\n\r\n", token);
-        if (scenario is "auth" or "legacy")
+        if (scenario == "rtcp")
+            await PacketAsync(stream, 4, FirstPacket, token);
+        if (scenario is "auth" or "legacy" or "no-params")
         {
             await PacketAsync(stream, 5, [128, 200, 0, 0], token);
             await PacketAsync(stream, 4, SecondPacket, token);
         }
+    }
+
+    private async Task AcceptReportAsync(StreamReader reader, SslStream stream, CancellationToken token)
+    {
+        var header = new char[3];
+        Assert.Equal(header.Length, await reader.ReadBlockAsync(header, token));
+        Assert.Equal(5, (int)header[0]);
+        var body = new char[(header[1] << 8) | header[2]];
+        Assert.Equal(body.Length, await reader.ReadBlockAsync(body, token));
+        if (scenario != "rtcp")
+            return;
+        var report = Encoding.Latin1.GetBytes(body);
+        Assert.Equal<byte>([0x81, 201, 0, 7], report[..4]);
+        receiver ??= BinaryPrimitives.ReadUInt32BigEndian(report.AsSpan(4));
+        Assert.Equal(receiver, BinaryPrimitives.ReadUInt32BigEndian(report.AsSpan(4)));
+        Assert.Equal(2u, BinaryPrimitives.ReadUInt32BigEndian(report.AsSpan(8)));
+        Assert.Equal(++reportCount, BinaryPrimitives.ReadUInt32BigEndian(report.AsSpan(16)));
+        Assert.Equal<byte>([0x81, 202], report[32..34]);
+        Assert.Equal(report.Length - 32, 4 * (1 + BinaryPrimitives.ReadUInt16BigEndian(report.AsSpan(34))));
+        Assert.Equal(receiver, BinaryPrimitives.ReadUInt32BigEndian(report.AsSpan(36)));
+        Assert.Equal(1, report[40]);
+        Assert.InRange(report[41], 1, report.Length - 43);
+        Assert.Equal(0, report[42 + report[41]]);
+        var name = Encoding.ASCII.GetString(report, 42, report[41]);
+        Assert.DoesNotContain(Serial, name);
+        Assert.DoesNotContain(Code, name);
+        var next = (byte[])SecondPacket.Clone();
+        next[3] = (byte)(reportCount + 1);
+        await PacketAsync(stream, 4, next, token);
     }
 
     private static ValueTask SendAsync(SslStream stream, string text, CancellationToken token) =>
@@ -264,42 +325,67 @@ internal sealed class RtspPrinter : IAsyncDisposable
 internal sealed class RtspClock : TimeProvider
 {
     private readonly List<ClockTimer> timers = [];
+    private readonly Lock gate = new();
+    private long ticks;
+    private int mediaReads;
+
+    public TaskCompletionSource ReadingMedia { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+    public override long GetTimestamp() => Interlocked.Read(ref ticks);
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {
         var timer = new ClockTimer(callback, state);
         timer.Change(dueTime, period);
-        timers.Add(timer);
+        lock (gate)
+        {
+            timers.Add(timer);
+            if (ticks != 0 && dueTime == TimeSpan.FromSeconds(20) && ++mediaReads == 3)
+                ReadingMedia.TrySetResult();
+        }
         return timer;
     }
 
     public void Advance(TimeSpan elapsed)
     {
-        foreach (var timer in timers.ToArray())
+        ClockTimer[] pending;
+        lock (gate)
+        {
+            Interlocked.Add(ref ticks, elapsed.Ticks);
+            pending = timers.ToArray();
+        }
+        foreach (var timer in pending)
             timer.Advance(elapsed);
     }
 
     private sealed class ClockTimer(TimerCallback callback, object? state) : ITimer
     {
+        private readonly Lock gate = new();
         private TimeSpan remaining;
         private TimeSpan interval;
 
         public void Advance(TimeSpan elapsed)
         {
-            if (remaining == Timeout.InfiniteTimeSpan || (remaining -= elapsed) > TimeSpan.Zero)
-                return;
-            remaining = interval;
+            lock (gate)
+            {
+                if (remaining == Timeout.InfiniteTimeSpan || (remaining -= elapsed) > TimeSpan.Zero)
+                    return;
+                remaining = interval;
+            }
             callback(state);
         }
 
         public bool Change(TimeSpan dueTime, TimeSpan period)
         {
-            remaining = dueTime;
-            interval = period;
+            lock (gate)
+            {
+                remaining = dueTime;
+                interval = period;
+            }
             return true;
         }
 
-        public void Dispose() => remaining = Timeout.InfiniteTimeSpan;
+        public void Dispose() => Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
 
         public ValueTask DisposeAsync()
         {

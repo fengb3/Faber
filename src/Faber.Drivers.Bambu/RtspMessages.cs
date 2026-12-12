@@ -19,7 +19,7 @@ internal sealed record RtspResponse(int Status, Dictionary<string, string> Heade
     public void CheckStatus(string method, string? session)
     {
         if (Status is 401 or 403)
-            throw new InvalidDataException("打印机相机认证失败。请核对机身显示的局域网访问码。");
+            throw new InvalidDataException($"打印机相机认证失败（{method}，{Status}）。请核对机身显示的局域网访问码和实况权限。");
         if (Status is >= 300 and < 400)
             throw new InvalidDataException("打印机相机返回了重定向，已停止连接。");
         if (Status != 200)
@@ -202,12 +202,16 @@ internal sealed record RtspTrack(Uri Target, int PayloadType, byte[][] Parameter
         return control;
     }
 
+    // X2D can advertise its secure Content-Base without the implicit 322 port.
+    private static bool HasSamePort(Uri source, Uri target) => target.Port == source.Port
+        || (target.Scheme == "rtsps" && target.IsDefaultPort && source.Port == BambuRtspSession.DefaultPort);
+
     private static Uri Resolve(Uri source, string address)
     {
         var directory = source.AbsoluteUri.TrimEnd('/') + "/";
         if (address.Length == 0 || address.Any(char.IsControl)
             || !Uri.TryCreate(new Uri(directory), address, out var target)
-            || target.Scheme is not ("rtsp" or "rtsps") || target.Port != source.Port
+            || target.Scheme is not ("rtsp" or "rtsps") || !HasSamePort(source, target)
             || !target.Host.Equals(source.Host, StringComparison.OrdinalIgnoreCase)
             || target.UserInfo.Length != 0 || target.Fragment.Length != 0)
             throw new InvalidDataException("打印机相机的控制地址无效或不属于已登记的设备。");
