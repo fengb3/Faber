@@ -25,6 +25,9 @@ internal sealed class BambuLights
             return;
         if (list.ValueKind != JsonValueKind.Array)
         {
+            foreach (string node in modes.Keys.ToArray())
+                modes[node] = null;
+
             completeList = false;
             return;
         }

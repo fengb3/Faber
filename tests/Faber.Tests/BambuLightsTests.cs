@@ -58,6 +58,26 @@ public sealed class BambuLightsTests
         Assert.Contains("lights", reports.Observe([]).AvailableSections, StringComparer.Ordinal);
     }
 
+    [Theory]
+    [InlineData("null")]
+    [InlineData("{}")]
+    public void Non_array_delta_makes_known_light_modes_unknown(string list)
+    {
+        var reports = new BambuReports();
+        Merge(reports, """
+            {"print":{"msg":0,"lights_report":[
+                {"node":"chamber_light","mode":"on"},
+                {"node":"other_light","mode":"off"}
+            ]}}
+            """);
+        Merge(reports, $$$"""{"print":{"msg":1,"lights_report":{{{list}}}}}""");
+
+        var observation = reports.Observe(["lights"]);
+        Assert.Equal("partial", Assert.Single(observation.Sections).Coverage);
+        AssertLight(observation, "chamber_light", "chamber", null);
+        AssertLight(observation, "other_light", null, null);
+    }
+
     [Fact]
     public void Omitted_full_list_resets_coverage_and_entities()
     {
