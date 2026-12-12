@@ -74,7 +74,7 @@ public sealed class BambuTemperatureTests
     }
 
     [Fact]
-    public void Does_not_cache_a_reported_binding_while_the_nozzle_is_explicitly_absent()
+    public void The_same_frames_presence_mask_overrides_a_conflicting_binding()
     {
         var reports = new BambuReports();
         Merge(reports, BambuComponentsTests.DualAms);
@@ -84,6 +84,25 @@ public sealed class BambuTemperatureTests
         Merge(reports, """{"print":{"msg":1,"device":{"nozzle":{"exist":3}}}}""");
 
         AssertTemperature(reports.Observe([Section]), "nozzle-0", null, null);
+    }
+
+    [Fact]
+    public void Retains_a_new_binding_when_presence_confirmation_arrives_in_a_later_frame()
+    {
+        var reports = new BambuReports();
+        Merge(reports, BambuComponentsTests.DualAms);
+        Merge(reports, """{"print":{"msg":1,"device":{"nozzle":{"exist":2}}}}""");
+        Merge(reports, """{"print":{"msg":1,"device":{"extruder":{"info":[{"id":0,"hnow":0,"temp":5898400}]}}}}""");
+        Assert.DoesNotContain(reports.Observe([Section]).Entities, entity => entity.Id == "nozzle-0");
+
+        Merge(reports, """{"print":{"msg":1,"device":{"nozzle":{"info":[{"id":0}]}}}}""");
+        Assert.DoesNotContain(reports.Observe([Section]).Entities, entity => entity.Id == "nozzle-0");
+
+        Merge(reports, """{"print":{"msg":1,"device":{"nozzle":{"exist":3}}}}""");
+        var confirmed = reports.Observe([Section, "feeders"]);
+        AssertTemperature(confirmed, "nozzle-0", 160, 90);
+        AssertTemperature(confirmed, "nozzle-1", 159, 88);
+        Assert.Contains(new PrinterRelation("ams-0", "feeds", "nozzle-0"), confirmed.Relations);
     }
 
     [Fact]

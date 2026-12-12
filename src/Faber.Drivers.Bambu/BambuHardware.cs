@@ -71,20 +71,14 @@ internal sealed class BambuHardware
             && info.TryGetProperty("temp", out var chamberTemp))
             chamber = DecodeTemperature(chamberTemp);
 
-        if (TryObject(device, "nozzle", out var nozzle))
-            MergeNozzles(nozzle, full);
         if (TryObject(device, "extruder", out var extruder) && TryArray(extruder, "info", out var tools))
             MergeExtruders(tools);
-
-        // Reconcile after the whole frame so a repeated extruder row cannot restore a removed nozzle's binding.
-        ForgetAbsentNozzleBindings();
+        if (TryObject(device, "nozzle", out var nozzle))
+            MergeNozzles(nozzle, full);
     }
 
-    private void ForgetAbsentNozzleBindings()
+    private void ForgetAbsentNozzleBindings(int mask)
     {
-        if (nozzleMask is not (>= 0 and < 65536 and int mask))
-            return;
-
         foreach (var tool in extruders.Values)
         {
             if (tool.Nozzle is >= 0 and < 16 and int id && (mask & 1 << id) == 0)
@@ -98,7 +92,14 @@ internal sealed class BambuHardware
     private void MergeNozzles(JsonElement nozzle, bool full)
     {
         seenNozzles = true;
-        nozzleMask = ReadNumber(nozzle, "exist", nozzleMask);
+        if (nozzle.TryGetProperty("exist", out var exist))
+        {
+            nozzleMask = ParseNumber(exist);
+            // Reconcile the extruder rows against presence reported in this frame.
+            if (nozzleMask is >= 0 and < 65536 and int mask)
+                ForgetAbsentNozzleBindings(mask);
+        }
+
         if (!TryArray(nozzle, "info", out var list))
             return;
 
@@ -344,12 +345,12 @@ internal sealed class BambuHardware
     private static int? Id(JsonElement item) => item.ValueKind == JsonValueKind.Object &&
         ReadNumber(item, "id", null) is >= 0 and <= 255 and int id ? id : null;
 
-    private static int? ReadNumber(JsonElement obj, string key, int? previous)
-    {
-        if (!obj.TryGetProperty(key, out var value))
-            return previous;
-        return int.TryParse(value.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed) && parsed >= 0 ? parsed : null;
-    }
+    private static int? ReadNumber(JsonElement obj, string key, int? previous) =>
+        obj.TryGetProperty(key, out var value) ? ParseNumber(value) : previous;
+
+    private static int? ParseNumber(JsonElement value) =>
+        int.TryParse(value.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed)
+        && parsed >= 0 ? parsed : null;
 
     private static BambuTemperature? MergeLegacyTemperature(JsonElement obj, string measuredKey, string targetKey,
         BambuTemperature? previous)
