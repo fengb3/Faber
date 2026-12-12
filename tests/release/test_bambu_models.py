@@ -1,0 +1,137 @@
+"""Exercise the offline Bambu model importer using local printer fixtures."""
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts/import_bambu_models.py"
+REVISION = "0123456789abcdef" * 2 + "01234567"
+BASELINE = "00.00.00.00"
+
+
+def model(model_id="N6", prefix="20P"):
+    return {
+        BASELINE: {
+            "model_id": model_id,
+            "printer_type": model_id,
+            "sn_prefix": prefix,
+            "subseries": [f"{model_id}-V2"],
+            "fan": {
+                "-1": {"3": "Chamber"},
+                "0": {
+                    "mode_name": "Studio copy that must stay out of the generated file",
+                    "2": "Left(Aux)",
+                    "10": {"-1": "Right(Aux)", "1": "Right(Filter)"},
+                },
+            },
+            "print": {"support_chamber": True, "support_chamber_temp_edit": False},
+        },
+    }
+
+
+def reverse_keys(value):
+    if isinstance(value, dict):
+        return {key: reverse_keys(item) for key, item in reversed(value.items())}
+    return value
+
+
+class BambuModelsImporterTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.printers = self.root / "printers"
+        self.printers.mkdir()
+        self.output = self.root / "BambuModels.g.cs"
+
+    def write_json(self, name, value):
+        (self.printers / name).write_text(json.dumps(value), encoding="utf-8")
+
+    def run_import(self):
+        return subprocess.run(
+            [sys.executable, "-B", str(SCRIPT), str(self.printers),
+             "--revision", REVISION, "--output", str(self.output)],
+            capture_output=True, text=True, check=False,
+        )
+
+    def successful_import(self):
+        result = self.run_import()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return self.output.read_bytes()
+
+    def test_sorts_models_and_numeric_keys_without_copying_unrelated_inputs(self):
+        n6 = model()
+        o1c = model("O1C", "31B")
+        self.write_json("a.json", o1c)
+        self.write_json("z.json", n6)
+        original = self.successful_import()
+        self.assertLess(original.index(b'"N6"'), original.index(b'"O1C"'))
+        self.assertIn(REVISION.encode("ascii"), original)
+        self.assertIn(b"BambuFanPosition.Left", original)
+        self.assertIn(b"BambuFanPurpose.Filter", original)
+        self.assertIn(b"new(-1, 3, null", original)
+        self.assertIn(b"new(0, 10, -1", original)
+        self.assertNotIn(b"Studio copy", original)
+
+        n6["01.02.03.04"] = {
+            "display_name": "Unrelated model description",
+            "print": {"support_aux_fan": False},
+            "fan": {"0": {"description": "Updated mode description"}},
+        }
+        self.write_json("a.json", reverse_keys(n6))
+        self.write_json("z.json", reverse_keys(o1c))
+        self.write_json("filaments_blacklist.json", {"blacklist": ["test"]})
+        self.write_json("version.json", {"version": "01.02.03.04"})
+        (self.printers / "fixture.gcode").write_text("Unrelated asset", encoding="utf-8")
+        self.assertEqual(original, self.successful_import())
+
+    def test_allows_the_known_prefix_collision_without_dropping_either_model(self):
+        self.write_json("one.json", model("O1C", "31B"))
+        self.write_json("two.json", model("O1C2", "31B"))
+        generated = self.successful_import()
+        self.assertIn(b'"O1C"', generated)
+        self.assertIn(b'"O1C2"', generated)
+        self.assertEqual(generated.count(b'"31B"'), 2)
+
+    def test_explicit_non_fdm_model_keeps_identity_but_omits_fdm_capabilities(self):
+        config = model("N8", "35F")
+        config[BASELINE]["printer_modes"] = ["laser"]
+        self.write_json("N8.json", config)
+        generated = self.successful_import()
+        self.assertIn(b'new("N8", "N8", "35F"', generated)
+        self.assertIn(b"false, new(null, null, null)", generated)
+        self.assertNotIn(b"BambuFanPurpose", generated)
+        self.assertNotIn(b"laser", generated)
+
+    def test_invalid_inputs_leave_the_previous_table_intact(self):
+        self.write_json("base.json", model())
+        previous = self.successful_import()
+        invalid_cases = (
+            (model(), "model_id"),
+            ({"01.02.03.04": model()[BASELINE]}, BASELINE),
+            ({BASELINE: {"model_id": "invalid"}}, "printer_type"),
+            (model("N7") | {"01.02.03.04": {"print": {"support_chamber": False}}},
+             "01.02.03.04.print.support_chamber"),
+            (model("N7") | {"01.02.03.04": {"fan": {"0": {"10": {"1": "Right(Filter)"}}}}},
+             "01.02.03.04.fan.0.10"),
+            ({BASELINE: model("N7")[BASELINE] | {"fan": {"0": {"10": {"1": "Right(Unknown)"}}}}},
+             "fan.0.10.1"),
+        )
+        for invalid, field in invalid_cases:
+            with self.subTest(field=field):
+                self.write_json("invalid.json", invalid)
+                self.assert_failed_import(field, previous)
+
+        (self.printers / "invalid.json").write_text('{"broken":', encoding="utf-8")
+        self.assert_failed_import("line", previous)
+
+    def assert_failed_import(self, field, previous):
+        result = self.run_import()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("invalid.json", result.stderr)
+        self.assertIn(field, result.stderr)
+        self.assertEqual(previous, self.output.read_bytes())

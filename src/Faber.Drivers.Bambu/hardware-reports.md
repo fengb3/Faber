@@ -10,3 +10,13 @@
 | `ams.ams[].info`、`tray[].id`、`tray_exist_bits` | 十六进制 info 的第 8 至 11 位给出挤出机绑定。直连时可由挤出机追到喷嘴。槽位占用取存在位，材料取该槽位的 `tray_type`。驱动保留未知绑定和未知占用，不为换料器、未验证的单元类型猜测连接。[DevFilaSystem](https://github.com/bambulab/BambuStudio/blob/2273faba1db5df289d62bb06884547c632bb9768/src/slic3r/GUI/DeviceCore/DevFilaSystem.cpp) |
 
 每次查询独立采集。完整报告替换基线，增量按 AMS、槽位、挤出机和喷嘴的设备 ID 合并。仅有增量或掩码与清单冲突时会报告部分覆盖。旧打印机只上报整机喷嘴温度时，读数仍在 `printer status` 返回，不创建虚拟喷嘴。
+
+## 0.1.2 离线机型表
+
+机型 ID、型号别名、子系列、三字符前缀、数字风扇映射和舱体能力取自 Bambu Studio 提交 `58a36385bf78ae1583071c22d962dd5bc1c915c7`。明确的非 FDM 配置仅用于识别机型。风扇映射和舱体能力是配置依据，实际安装、运行模式与读数仍以设备报告为准。[上游机型目录](https://github.com/bambulab/BambuStudio/tree/58a36385bf78ae1583071c22d962dd5bc1c915c7/resources/printers) · [GNU AGPL v3 上游许可](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/LICENSE)
+
+常规构建使用 [已提交的生成表](BambuModels.g.cs)。更新时检出上游对应提交，从 Faber 仓库根目录运行以下命令。若选用不同提交，将目录和 `--revision` 同步更换，并核对新生成表的差异。
+
+```powershell
+python -B scripts/import_bambu_models.py "path/to/BambuStudio/resources/printers" --revision 58a36385bf78ae1583071c22d962dd5bc1c915c7 --output src/Faber.Drivers.Bambu/BambuModels.g.cs
+```
