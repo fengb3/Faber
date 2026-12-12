@@ -1,6 +1,4 @@
-using Microsoft.Extensions.DependencyInjection;
 using SuperCli.Exceptions;
-using SuperCli.Plugins;
 using Faber.Registry;
 using Faber.Sdk;
 using SuperCli;
@@ -11,7 +9,7 @@ namespace Faber;
 /// <summary>管理打印机的本机登记，读取局域网打印状态。</summary>
 [Command("printer")]
 internal partial class PrinterCommands(PrinterRegistry registry, IOutputFormatter output,
-    Func<PluginServiceScope> createScope)
+    PrinterSession session)
 {
     /// <summary>列出已登记的打印机，包括当前离线的设备。</summary>
     /// <param name="driver">按驱动名筛选，省略时列出全部登记。</param>
@@ -89,58 +87,14 @@ internal partial class PrinterCommands(PrinterRegistry registry, IOutputFormatte
         }
     }
 
-    private async Task<PrinterObservation> Read(RegisteredPrinter printer, string[] sections, CancellationToken token)
-    {
-        var scope = createScope();
-        Task<PrinterObservation> read;
-        bool cleanupFailed = false;
-        try
+    private Task<PrinterObservation> Read(RegisteredPrinter printer, string[] sections, CancellationToken token) =>
+        session.RunAsync(printer, async (target, ct) =>
         {
-            read = ReadFromScope(scope.ServiceProvider, printer, sections, token);
-            // Finish the read before disposal. Propagate its result after checking cancellation and cleanup.
-            await ((Task)read).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-        }
-        finally
-        {
-            try
-            {
-                await scope.DisposeAsync();
-            }
-            catch (Exception)
-            {
-                // Teardown diagnostics may contain private driver state.
-                cleanupFailed = true;
-            }
-        }
-
-        token.ThrowIfCancellationRequested();
-        if (cleanupFailed) throw new InvalidOperationException("打印机驱动清理资源失败，请稍后重试。");
-        return await read;
-    }
-
-    private static async Task<PrinterObservation> ReadFromScope(IServiceProvider provider, RegisteredPrinter printer,
-        string[] sections, CancellationToken token)
-    {
-        using var call = PluginApplicationSession.EnterLocalCommand(provider);
-        var current = provider.GetRequiredService<CurrentPrinter>();
-        current.Bind(printer);
-        var registration = provider.GetRequiredService<PrinterDrivers>().Resolve(printer.Driver, printer.Via);
-        try
-        {
-            var observation = await registration.Driver.ReadAsync(new(sections), token);
-            token.ThrowIfCancellationRequested();
+            var observation = await target.Driver.ReadAsync(new(sections), ct);
+            ct.ThrowIfCancellationRequested();
             ObservationValidation.Check(observation, sections);
             return observation;
-        }
-        catch (PluginServiceException ex)
-        {
-            throw new InvalidOperationException(current.SafeError(ex.Reason), ex);
-        }
-        catch (OperationCanceledException ex) when (!token.IsCancellationRequested)
-        {
-            throw new IOException("驱动提前结束了读取，请检查打印机连接或稍后重试。", ex);
-        }
-    }
+        }, token);
 
     private static string? Optional(string value) => value.Length == 0 ? null : value;
     private void Write(RegisteredPrinter printer) => Console.WriteLine(output.Serialize(printer));

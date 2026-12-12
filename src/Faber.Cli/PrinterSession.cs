@@ -1,0 +1,70 @@
+using Faber.Registry;
+using Faber.Sdk;
+using Microsoft.Extensions.DependencyInjection;
+using SuperCli.Exceptions;
+using SuperCli.Plugins;
+
+namespace Faber;
+
+internal sealed class BoundPrinter(IServiceProvider provider, PrinterDriverRegistration registration)
+{
+    private readonly string key = PrinterDrivers.Key(registration.Id, registration.Via);
+    public IPrinterDriver Driver => registration.Driver;
+    public IPrinterWatchDriver? Watch => provider.GetKeyedService<IPrinterWatchDriver>(key);
+    public IPrinterCameraDriver? Camera => provider.GetKeyedService<IPrinterCameraDriver>(key);
+}
+
+internal sealed class PrinterSession(Func<PluginServiceScope> createScope)
+{
+    public async Task<T> RunAsync<T>(RegisteredPrinter printer, Func<BoundPrinter, CancellationToken, Task<T>> operation,
+        CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var scope = createScope();
+        Task<T> result;
+        bool cleanupFailed = false;
+        try
+        {
+            result = InvokeAsync(scope.ServiceProvider, printer, operation, token);
+            // Finish the operation before disposal. Cancellation takes precedence over cleanup errors.
+            await ((Task)result).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+        finally
+        {
+            try
+            {
+                await scope.DisposeAsync();
+            }
+            catch (Exception)
+            {
+                // Teardown diagnostics may contain private driver state.
+                cleanupFailed = true;
+            }
+        }
+
+        token.ThrowIfCancellationRequested();
+        if (cleanupFailed) throw new InvalidOperationException("打印机驱动清理资源失败，请稍后重试。");
+        return await result;
+    }
+
+    private static async Task<T> InvokeAsync<T>(IServiceProvider provider, RegisteredPrinter printer,
+        Func<BoundPrinter, CancellationToken, Task<T>> operation, CancellationToken token)
+    {
+        using var call = PluginApplicationSession.EnterLocalCommand(provider);
+        var current = provider.GetRequiredService<CurrentPrinter>();
+        current.Bind(printer);
+        try
+        {
+            var registration = provider.GetRequiredService<PrinterDrivers>().Resolve(printer.Driver, printer.Via);
+            return await operation(new BoundPrinter(provider, registration), token);
+        }
+        catch (PluginServiceException ex)
+        {
+            throw new InvalidOperationException(current.SafeError(ex.Reason), ex);
+        }
+        catch (OperationCanceledException ex) when (!token.IsCancellationRequested)
+        {
+            throw new IOException("驱动提前结束了读取，请检查打印机连接或稍后重试。", ex);
+        }
+    }
+}

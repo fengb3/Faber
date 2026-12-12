@@ -12,6 +12,8 @@ public static class FaberComponents
 {
     /// <summary>Whole-printer status on the root entity.</summary>
     public static readonly ComponentDefinition<PrintStatus> PrintStatus = new("faber.print-status", 1, ComponentJson.Default.PrintStatus);
+    /// <summary>A camera including its current access conditions.</summary>
+    public static readonly ComponentDefinition<PrinterCamera> Camera = new("faber.camera", 1, ComponentJson.Default.PrinterCamera);
     /// <summary>A print head.</summary>
     public static readonly ComponentDefinition<Marker> Toolhead = new("faber.toolhead", 1, ComponentJson.Default.Marker);
     /// <summary>A nozzle.</summary>
@@ -50,6 +52,10 @@ public static class NodeExtensions
 [SuppressMessage("Major Code Smell", "S2094", Justification = "The marker component's wire payload is an empty JSON object.")]
 public sealed record Marker;
 
+/// <summary>One camera. Unknown readings are null and operation flags are true only when the driver permits them.</summary>
+public sealed record PrinterCamera(string? Name, string? Resolution, bool? Current, bool? Available,
+    bool Snapshot, bool Live, string? Reason);
+
 /// <summary>A measured temperature in degrees Celsius.</summary>
 public sealed record Temperature(double Celsius);
 
@@ -64,6 +70,7 @@ public sealed record PrintStatus(
 /// <summary>Source-generated JSON metadata for the standard v1 component payloads.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(Marker))]
+[JsonSerializable(typeof(PrinterCamera))]
 [JsonSerializable(typeof(PrintStatus))]
 [JsonSerializable(typeof(Temperature))]
 [JsonSerializable(typeof(FilamentSlot))]
