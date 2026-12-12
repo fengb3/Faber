@@ -135,6 +135,43 @@ public sealed class BambuAirductTests
     }
 
     [Fact]
+    public void Chamber_alone_shares_its_reported_temperature_and_mode_without_other_hardware()
+    {
+        var reports = X2dReports();
+        Merge(reports, """
+            {"print":{"msg":1,"device":{"ctc":{"info":{"temp":2621470}},"bed_temp":1441823,
+                "nozzle":{"exist":1,"info":[{"id":0}]},"extruder":{"info":[{"id":0,"hnow":0,"temp":14418140}]}}}}
+            """);
+
+        var read = reports.Observe(["chamber"]);
+        Assert.Equal("complete", Coverage(read, "chamber"));
+        Assert.Equal(["printer", "chamber"], read.Entities.Select(entity => entity.Id), StringComparer.Ordinal);
+        Assert.Equal("cooling", Payload(read, "chamber", "bambu.chamber").GetProperty("mode").GetString());
+        var temperature = Payload(read, "chamber", "bambu.temperature");
+        Assert.Equal(30, temperature.GetProperty("celsius").GetDouble());
+        Assert.Equal(40, temperature.GetProperty("targetCelsius").GetDouble());
+
+        var temperatures = reports.Observe(["temperatures"]);
+        var chamber = Assert.Single(temperatures.Entities, entity => entity.Id == "chamber");
+        Assert.Equal("bambu.temperature", Assert.Single(chamber.Components).Type);
+    }
+
+    [Fact]
+    public void Chamber_temperature_alone_makes_the_section_discoverable_without_implying_heating()
+    {
+        var reports = new BambuReports();
+        Merge(reports, """{"print":{"msg":0,"chamber_temper":24,"ctt":0}}""");
+        Assert.Contains("chamber", reports.Observe([]).AvailableSections, StringComparer.Ordinal);
+
+        var read = reports.Observe(["chamber"]);
+        Assert.Equal("partial", Coverage(read, "chamber"));
+        Assert.Null(NullableBoolean(Payload(read, "chamber", "bambu.chamber"), "supportsActiveHeating"));
+        var temperature = Payload(read, "chamber", "bambu.temperature");
+        Assert.Equal(24, temperature.GetProperty("celsius").GetDouble());
+        Assert.Equal(0, temperature.GetProperty("targetCelsius").GetDouble());
+    }
+
+    [Fact]
     public void Reports_override_temperature_coverage_and_chamber_components_share_one_entity()
     {
         var reports = new BambuReports();

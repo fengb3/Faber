@@ -235,7 +235,7 @@ internal sealed class BambuHardware
             unit.HasTrayList = full && validSlots && unit.Materials.Count > 0;
     }
 
-    public void AddEntities(SnapshotBuilder snapshot, string[] sections)
+    public SnapshotBuilder.Node? AddEntities(SnapshotBuilder snapshot, string[] sections)
     {
         bool includeToolheads = sections.Contains("toolheads", StringComparer.Ordinal);
         bool includeTemperatures = sections.Contains("temperatures", StringComparer.Ordinal);
@@ -243,16 +243,20 @@ internal sealed class BambuHardware
         if (includeToolheads || includeTemperatures)
             AddNozzles(snapshot, mounted, includeToolheads, includeTemperatures);
 
-        if (includeTemperatures)
+        if (includeTemperatures && bed is { } bedReading)
+            AddTemperature(snapshot.Root.AddChild("bed"), bedReading);
+
+        SnapshotBuilder.Node? chamberNode = null;
+        if (chamber is { } chamberReading && (includeTemperatures || sections.Contains("chamber", StringComparer.Ordinal)))
         {
-            if (bed is { } bedReading)
-                AddTemperature(snapshot.Root.AddChild("bed"), bedReading);
-            if (chamber is { } chamberReading)
-                AddTemperature(snapshot.Root.AddChild("chamber"), chamberReading);
+            chamberNode = snapshot.Root.AddChild("chamber");
+            AddTemperature(chamberNode, chamberReading);
         }
 
         if (sections.Contains("feeders", StringComparer.Ordinal))
             AddFeeders(snapshot, mounted);
+
+        return chamberNode;
     }
 
     private void AddNozzles(SnapshotBuilder snapshot, Dictionary<int, SnapshotBuilder.Node> mounted,

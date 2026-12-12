@@ -109,9 +109,7 @@ internal sealed class BambuReports
                 status.ProgressPercent, status.Layer, status.TotalLayers, status.RemainingMinutes,
                 status.NozzleCelsius, status.BedCelsius));
 
-        hardware.AddEntities(builder, sections);
-        var chamberNode = hardware.HasChamberTemperature && sections.Contains("temperatures", StringComparer.Ordinal)
-            ? builder.GetEntity("chamber") : null;
+        var chamberNode = hardware.AddEntities(builder, sections);
         airduct.AddEntities(builder, sections, model, chamberNode);
         if (sections.Contains("lights", StringComparer.Ordinal))
             lights.AddEntities(builder);
@@ -144,7 +142,7 @@ internal sealed class BambuReports
         AddWhenSupported("feeders", hardware.FeederCoverage != "unsupported");
         AddWhenSupported("temperatures", hardware.HasTemperatureEvidence);
         AddWhenSupported("fans", airduct.HasFans || model?.FanMappings.Count > 0);
-        AddWhenSupported("chamber", airduct.HasChamberEvidence(model));
+        AddWhenSupported("chamber", hardware.HasChamberTemperature || airduct.HasChamberEvidence(model));
         AddWhenSupported("lights", lights.HasEvidence);
         AddWhenSupported("motion", motion.HasEvidence);
         AddWhenSupported("errors", errors.HasEvidence);

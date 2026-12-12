@@ -29,7 +29,7 @@ python -B scripts/import_bambu_models.py "path/to/BambuStudio/resources/printers
 
 ## 0.1.2 温度、灯光、运动和设备报错
 
-- 热床取 `device.bed_temp`，舱温取 `device.ctc.info.temp`，同一帧优先于 `bed_temper` / `bed_target_temper` 和 `chamber_temper` / `ctt`。喷嘴取唯一绑定的 `device.extruder.info[].temp`。压缩值的低、高 16 位分别为实测与目标温度，`0xffff` 在对应字段表示未知。目标 `0` 有效。[温度投影](BambuHardware.cs)
+- 热床取 `device.bed_temp`，舱温取 `device.ctc.info.temp`，同一帧优先于 `bed_temper` / `bed_target_temper` 和 `chamber_temper` / `ctt`。喷嘴取唯一绑定的 `device.extruder.info[].temp`。压缩值的低、高 16 位分别为实测与目标温度，`0xffff` 在对应字段表示未知。目标 `0` 有效。`chamber` 与 `temperatures` 均可读取已上报的舱温。组合查询在同一舱体实体上保留一份温度与一份模式组件。[温度投影](BambuHardware.cs)
 - 灯光来自 `lights_report[].node` 和 `mode`，以 `lights/<node>` 为 ID。`chamber_light` 的用途为 `chamber`，未知节点保留原 ID 和原模式。有效空灯表表示没有灯。缺表或坏行按报告完整性处理。[灯光投影](BambuLights.cs)
 - 运动的归零状态取 `home_flag`。有效零值表示三轴均归零，其他值的第 0、1、2 位分别对应 X、Y、Z。缺少有效标记时，归零状态未知。位置仍为 `null`。12 月 11 日实机样本中的 `z_bias` 是偏移量。[运动投影](BambuMotion.cs)
 - `print_error`、`mc_print_error_code` 独立保留原始整数，零为明确正常。`hms` 按 `attr` 和 `code` 识别活动项，并从两者解码模块、部件和级别。有效空表明确清空，畸形表不足以确认解除。每个来源保留各自的采集时间。在同一连接内确认解除时，记录 Faber 观察到解除的时间。0.1.2 未将设备时间映射到 `occurredAt` 或 `clearedAt`。[设备报错投影](BambuErrors.cs)
