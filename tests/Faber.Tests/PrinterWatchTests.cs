@@ -51,7 +51,8 @@ public sealed class PrinterWatchTests
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
         Assert.Equal(3, root.GetProperty("sections").GetArrayLength());
-        return root.GetProperty("entities")[0].GetProperty("components")[0].GetProperty("payload")
+        return root.GetProperty("entities")[0].GetProperty("components").EnumerateArray()
+            .Single(c => c.GetProperty("type").GetString() == "faber.print-status").GetProperty("payload")
             .GetProperty("progressPercent").GetInt32();
     }
 
@@ -79,6 +80,10 @@ public sealed class PrinterWatchTests
             builder.SetCoverage("temperatures", "unsupported");
             builder.SetCoverage("errors", "unsupported");
             var result = builder.Build();
+            var root = result.Entities[0];
+            var payload = index == 2 ? """{ "b": [2], "a": 1 }""" : """{"a":1,"b":[2]}""";
+            var extra = new PrinterComponent("fixture.extra", 1, payload);
+            result.Entities[0] = root with { Components = index == 2 ? [extra, .. root.Components] : [.. root.Components, extra] };
             if (index == 2) Array.Reverse(result.Sections);
             return result;
         }

@@ -44,7 +44,45 @@ internal static class PrinterWatch
             return false;
         var byId = first.Entities.ToDictionary(entity => entity.Id, StringComparer.Ordinal);
         return second.Entities.All(entity => byId.TryGetValue(entity.Id, out var other)
-            && other.Components.ToHashSet().SetEquals(entity.Components));
+            && SameComponents(other.Components, entity.Components));
+    }
+
+    private static bool SameComponents(PrinterComponent[] first, PrinterComponent[] second)
+    {
+        if (first.Length != second.Length) return false;
+        var byType = first.ToDictionary(component => component.Type, StringComparer.Ordinal);
+        foreach (var component in second)
+        {
+            if (!byType.TryGetValue(component.Type, out var other) || component.SchemaVersion != other.SchemaVersion)
+                return false;
+            if (component.PayloadJson == other.PayloadJson) continue;
+            using var before = JsonDocument.Parse(other.PayloadJson);
+            using var after = JsonDocument.Parse(component.PayloadJson);
+            if (!JsonElement.DeepEquals(before.RootElement, after.RootElement)) return false;
+        }
+        return true;
+    }
+
+    internal static async Task WriteAsync(TextWriter output, PrinterObservation frame, bool markdown, CancellationToken token)
+    {
+        var line = Format(frame, markdown);
+        // Console.Out synchronizes writes and can block before WriteLineAsync even returns a task.
+        // Keep a single write in flight and let cancellation release the printer independently.
+        var write = Task.Run(async () =>
+        {
+            try
+            {
+                await output.WriteLineAsync(line.AsMemory(), token);
+                await output.FlushAsync(token);
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }, token);
+        if (!await write.WaitAsync(token))
+            throw new IOException("打印机监看输出失败，请检查终端或输出管道。");
     }
 
     internal static string Format(PrinterObservation observation, bool markdown)

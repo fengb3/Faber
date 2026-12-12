@@ -10,6 +10,20 @@ namespace Faber.Tests;
 public sealed class MoonrakerDriverTests
 {
     [Fact]
+    public async Task WatchIncludesStatusWithoutClaimingUnsupportedSections()
+    {
+        using var http = new LoopbackMoonraker();
+        var client = new MoonrakerDriver(new CurrentPrinter(http.Host, null));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var read = client.ReadAsync(new(["status", "temperatures", "errors"]), deadline.Token);
+        await http.Reply("""{"result":{"status":{"print_stats":{"state":"printing"},"extruder":{"temperature":215}}}}""", deadline.Token);
+        var result = await read;
+        Assert.Contains(new SectionResult("status", "complete"), result.Sections);
+        Assert.Contains(new SectionResult("temperatures", "unsupported"), result.Sections);
+        Assert.Contains(new SectionResult("errors", "unsupported"), result.Sections);
+    }
+
+    [Fact]
     public async Task DiscoveryOnlyListsObjects()
     {
         using var http = new LoopbackMoonraker();

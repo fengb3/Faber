@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using Faber.Drivers.Bambu;
 using Faber.Sdk;
+using Microsoft.Extensions.DependencyInjection;
 using MQTTnet;
 
 namespace Faber.Tests;
@@ -13,6 +14,33 @@ public sealed class BambuWatchTests
     private const string AlertA = """{"attr":1,"code":7}""";
     private const string AlertB = """{"attr":2,"code":7}""";
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(15);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Closing_the_service_scope_ends_a_pending_watch(bool asynchronous)
+    {
+        await using var broker = await BrokerPrinter.StartAsync(DeviceId, AccessCode);
+        using var limit = new CancellationTokenSource(Limit);
+        var token = limit.Token;
+        var services = new ServiceCollection();
+        services.AddScoped<IPrinterWatchDriver>(_ => new BambuWatch(new Current(), broker.Port, [broker.Root]));
+        await using var provider = services.BuildServiceProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var watch = scope.ServiceProvider.GetRequiredService<IPrinterWatchDriver>();
+        var initial = watch.NextAsync(token);
+        await broker.Request.Task.WaitAsync(token);
+        await broker.ReportAsync(Hms(), token);
+        await initial;
+        var pending = watch.NextAsync(token);
+        if (asynchronous)
+            await scope.DisposeAsync();
+        else
+            DisposeSynchronously(scope);
+        await Assert.ThrowsAsync<IOException>(() => pending);
+    }
+
+    private static void DisposeSynchronously(AsyncServiceScope scope) => scope.Dispose();
 
     [Fact]
     public async Task One_session_ignores_stale_and_unrelated_frames_and_tracks_HMS_identities()
@@ -151,7 +179,7 @@ public sealed class BambuWatchTests
     [InlineData(65)]
     public async Task Delivered_changes_are_drained_in_order_before_disconnect_or_queue_overflow(int count)
     {
-        await using var broker = await BrokerPrinter.StartAsync(DeviceId, AccessCode);
+        await using var broker = await BrokerPrinter.StartInterruptibleAsync(DeviceId, AccessCode);
         var client = new MqttClientFactory().CreateMqttClient();
         await using var watch = new BambuWatch(new Current(), broker.Port, [broker.Root], mqttClient: client);
         using var limit = new CancellationTokenSource(Limit);
@@ -172,7 +200,9 @@ public sealed class BambuWatchTests
         for (int i = 1; i <= count; i++)
             await broker.ReportAsync($$$"""{"print":{"mc_percent":{{{i}}}}}""", token);
         await delivered.Task.WaitAsync(token);
-        await broker.StopAsync();
+        // Overflow must be reported even when the MQTT session is still connected.
+        if (count <= 64)
+            await broker.StopAsync();
         for (int i = 1; i <= Math.Min(count, 64); i++)
             Assert.Equal(i, Status(await watch.NextAsync(token)).ProgressPercent);
         var error = await Assert.ThrowsAsync<IOException>(() => watch.NextAsync(token));

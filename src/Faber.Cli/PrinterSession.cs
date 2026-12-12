@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Faber.Registry;
 using Faber.Sdk;
 using Microsoft.Extensions.DependencyInjection;
@@ -47,6 +48,7 @@ internal sealed class PrinterSession(Func<PluginServiceScope> createScope)
         return await result;
     }
 
+    [SuppressMessage("Usage", "MA0054", Justification = "Raw plugin exceptions can contain issued credentials, including inside nested diagnostics.")]
     private static async Task<T> InvokeAsync<T>(IServiceProvider provider, RegisteredPrinter printer,
         Func<BoundPrinter, CancellationToken, Task<T>> operation, CancellationToken token)
     {
@@ -60,11 +62,11 @@ internal sealed class PrinterSession(Func<PluginServiceScope> createScope)
         }
         catch (PluginServiceException ex)
         {
-            throw new InvalidOperationException(current.SafeError(ex.Reason), ex);
+            throw new InvalidOperationException(current.SafeError(ex.Reason));
         }
-        catch (OperationCanceledException ex) when (!token.IsCancellationRequested)
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
-            throw new IOException("驱动提前结束了读取，请检查打印机连接或稍后重试。", ex);
+            throw new IOException("驱动提前结束了读取，请检查打印机连接或稍后重试。");
         }
     }
 }

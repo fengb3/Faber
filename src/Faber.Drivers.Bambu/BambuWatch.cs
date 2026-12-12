@@ -7,7 +7,7 @@ using MQTTnet;
 
 namespace Faber.Drivers.Bambu;
 
-internal sealed class BambuWatch : IPrinterWatchDriver, IAsyncDisposable
+internal sealed class BambuWatch : IPrinterWatchDriver, IDisposable, IAsyncDisposable
 {
     private static readonly string[] Sections = ["status", "temperatures", "errors"];
     private readonly Channel<PrinterObservation> changes = Channel.CreateBounded<PrinterObservation>(64);
@@ -105,10 +105,15 @@ internal sealed class BambuWatch : IPrinterWatchDriver, IAsyncDisposable
             changes.Writer.TryComplete(new IOException("监看队列已满，输出速度跟不上打印机变化。请重新开始监看。"));
     }
 
-    public ValueTask DisposeAsync()
+    public void Dispose()
     {
         changes.Writer.TryComplete();
         client.Dispose();
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        Dispose();
         return ValueTask.CompletedTask;
     }
 
