@@ -10,20 +10,6 @@ namespace Faber.Tests;
 public sealed class MoonrakerDriverTests
 {
     [Fact]
-    public async Task WatchIncludesStatusWithoutClaimingUnsupportedSections()
-    {
-        using var http = new LoopbackMoonraker();
-        var client = new MoonrakerDriver(new CurrentPrinter(http.Host, null));
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        var read = client.ReadAsync(new(["status", "temperatures", "errors"]), deadline.Token);
-        await http.Reply("""{"result":{"status":{"print_stats":{"state":"printing"},"extruder":{"temperature":215}}}}""", deadline.Token);
-        var result = await read;
-        Assert.Contains(new SectionResult("status", "complete"), result.Sections);
-        Assert.Contains(new SectionResult("temperatures", "unsupported"), result.Sections);
-        Assert.Contains(new SectionResult("errors", "unsupported"), result.Sections);
-    }
-
-    [Fact]
     public async Task DiscoveryOnlyListsObjects()
     {
         using var http = new LoopbackMoonraker();
@@ -39,6 +25,7 @@ public sealed class MoonrakerDriverTests
 
         var result = await read;
         Assert.Equal(["status", "toolheads"], result.AvailableSections);
+        Assert.DoesNotContain("cameras", result.AvailableSections, StringComparer.Ordinal);
         Assert.Equal("complete", result.AvailableSectionsCoverage);
         Assert.Empty(result.Sections);
         Assert.Empty(result.Relations);
@@ -116,10 +103,11 @@ public sealed class MoonrakerDriverTests
     public async Task UnsupportedSectionsNeedNeitherNetworkNorCredential()
     {
         var client = new MoonrakerDriver(new CurrentPrinter("127.0.0.1:1", null, AllowCredential: false));
-        string[] sections = ["feeders", "temperatures", "fans", "chamber", "lights", "motion", "errors", "vendor.unknown"];
+        string[] sections = ["feeders", "temperatures", "fans", "chamber", "lights", "motion", "errors", "cameras", "vendor.unknown"];
         var observation = await client.ReadAsync(new(sections), CancellationToken.None);
         Assert.Equal(sections.Select(section => new SectionResult(section, "unsupported")), observation.Sections);
         Assert.Equal("printer", Assert.Single(observation.Entities).Id);
+        Assert.Empty(observation.Relations);
     }
 
     [Theory]

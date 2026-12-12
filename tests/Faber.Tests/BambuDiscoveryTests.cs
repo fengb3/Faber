@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Text;
 using Faber.Drivers.Bambu;
+using Faber.Sdk;
 
 namespace Faber.Tests;
 
@@ -9,14 +10,15 @@ public sealed class BambuDiscoveryTests
     private static readonly DateTimeOffset FirstReport = new(2026, 12, 12, 9, 0, 0, TimeSpan.Zero);
 
     internal static readonly string[] X2dSections =
-        ["status", "toolheads", "feeders", "temperatures", "fans", "chamber", "lights", "motion", "errors"];
+        ["status", "toolheads", "feeders", "temperatures", "fans", "chamber", "lights", "motion", "errors", "cameras"];
 
     [Fact]
-    public void X2D_discovers_exactly_nine_sections_and_each_can_be_queried_individually()
+    public void X2D_discovers_exactly_ten_sections_and_each_can_be_queried_individually()
     {
         var reports = new BambuReports();
         Merge(reports, """
             {"print":{"msg":0,"printer_type":"N6","gcode_state":"IDLE",
+             "ipcam":{"support_liveview_cams":[4],"current_liveview":4,"rtsp_url":"disable"},
              "bed_temper":34,"bed_target_temper":36,"print_error":0,"mc_print_error_code":0,"hms":[],
              "home_flag":7,"lights_report":[{"node":"chamber_light","mode":"on"}],
              "device":{"nozzle":{"exist":1,"info":[{"id":0}]},
@@ -43,7 +45,9 @@ public sealed class BambuDiscoveryTests
             ["bambu.light"],
             ["bambu.axis", "bambu.motion"],
             ["bambu.errors"],
+            ["faber.camera"],
         ];
+        Assert.Equal(X2dSections.Length, expectedComponents.Length);
         foreach (var (section, expected) in X2dSections.Zip(expectedComponents))
         {
             var observation = reports.Observe([section]);
@@ -54,6 +58,23 @@ public sealed class BambuDiscoveryTests
             var types = observation.Entities.SelectMany(entity => entity.Components).Select(component => component.Type);
             Assert.Equal(expected, types.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal), StringComparer.Ordinal);
         }
+    }
+
+    [Theory]
+    [InlineData("N6", true)]
+    [InlineData("unknown", false)]
+    public void Only_a_known_camera_model_can_discover_cameras_without_a_report(string model, bool known)
+    {
+        var reports = new BambuReports();
+        Merge(reports, $$$"""{"print":{"msg":0,"printer_type":"{{{model}}}","gcode_state":"IDLE"}}""", FirstReport);
+        var discovery = reports.Observe([]);
+        Assert.Equal(known, discovery.AvailableSections.Contains("cameras", StringComparer.Ordinal));
+        Assert.Equal(known ? "complete" : "partial", discovery.AvailableSectionsCoverage);
+
+        var details = reports.Observe(["cameras"]);
+        Assert.Equal(new SectionResult("cameras", "partial"), Assert.Single(details.Sections));
+        Assert.Equal("printer", Assert.Single(details.Entities).Id);
+        Assert.Empty(details.Relations);
     }
 
     [Fact]
