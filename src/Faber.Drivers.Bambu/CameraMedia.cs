@@ -7,7 +7,7 @@ namespace Faber.Drivers.Bambu;
 internal sealed class CameraMedia(Func<ProcessStartInfo, Process> start, TimeSpan? decodeTimeout = null)
 {
     private const int MaxJpeg = 8 * 1024 * 1024;
-    private const string DecoderArguments = "-nostdin -hide_banner -loglevel error -f h264 -i pipe:0 -frames:v 1 -c:v mjpeg -f image2pipe pipe:1";
+    private const string DecoderArguments = "-nostdin -hide_banner -loglevel error -xerror -err_detect explode -f h264 -i pipe:0 -frames:v 1 -c:v mjpeg -f image2pipe pipe:1";
     private const string PlayerArguments = "-hide_banner -loglevel error -autoexit -f h264 -i pipe:0";
     private static readonly string[] MediaEnvironment =
     [

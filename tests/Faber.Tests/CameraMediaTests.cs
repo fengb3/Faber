@@ -44,7 +44,7 @@ public sealed class CameraMediaTests
         var originalReport = Environment.GetEnvironmentVariable("FFREPORT");
         var media = new CameraMedia(info =>
         {
-            CheckPipes(info, "-nostdin -hide_banner -loglevel error -f h264 -i pipe:0 -frames:v 1 -c:v mjpeg -f image2pipe pipe:1");
+            CheckPipes(info, "-nostdin -hide_banner -loglevel error -xerror -err_detect explode -f h264 -i pipe:0 -frames:v 1 -c:v mjpeg -f image2pipe pipe:1");
             return RunPython(info, """
                 sys.stderr.buffer.write(b'x' * 512000)
                 assert sys.stdin.buffer.read() == bytes([0,0,0,1,101,4])

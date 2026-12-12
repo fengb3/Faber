@@ -116,7 +116,7 @@ faber printer watch --printerName home --output json
 1. 拓竹驱动只连接已登记主机的 TCP 322 端口和 `/streaming/live/1`。用 `SslStream`、内置拓竹根证书和登记序列号校验设备。拒绝证书错误、明文回退、重定向和指向其他主机的 SDP 控制地址。凭据经 `ICurrentPrinter` 按需读取。设备只发送叶证书时，将同次已验证的 MQTT 证书链中的中间证书作为构链候选。仅同一主机的 `rtsps` 地址可以省略标准端口 322。
 2. 在 TLS 内实现 RTSP 的 OPTIONS、DESCRIBE、SETUP、PLAY、保活和尽力 TEARDOWN。按设备挑战处理 Digest，限定一次认证重试，校验 CSeq、Session、视频轨道和交错通道。限制头部、SDP 和帧的长度。允许 PLAY 应答前到达的交错数据，保留收包时间，成功确认前不展示。流期间通过协商通道发送 RTCP 接收报告。以[公开客户端握手记录](https://github.com/ClusterM/open-bamboo-networking/blob/master/stubs/rtsp_client.cpp#L829-L918)为联调参考。
 3. 仅支持 H.264。按 [RFC 6184](https://www.rfc-editor.org/rfc/rfc6184.html#section-5) 处理单一 NAL、STAP-A 和 FU-A，使用 SDP 或流内 SPS/PPS，重组为 Annex B。首个可解码关键帧到达再开始输出。序号缺口或损坏分片使当前帧作废，等待下一完整关键帧。发现超限、断流或长期无可解码帧时结束。媒体握手至首个完整关键帧上限 20 秒，之后每 20 秒内须有新完整帧。
-4. 工具由本机 PATH 的可信绝对目录解析，Windows 只启动对应 `.exe`，不使用 shell，不从当前目录隐式查找。隔离子进程环境，排除凭据变量及 FFREPORT。只向[标准输入管道](https://ffmpeg.org/ffmpeg-protocols.html#pipe)写 H.264。截图时调用 ffmpeg 将本次关键帧解码为单张 JPEG，限制输出 8 MiB、解码 10 秒。实况流直接送入 [ffplay](https://ffmpeg.org/ffplay.html)，独立监视进程退出和网络读写。并发排空重定向输出，不转发原始诊断。取消或失败时关闭管道、终止仍在运行的本次子进程并等待回收。
+4. 工具由本机 PATH 的可信绝对目录解析，Windows 只启动对应 `.exe`，不使用 shell，不从当前目录隐式查找。隔离子进程环境，排除凭据变量及 FFREPORT。只向[标准输入管道](https://ffmpeg.org/ffmpeg-protocols.html#pipe)写 H.264。截图时调用 ffmpeg 严格解码本次关键帧，限制单张 JPEG 为 8 MiB、解码 10 秒。解码器报告错误时丢弃输出，防止容错解码掩盖画面损坏。实况流直接送入 [ffplay](https://ffmpeg.org/ffplay.html)，独立监视进程退出和网络读写。并发排空重定向输出，不转发原始诊断。取消或失败时关闭管道、终止仍在运行的本次子进程并等待回收。
 
 ## 持续监看
 

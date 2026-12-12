@@ -9,7 +9,7 @@ namespace Faber;
 /// <summary>管理打印机的本机登记，读取局域网打印状态。</summary>
 [Command("printer")]
 internal partial class PrinterCommands(PrinterRegistry registry, IOutputFormatter output,
-    PrinterSession session)
+    PrinterSession session, Func<TextWriter>? openWatchOutput = null)
 {
     /// <summary>列出已登记的打印机，包括当前离线的设备。</summary>
     /// <param name="driver">按驱动名筛选，省略时列出全部登记。</param>
@@ -93,9 +93,10 @@ internal partial class PrinterCommands(PrinterRegistry registry, IOutputFormatte
     public Task<int> Watch(string printername, CancellationToken cancellationToken) =>
         session.RunAsync<int>(registry.Get(printername), async (target, ct) =>
         {
+            var writer = openWatchOutput?.Invoke() ?? Console.Out;
             await foreach (var frame in PrinterWatch.ObserveAsync(target.Driver, target.Watch, Task.Delay, ct))
             {
-                await PrinterWatch.WriteAsync(Console.Out, frame, output.Format == "markdown", ct);
+                await PrinterWatch.WriteAsync(writer, frame, output.Format == "markdown", ct);
             }
             return 0;
         }, cancellationToken);

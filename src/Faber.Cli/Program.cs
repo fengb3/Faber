@@ -20,6 +20,8 @@ try
         Console.SetOut(new PrinterHelpWriter(Console.Out));
 
     var builder = CliApplication.CreateBuilder();
+    if (Console.IsOutputRedirected)
+        builder.Services.AddSingleton<Func<TextWriter>>(WatchOutput.Open);
     builder.Services.AddSingleton(DriverCatalog.Load(builder));
     builder.Services.AddScoped(sp => new PrinterRegistry(sp.GetRequiredService<PrinterDrivers>()));
     var app = PrinterApplication.Build(builder);

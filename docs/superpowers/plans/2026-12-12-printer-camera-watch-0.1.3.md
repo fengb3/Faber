@@ -36,7 +36,7 @@
 
 ### 2. 前台监看与无相机设备
 
-- [x] 新建 `PrinterWatchTests`，用可控时间和模拟驱动依次返回进度 10、10、11。断言 `Assert.Equal([10, 11], progress)`，每行可单独解析，首行无需等待。检查缺失别名、轮询间隔、读取不重叠、每帧校验、Markdown、取消、断连、读取异常与清理失败。运行该类。
+- [x] 新建 `PrinterWatchTests`，用可控时间和模拟驱动依次返回进度 10、10、11。断言 `Assert.Equal([10, 11], progress)`，每行可单独解析，首行无需等待。检查缺失别名、轮询间隔、读取不重叠、每帧校验、Markdown、取消、断连、读取异常与清理失败。用原生子进程验证下游关闭管道后，下一次输出报错并结束监看。运行该类。
 - [x] 在 CLI 的 `PrinterCommands.cs` 添加 `Watch(string printername, CancellationToken cancellationToken)`，新建 `PrinterWatch.cs`。一次绑定，串行等待 `NextAsync`。没有对应导出时按 `["status","temperatures","errors"]` 调用 `ReadAsync`，每次结束后等待 2 秒，比较轮询结果时忽略顶层时间，按实体、组件及关系的标识整理顺序，比较内容与覆盖度。
 - [x] 复用 `ObservationValidation.cs`、`ObservationOutput.cs` 的校验和详情投影。JSON 逐行输出完整观测并刷新，Markdown 先显示摘要。扩展 `MoonrakerDriverTests` 与 `CliTests`，断言额外两项均为 `unsupported`，无媒体工具仍可读状态。重跑本组，提交 `✨ Watch printer observations in the foreground`。
 
@@ -64,7 +64,7 @@
 
 - [x] 新建 `H264FramesTests`、`CameraMediaTests`。用小型合成包逐字节比较单包、STAP-A、FU-A 的 Annex B 结果。覆盖序号回绕、丢包、截断、超限、SPS/PPS 缺失与下一关键帧恢复。断言 `Assert.Null(incompleteFrame)`。模拟工具未安装、stderr 堵塞、进程先退出、解码挂起、非 JPEG 返回和取消。运行两类测试。
 - [x] Bambu 新建 `H264Frames.cs`，以 `VideoFrame? Push(byte[] packet, DateTimeOffset receivedAt)` 交付完整帧，记录帧数据、关键帧标记和接收时间。限定单帧 8 MiB，损坏时重新同步。首个关键帧和后续无有效帧的超时均为 20 秒。
-- [x] Bambu 新建 `CameraMedia.cs`，提供 `Task<byte[]> DecodeAsync(VideoFrame frame, CancellationToken token)` 和 `Task PlayAsync(IAsyncEnumerable<VideoFrame> frames, CancellationToken token)`。异步枚举仅用于驱动内部。从 PATH 中的绝对目录解析工具，禁用 shell，排除凭据与 FFREPORT。以 `ffmpeg -nostdin -hide_banner -loglevel error -f h264 -i pipe:0 -frames:v 1 -c:v mjpeg -f image2pipe pipe:1` 和 `ffplay -hide_banner -loglevel error -autoexit -f h264 -i pipe:0` 为测试基准。截图仅写入当前关键帧，关闭输入，最多 10 秒取得单张 8 MiB 以内 JPEG。播放期间同时等待窗口和媒体管道。
+- [x] Bambu 新建 `CameraMedia.cs`，提供 `Task<byte[]> DecodeAsync(VideoFrame frame, CancellationToken token)` 和 `Task PlayAsync(IAsyncEnumerable<VideoFrame> frames, CancellationToken token)`。异步枚举仅用于驱动内部。从 PATH 中的绝对目录解析工具，禁用 shell，排除凭据与 FFREPORT。以 `ffmpeg -nostdin -hide_banner -loglevel error -xerror -err_detect explode -f h264 -i pipe:0 -frames:v 1 -c:v mjpeg -f image2pipe pipe:1` 和 `ffplay -hide_banner -loglevel error -autoexit -f h264 -i pipe:0` 为测试基准。截图仅写入当前关键帧，关闭输入，最多 10 秒取得单张 8 MiB 以内 JPEG。播放期间同时等待窗口和媒体管道。
 - [x] 检查进程参数及环境不存在假访问码、媒体地址和报告文件设置。模拟卡死与断流，断言进程退出、读写任务完成。重跑本组，提交 `✨ Decode fresh camera frames and play H.264 through local tools`。
 
 ### 7. 常驻相机命令、截图落盘与前台实况
