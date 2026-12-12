@@ -129,6 +129,47 @@ class BambuModelsImporterTests(unittest.TestCase):
         (self.printers / "invalid.json").write_text('{"broken":', encoding="utf-8")
         self.assert_failed_import("line", previous)
 
+    def test_identifiable_model_without_versioned_baseline_keeps_the_previous_table(self):
+        config = model("N7", "22E")
+        self.write_json("base.json", model())
+        self.write_json("invalid.json", config)
+        previous = self.successful_import()
+        self.write_json("invalid.json", {
+            key: config[BASELINE][key] for key in ("model_id", "printer_type", "sn_prefix")
+        })
+        self.assert_failed_import(BASELINE, previous)
+
+    def test_duplicate_catalog_keys_cannot_hide_invalid_values_or_remove_entries(self):
+        config = model("N7", "22E")
+        self.write_json("base.json", model())
+        self.write_json("invalid.json", config)
+        previous = self.successful_import()
+        baseline = json.dumps(config[BASELINE])
+        document = json.dumps(config)
+        duplicates = (
+            ('"2": "Left(Aux)"', '"2": "Right(Unknown)", "2": "Left(Aux)"', "fan.0.2"),
+            ('"0": {', '"0": {"3": "Chamber"}, "0": {', "fan.0"),
+            ('"1": "Right(Filter)"', '"1": "Right(Unknown)", "1": "Right(Filter)"', "fan.0.10.1"),
+            ('"model_id": "N7"', '"model_id": "N6", "model_id": "N7"', "model_id"),
+            ('"support_chamber": true', '"support_chamber": false, "support_chamber": true',
+             "print.support_chamber"),
+            (f'"{BASELINE}": {baseline}', f'"{BASELINE}": {{}}, "{BASELINE}": {baseline}', BASELINE),
+        )
+        for source, replacement, field in duplicates:
+            with self.subTest(field=field):
+                invalid = document.replace(source, replacement, 1)
+                self.assertNotEqual(document, invalid)
+                (self.printers / "invalid.json").write_text(invalid, encoding="utf-8")
+                self.assert_failed_import(field, previous)
+
+    def test_ignores_duplicate_keys_in_unused_metadata(self):
+        config = model()
+        self.write_json("base.json", config)
+        previous = self.successful_import()
+        document = json.dumps(config).replace('"mode_name":', '"mode_name": "Ignored", "mode_name":')
+        (self.printers / "base.json").write_text(document, encoding="utf-8")
+        self.assertEqual(previous, self.successful_import())
+
     def assert_failed_import(self, field, previous):
         result = self.run_import()
         self.assertNotEqual(result.returncode, 0)

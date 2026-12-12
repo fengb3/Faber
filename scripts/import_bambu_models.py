@@ -30,6 +30,16 @@ FAN_LABELS = {
 }
 
 
+class JsonObject(dict):
+    def __init__(self, pairs):
+        super().__init__()
+        self.duplicates = set()
+        for key, value in pairs:
+            if key in self:
+                self.duplicates.add(key)
+            self[key] = value
+
+
 @dataclass(frozen=True)
 class Model:
     id: str
@@ -47,6 +57,19 @@ def require_object(value, field):
     return value
 
 
+def duplicate_key(value, relevant):
+    if isinstance(value, JsonObject):
+        return next((key for key in sorted(value.duplicates) if relevant(key)), None)
+    return None
+
+
+def reject_duplicate_keys(value, field, relevant):
+    key = duplicate_key(value, relevant)
+    if key is not None:
+        path = f"{field}.{key}" if field else key
+        raise ValueError(f"{path}: duplicate JSON key")
+
+
 def model_token(value, field):
     if not isinstance(value, str) or not MODEL_TOKEN.fullmatch(value):
         raise ValueError(f"{field}: expected a nonempty model identifier")
@@ -60,8 +83,10 @@ def identifier_list(value, field):
 
 
 def numeric_entries(value, field, minimum):
+    fields = require_object(value, field)
+    reject_duplicate_keys(fields, field, INTEGER_KEY.fullmatch)
     entries = {}
-    for key, item in require_object(value, field).items():
+    for key, item in fields.items():
         if not INTEGER_KEY.fullmatch(key):
             continue
         number = int(key)
@@ -97,6 +122,10 @@ def changed_field(overlay):
     for field in IDENTITY_FIELDS:
         if field in overlay:
             return field
+    # A repeated container can hide an earlier firmware override.
+    repeated_container = duplicate_key(overlay, ("print", "fan").__contains__)
+    if repeated_container is not None:
+        return repeated_container
     if "print" in overlay:
         capabilities = overlay["print"]
         if not isinstance(capabilities, dict):
@@ -108,6 +137,9 @@ def changed_field(overlay):
         fan = overlay["fan"]
         if not isinstance(fan, dict):
             return "fan"
+        repeated_mode = duplicate_key(fan, INTEGER_KEY.fullmatch)
+        if repeated_mode is not None:
+            return f"fan.{repeated_mode}"
         for mode, parts in fan.items():
             if not INTEGER_KEY.fullmatch(mode):
                 continue
@@ -122,13 +154,20 @@ def changed_field(overlay):
 def read_model(document):
     if not isinstance(document, dict):
         return None
+    versions = sorted(key for key in document if VERSION.fullmatch(key))
+    reject_duplicate_keys(document, "", VERSION.fullmatch)
     if BASELINE not in document:
-        if any(isinstance(section, dict) and changed_field(section)
-               for version, section in document.items() if VERSION.fullmatch(version)):
+        has_identity = "model_id" in document or {"printer_type", "sn_prefix"} <= document.keys()
+        has_versioned_fields = any(
+            isinstance(document[version], dict) and changed_field(document[version])
+            for version in versions
+        )
+        if has_identity or has_versioned_fields:
             raise ValueError(f"{BASELINE}: model is missing its baseline")
         return None
 
     baseline = require_object(document[BASELINE], BASELINE)
+    reject_duplicate_keys(baseline, BASELINE, (IDENTITY_FIELDS + ("print", "fan")).__contains__)
     model_id = model_token(baseline.get("model_id"), "model_id")
     printer_type = model_token(baseline.get("printer_type"), "printer_type")
     prefix = model_token(baseline.get("sn_prefix"), "sn_prefix")
@@ -141,15 +180,16 @@ def read_model(document):
         supports_fdm = "fdm" in identifier_list(modes, "printer_modes")
 
     capabilities = require_object(baseline.get("print", {}), "print")
+    reject_duplicate_keys(capabilities, "print", CHAMBER_FIELDS.__contains__)
     for field in CHAMBER_FIELDS:
         if field in capabilities and not isinstance(capabilities[field], bool):
             raise ValueError(f"print.{field}: expected a boolean")
     chamber = tuple(capabilities.get(field) for field in CHAMBER_FIELDS)
     fans = list(fan_mappings(baseline.get("fan", {})))
 
-    for version, section in sorted(document.items()):
-        if version != BASELINE and VERSION.fullmatch(version):
-            field = changed_field(require_object(section, version))
+    for version in versions:
+        if version != BASELINE:
+            field = changed_field(require_object(document[version], version))
             if field is not None:
                 raise ValueError(f"{version}.{field}: firmware override requires review")
 
@@ -166,7 +206,7 @@ def read_models(directory):
         if not path.is_file() or path.suffix != ".json":
             continue
         try:
-            document = json.loads(path.read_bytes())
+            document = json.loads(path.read_bytes(), object_pairs_hook=JsonObject)
             model = read_model(document)
             if model is None:
                 continue
