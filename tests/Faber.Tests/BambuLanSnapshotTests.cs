@@ -5,6 +5,35 @@ namespace Faber.Tests;
 
 public sealed class BambuLanSnapshotTests
 {
+    [Theory]
+    [InlineData(0, "complete")]
+    [InlineData(1, "partial")]
+    public async Task Discovers_X2D_sections_without_projecting_components(int msg, string coverage)
+    {
+        const string serial = "20P000000000001";
+        const string code = "testcode";
+        await using var printer = await BrokerPrinter.StartAsync(serial, code);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var read = BambuLanReader.ReadObservationAsync("127.0.0.1", serial, code, printer.Port, [printer.Root],
+            [], deadline.Token);
+        await printer.Request.Task.WaitAsync(deadline.Token);
+        await printer.ReportAsync($$$$"""
+            {"print":{"msg":{{{{msg}}}},"device":{"nozzle":{"exist":1,"info":[{"id":0}]}},
+              "ams":{"ams_exist_bits":"0","ams":[]}}}
+            """, deadline.Token);
+
+        var observation = await read;
+        Assert.Contains("status", observation.AvailableSections, StringComparer.Ordinal);
+        Assert.Contains("toolheads", observation.AvailableSections, StringComparer.Ordinal);
+        Assert.Contains("feeders", observation.AvailableSections, StringComparer.Ordinal);
+        Assert.Equal(coverage, observation.AvailableSectionsCoverage);
+        Assert.Empty(observation.Sections);
+        Assert.Empty(observation.Relations);
+        var root = Assert.Single(observation.Entities);
+        Assert.Equal("printer", root.Id);
+        Assert.Empty(root.Components);
+    }
+
     [Fact]
     public async Task Does_not_lose_last_live_status_to_a_later_report_without_state()
     {

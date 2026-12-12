@@ -87,7 +87,7 @@ internal static class BambuLanReader
         CancellationToken deadline, CancellationToken cancellationToken) where T : class
     {
         var reportTopic = $"device/{deviceId}/report";
-        var reports = new BambuReports();
+        var reports = new BambuReports(deviceId);
         var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var fullReport = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         T? latest = null;
@@ -96,8 +96,8 @@ internal static class BambuLanReader
             if (message.ApplicationMessage.Topic != reportTopic || message.ApplicationMessage.Retain)
                 return Task.CompletedTask;
 
-            reports.Merge(message.ApplicationMessage.Payload, DateTimeOffset.UtcNow);
-            if (reports.Latest is not { } snapshot || (requireState && snapshot.State is null))
+            if (!reports.Merge(message.ApplicationMessage.Payload, DateTimeOffset.UtcNow)
+                || reports.Latest is not { } snapshot || (requireState && snapshot.State is null))
                 return Task.CompletedTask;
 
             // Store an immutable result. A later, incomplete pushall can replace
