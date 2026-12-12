@@ -4,10 +4,24 @@
 
 ## 用户能做什么
 
-用户在本机按别名发现当前打印机能查什么，再选取一个 ID 查询。X2D 用户可以对照机器面板核对温度、风扇、舱温模式、灯、运动状态及故障。脚本可以分辨设备明确报告正常、报告缺数据和 Faber 查询失败。每次命令只读一次当前状态。保留现有登记、凭据、离线 `printer info`、单机与多机 `status`、默认部件及品牌命令。相机、监看、操作控制、故障历史存储和在线错误翻译不在本版范围内。
+用户在本机按别名发现当前打印机能查什么，再选取一个 ID 查询。脚本可以分辨设备明确报告正常、报告缺数据和 Faber 查询失败。每次命令只读一次当前状态。保留现有登记、凭据、离线 `printer info`、单机与多机 `status`、默认部件及品牌命令。相机、监看、操作控制、故障历史存储和在线错误翻译不在本版范围内。
+
+**拓竹优先。** 本版六个新范围的开发与功能验收聚焦拓竹 LAN，以 X2D 面板为对照。Moonraker 只跟进新 SDK，保留已有查询。其他品牌和 Moonraker 的功能扩展等拓竹完成后再安排。
+
+### 已有 section 与默认行为
+
+0.1.1 已经把 `toolheads` 和 `feeders` 定义为两个独立 section。0.1.2 把它们和新增范围一起放进拓竹的发现清单。默认调用仍一次查询两项，保留两种部件之间的供料关系。只查其中一项时，结果不会引用本次没返回的实体。
+
+| 调用 | 详情 |
+|---|---|
+| `inspect` | 采集时间 `observedAt`、本次两项的完整性 `sections`、部件和读数 `entities`、包含与供料关系 `relations`。0.1.2 增加可查 ID 与清单完整性。 |
+| `inspect --section toolheads` | 打印头、已识别喷嘴和各喷嘴可读的实测温度。 |
+| `inspect --section feeders` | 供料单元与槽位、占用情况和材料。 |
 
 ```powershell
 faber printer inspect --printerName home
+faber printer inspect --printerName home --section toolheads
+faber printer inspect --printerName home --section feeders
 faber printer inspect --printerName home --section fans
 faber printer inspect --printerName home --section errors
 ```
@@ -40,7 +54,7 @@ CLI、SDK 和随包驱动以 0.1.2 为目标。保持 .NET 10、SuperCli 0.2.2�
 
 - 默认 `inspect` 仍只请求 `toolheads`、`feeders`。驱动随同一次快照返回发现信息，CLI 在原有字段之外输出上例两个顶层字段。JSON 和 Markdown 内的 JSON 保持一致。
 - 显式 `--section` 原样转交一个 ID，包括 `acme.chamber` 一类扩展。无需先发现，输出省略发现字段。`sections` 始终只含请求的各项。已知支持但读数或清单不足时为 `partial`，确认无法提供时为 `unsupported`，确认取得清单或摘要时为 `complete`。选填读数未知仍为 `null`。
-- Moonraker 沿用对象列表和原有查询，只公布 `status` 与可查询的 `toolheads`，不提供 `feeders` 或拓竹专属范围。完整的空对象列表可确认打印头清单为空。第三方示例公布 `status` 和 `fixture.channel`，用发布后的 CLI 验证发现、按 ID 查询及未知组件透传。
+- Moonraker 复用已有读取结果公布 `status` 和 `toolheads`，不增加 HTTP 请求。对 `feeders` 和未实现的六个范围正常返回 `unsupported`，不因缺少功能而抛错。原有连接、鉴权及响应格式错误仍按查询失败处理。第三方测试插件公布 `status` 和 `fixture.channel`，只用于验证新版 SDK 和宿主。
 - 拓竹在本次连接内根据机型与实际报告列出支持项。按 [N6 机型定义](https://github.com/bambulab/BambuStudio/blob/master/resources/printers/N6.json#L82-L85)以序列号前缀 `20P` 识别 X2D，公布上例九项。收到完整报告后可标清单完整，只有增量时标 `partial`。即便清单完整，缺失的部件数据也只能标 `partial`，不能凭机型填入四个零档。
 - 未识别机型公布 `status` 和报告有证据的范围，发现标 `partial`，不套用 X2D 左右位置。显式查询六个新范围时，如果缺少证据，按数据未知返回 `partial`，例如只收到任务状态时查询风扇。原有 `toolheads`、`feeders` 在未知机型且没有对应报告时保留 0.1.1 的 `unsupported`。未知的范围 ID 也返回 `unsupported`。
 
@@ -82,5 +96,5 @@ HMS 按来源替换活动清单。即使外层为增量 `msg=1`，有效的 `hms
 ## 验证边界
 
 1. xUnit 用带固定时间的脱敏样本或明确标为模拟的报告验证清单、组合请求、各部件、显式零、缺失、畸形及多个告警的出现和解除。回环 MQTT 验证接收、断连、超时、登录失败和新连接隔离。
-2. 使用隔离的 `FABER_HOME` 和回环 HTTP 回归 Moonraker，检查默认与显式查询、离线信息、凭据和多机查询。检查严格 Release 构建、完整测试、发布脚本和 Windows x64 Native AOT 主包及第三方插件。不将本机结果外推到其他平台。
+2. 使用隔离的 `FABER_HOME` 检查 CLI、离线信息、凭据和多机查询。Moonraker 只用回环 HTTP 做兼容性回归，检查原有命令能用、未实现的范围正常返回 `unsupported`。检查严格 Release 构建、完整测试、发布脚本和 Windows x64 Native AOT 主包及第三方测试插件。不将本机结果外推到其他平台。
 3. 真机对照按[系列计划](../../versions/0.1.x-printer-routes.md#v012)执行。2026-12-11 已有的一帧风道观测仅作字段依据。面板逐项调整、运动对照、告警发生与解除均需独立记录；未观察到的行为保持待验。本次开发不发送控制指令。
