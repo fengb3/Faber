@@ -19,7 +19,9 @@ internal sealed class BambuReports
 
     private readonly string? devicePrefix;
     private readonly BambuAirduct airduct = new();
+    private readonly BambuLights lights = new();
     private BambuHardware hardware = new();
+    private BambuMotion motion = new();
     private BambuModel? model;
     private string? subtaskName;
     private string? gcodeFile;
@@ -72,9 +74,15 @@ internal sealed class BambuReports
                 receivedAt);
 
             if (full)
+            {
                 hardware = new BambuHardware();
+                motion = new BambuMotion();
+            }
+
             hardware.Merge(print, full);
             airduct.Merge(print, full);
+            lights.Merge(print, full);
+            motion.Merge(print);
             HasFullReport |= full;
             return true;
         }
@@ -105,6 +113,11 @@ internal sealed class BambuReports
         var chamberNode = hardware.HasChamberTemperature && sections.Contains("temperatures", StringComparer.Ordinal)
             ? builder.GetEntity("chamber") : null;
         airduct.AddEntities(builder, sections, model, chamberNode);
+        if (sections.Contains("lights", StringComparer.Ordinal))
+            lights.AddEntities(builder);
+        if (sections.Contains("motion", StringComparer.Ordinal))
+            motion.AddEntities(builder, status.State);
+
         foreach (string section in sections.Distinct(StringComparer.Ordinal))
             builder.SetCoverage(section, section switch
             {
@@ -114,6 +127,8 @@ internal sealed class BambuReports
                 "temperatures" => TemperatureCoverage(),
                 "fans" => airduct.FanCoverage(model),
                 "chamber" => airduct.ChamberCoverage,
+                "lights" => lights.Coverage,
+                "motion" => "partial",
                 _ => "unsupported",
             });
         return builder.Build();
@@ -122,17 +137,20 @@ internal sealed class BambuReports
     private void SetDiscovery(SnapshotBuilder builder, bool isX2D)
     {
         List<string> available = ["status"];
-        if (isX2D || hardware.ToolheadCoverage != "unsupported")
-            available.Add("toolheads");
-        if (isX2D || hardware.FeederCoverage != "unsupported")
-            available.Add("feeders");
-        if (isX2D || hardware.HasTemperatureEvidence)
-            available.Add("temperatures");
-        if (isX2D || airduct.HasFans || model?.FanMappings.Count > 0)
-            available.Add("fans");
-        if (isX2D || airduct.HasChamberEvidence(model))
-            available.Add("chamber");
+        AddWhenSupported("toolheads", hardware.ToolheadCoverage != "unsupported");
+        AddWhenSupported("feeders", hardware.FeederCoverage != "unsupported");
+        AddWhenSupported("temperatures", hardware.HasTemperatureEvidence);
+        AddWhenSupported("fans", airduct.HasFans || model?.FanMappings.Count > 0);
+        AddWhenSupported("chamber", airduct.HasChamberEvidence(model));
+        AddWhenSupported("lights", lights.HasEvidence);
+        AddWhenSupported("motion", motion.HasEvidence);
         builder.SetAvailableSections(available.ToArray(), isX2D && HasFullReport ? "complete" : "partial");
+
+        void AddWhenSupported(string section, bool hasEvidence)
+        {
+            if (isX2D || hasEvidence)
+                available.Add(section);
+        }
     }
 
     private string TemperatureCoverage()
