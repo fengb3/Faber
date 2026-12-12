@@ -23,6 +23,13 @@ internal static class ObservationOutput
 {
     public static PrinterStatus Status(RegisteredPrinter p, PrinterObservation observation)
     {
+        var data = Summary(observation);
+        return new(p.Name, p.Via.ToLowerInvariant(), observation.ObservedAt, data.State, data.JobName,
+            data.ProgressPercent, data.Layer, data.TotalLayers, data.RemainingMinutes, data.NozzleCelsius, data.BedCelsius);
+    }
+
+    internal static PrintStatus Summary(PrinterObservation observation)
+    {
         var root = observation.Entities.SingleOrDefault(e => e.Id == "printer");
         var status = root?.Components.SingleOrDefault(c => c.Type == FaberComponents.PrintStatus.Type
             && c.SchemaVersion == FaberComponents.PrintStatus.Version);
@@ -43,8 +50,7 @@ internal static class ObservationOutput
         if ((data.NozzleCelsius is double nozzle && !double.IsFinite(nozzle)) ||
             (data.BedCelsius is double bed && !double.IsFinite(bed)))
             throw new InvalidOperationException("驱动返回了无效的温度读数。");
-        return new(p.Name, p.Via.ToLowerInvariant(), observation.ObservedAt, data.State, data.JobName,
-            data.ProgressPercent, data.Layer, data.TotalLayers, data.RemainingMinutes, data.NozzleCelsius, data.BedCelsius);
+        return data;
     }
 
     private static ComponentOutput Expand(PrinterComponent component)
@@ -61,10 +67,13 @@ internal static class ObservationOutput
         WriteInspection(JsonSerializer.Serialize(result, ObservationJson.Default.SectionDiscovery), formatter);
     }
 
+    internal static Inspection Details(PrinterObservation observation) =>
+        new(observation.ObservedAt, observation.Sections, observation.Entities.Select(e =>
+            new EntityOutput(e.Id, e.Components.Select(Expand).ToArray())).ToArray(), observation.Relations);
+
     public static void Inspect(PrinterObservation observation, IOutputFormatter formatter)
     {
-        var result = new Inspection(observation.ObservedAt, observation.Sections, observation.Entities.Select(e =>
-            new EntityOutput(e.Id, e.Components.Select(Expand).ToArray())).ToArray(), observation.Relations);
+        var result = Details(observation);
         WriteInspection(JsonSerializer.Serialize(result, ObservationJson.Default.Inspection), formatter);
     }
 

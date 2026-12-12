@@ -270,6 +270,7 @@ public sealed class CliTests : IDisposable
     }
 
     [Theory]
+    [InlineData("printer watch")]
     [InlineData("printer status")]
     [InlineData("printer info")]
     [InlineData("printer inspect")]
@@ -308,6 +309,7 @@ public sealed class CliTests : IDisposable
 
     [Theory]
     [InlineData("printer register bambu --host localhost")]
+    [InlineData("printer watch")]
     [InlineData("printer register moonraker --host localhost")]
     [InlineData("printer auth set")]
     [InlineData("bambu ams list")]

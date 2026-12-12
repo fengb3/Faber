@@ -87,6 +87,20 @@ internal partial class PrinterCommands(PrinterRegistry registry, IOutputFormatte
         }
     }
 
+    /// <summary>持续显示打印状态、温度和设备告警的变化。按 Ctrl+C 结束。</summary>
+    /// <param name="printername">已登记的打印机别名。</param>
+    [Command("watch"), CommandFilter<PrinterNameFilter>]
+    public Task<int> Watch(string printername, CancellationToken cancellationToken) =>
+        session.RunAsync<int>(registry.Get(printername), async (target, ct) =>
+        {
+            await foreach (var frame in PrinterWatch.ObserveAsync(target.Driver, target.Watch, Task.Delay, ct))
+            {
+                await Console.Out.WriteLineAsync(PrinterWatch.Format(frame, output.Format == "markdown"));
+                await Console.Out.FlushAsync(ct);
+            }
+            return 0;
+        }, cancellationToken);
+
     private Task<PrinterObservation> Read(RegisteredPrinter printer, string[] sections, CancellationToken token) =>
         session.RunAsync(printer, async (target, ct) =>
         {
