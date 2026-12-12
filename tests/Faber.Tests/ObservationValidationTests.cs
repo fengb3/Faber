@@ -7,6 +7,45 @@ public sealed class ObservationValidationTests
     private static PrinterObservation Valid() => new(DateTimeOffset.UnixEpoch.ToString("O"),
         [new("feeders", "unsupported")], [new("printer", [])], []);
 
+    [Theory]
+    [InlineData("complete")]
+    [InlineData("partial")]
+    public void AcceptsAnEmptyAvailableListWithValidCoverage(string coverage)
+    {
+        var observation = Valid() with { Sections = [], AvailableSectionsCoverage = coverage };
+        ObservationValidation.Check(observation, []);
+    }
+
+    [Fact]
+    public void AcceptsCaseSensitiveAvailableIdsAndKeepsRequestedCoverageSeparate()
+    {
+        var observation = Valid() with
+        {
+            AvailableSections = ["toolheads", "Toolheads", " acme.chamber "],
+            AvailableSectionsCoverage = "complete"
+        };
+        ObservationValidation.Check(observation, ["feeders"]);
+    }
+
+    [Theory]
+    [InlineData(null, "complete")]
+    [InlineData(new[] { "" }, "complete")]
+    [InlineData(new[] { " " }, "partial")]
+    [InlineData(new[] { "status", "status" }, "complete")]
+    [InlineData(new[] { "status" }, "unsupported")]
+    [InlineData(new[] { "status" }, "Complete")]
+    public void RejectsInvalidAvailableSectionsWithTheExistingSnapshotError(string[]? sections, string coverage)
+    {
+        var observation = Valid() with
+        {
+            Sections = [],
+            AvailableSections = sections!,
+            AvailableSectionsCoverage = coverage
+        };
+        var error = Assert.Throws<InvalidOperationException>(() => ObservationValidation.Check(observation, []));
+        Assert.Equal("驱动返回了无效的组件快照。", error.Message);
+    }
+
     [Fact]
     public void TemperatureOverflowFailsBeforeTheFleetIsWritten()
     {

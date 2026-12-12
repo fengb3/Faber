@@ -7,14 +7,36 @@ namespace Faber.Drivers.Bambu;
 
 internal sealed class BambuReports
 {
+    private static readonly string[] ReportFields =
+    [
+        "gcode_state", "subtask_name", "gcode_file", "mc_percent", "layer_num", "total_layer_num",
+        "mc_remaining_time", "nozzle_temper", "bed_temper", "bed_target_temper", "chamber_temper", "ctt",
+        "ams", "lights_report", "home_flag", "print_error", "mc_print_error_code", "hms",
+        "support_chamber", "support_chamber_temp_display", "support_chamber_temp_edit",
+    ];
+
+    private static readonly string[] DeviceFields = ["nozzle", "extruder", "bed_temp", "ctc", "airduct"];
+
+    private readonly string? devicePrefix;
+    private readonly BambuAirduct airduct = new();
+    private readonly BambuLights lights = new();
+    private readonly BambuErrors errors = new();
     private BambuHardware hardware = new();
+    private BambuMotion motion = new();
+    private BambuModel? model;
     private string? subtaskName;
     private string? gcodeFile;
+
+    public BambuReports(string? deviceId = null)
+    {
+        devicePrefix = deviceId is { Length: >= 3 } ? deviceId[..3] : null;
+        model = BambuModels.Resolve(null, devicePrefix);
+    }
 
     public PrinterSnapshot? Latest { get; private set; }
     public bool HasFullReport { get; private set; }
 
-    public void Merge(ReadOnlySequence<byte> payload, DateTimeOffset receivedAt)
+    public bool Merge(ReadOnlySequence<byte> payload, DateTimeOffset receivedAt)
     {
         try
         {
@@ -22,15 +44,20 @@ internal sealed class BambuReports
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("print", out var print)
                 || print.ValueKind != JsonValueKind.Object)
-                return;
+                return false;
 
             if (print.TryGetProperty("command", out var command)
                 && (command.ValueKind != JsonValueKind.String || !command.ValueEquals("push_status")))
-                return;
+                return false;
 
-            // A msg=0 report replaces the baseline. A msg=1 report only includes changes.
+            // Model metadata belongs to the connection and may arrive without any live fields.
+            bool modelChanged = MergeModel(print);
+            if (!HasReportData(print))
+                return modelChanged;
+
+            // Legacy push_status messages omit msg. An explicit unknown kind cannot establish a full baseline.
             var kind = ReadInt(print, "msg", null);
-            var full = kind == 0 || (kind is null && command.ValueKind == JsonValueKind.String);
+            var full = kind == 0 || (command.ValueKind == JsonValueKind.String && !print.TryGetProperty("msg", out _));
             var previous = full ? null : Latest;
             subtaskName = ReadString(print, "subtask_name", full ? null : subtaskName);
             gcodeFile = ReadString(print, "gcode_file", full ? null : gcodeFile);
@@ -46,13 +73,23 @@ internal sealed class BambuReports
                 receivedAt);
 
             if (full)
+            {
                 hardware = new BambuHardware();
+                motion = new BambuMotion();
+            }
+
             hardware.Merge(print, full);
+            airduct.Merge(print, full);
+            lights.Merge(print, full);
+            motion.Merge(print);
+            errors.Merge(print, receivedAt, full);
             HasFullReport |= full;
+            return true;
         }
         catch (JsonException)
         {
             // Wait for the next report if a payload is incomplete or malformed.
+            return false;
         }
     }
 
@@ -60,22 +97,92 @@ internal sealed class BambuReports
     {
         var status = Latest ?? throw new InvalidOperationException("打印机尚未提供报告。");
         var builder = new SnapshotBuilder(status.ObservedAt.ToString("O", CultureInfo.InvariantCulture));
+        bool isX2D = model?.Id == "N6";
+        if (sections.Length == 0)
+        {
+            SetDiscovery(builder, isX2D);
+            return builder.Build();
+        }
+
         if (sections.Contains("status", StringComparer.Ordinal))
             builder.Root.Add(FaberComponents.PrintStatus, new PrintStatus(status.State, status.JobName,
                 status.ProgressPercent, status.Layer, status.TotalLayers, status.RemainingMinutes,
                 status.NozzleCelsius, status.BedCelsius));
 
-        hardware.AddEntities(builder, sections);
+        var chamberNode = hardware.AddEntities(builder, sections);
+        airduct.AddEntities(builder, sections, model, chamberNode);
+        if (sections.Contains("lights", StringComparer.Ordinal))
+            lights.AddEntities(builder);
+        if (sections.Contains("motion", StringComparer.Ordinal))
+            motion.AddEntities(builder, status.State);
+        if (sections.Contains("errors", StringComparer.Ordinal))
+            errors.AddEntities(builder);
+
         foreach (string section in sections.Distinct(StringComparer.Ordinal))
             builder.SetCoverage(section, section switch
             {
                 "status" => status.State is null ? "partial" : "complete",
-                "toolheads" => hardware.ToolheadCoverage,
-                "feeders" => hardware.FeederCoverage,
+                "toolheads" => HardwareCoverage(hardware.ToolheadCoverage, isX2D),
+                "feeders" => HardwareCoverage(hardware.FeederCoverage, isX2D),
+                "temperatures" => TemperatureCoverage(),
+                "fans" => airduct.FanCoverage(model),
+                "chamber" => airduct.ChamberCoverage,
+                "lights" => lights.Coverage,
+                "motion" => "partial",
+                "errors" => errors.Coverage,
                 _ => "unsupported",
             });
         return builder.Build();
     }
+
+    private void SetDiscovery(SnapshotBuilder builder, bool isX2D)
+    {
+        List<string> available = ["status"];
+        AddWhenSupported("toolheads", hardware.ToolheadCoverage != "unsupported");
+        AddWhenSupported("feeders", hardware.FeederCoverage != "unsupported");
+        AddWhenSupported("temperatures", hardware.HasTemperatureEvidence);
+        AddWhenSupported("fans", airduct.HasFans || model?.FanMappings.Count > 0);
+        AddWhenSupported("chamber", hardware.HasChamberTemperature || airduct.HasChamberEvidence(model));
+        AddWhenSupported("lights", lights.HasEvidence);
+        AddWhenSupported("motion", motion.HasEvidence);
+        AddWhenSupported("errors", errors.HasEvidence);
+        builder.SetAvailableSections(available.ToArray(), isX2D && HasFullReport ? "complete" : "partial");
+
+        void AddWhenSupported(string section, bool hasEvidence)
+        {
+            if (isX2D || hasEvidence)
+                available.Add(section);
+        }
+    }
+
+    private string TemperatureCoverage()
+    {
+        var chamber = airduct.ChamberCapabilities(model);
+        bool expectsChamberTemperature = chamber.SupportsChamber != false
+            && (chamber.SupportsChamberTemperatureDisplay == true || chamber.SupportsChamberTemperatureEdit == true);
+        return expectsChamberTemperature && !hardware.HasChamberTemperature
+            ? "partial"
+            : hardware.TemperatureCoverage;
+    }
+
+    private static string HardwareCoverage(string coverage, bool isX2D) =>
+        isX2D && coverage == "unsupported" ? "partial" : coverage;
+
+    private bool MergeModel(JsonElement print)
+    {
+        if (!print.TryGetProperty("printer_type", out var field))
+            return false;
+
+        var previous = model;
+        var type = field.ValueKind == JsonValueKind.String ? field.GetString() : null;
+        model = string.IsNullOrWhiteSpace(type) ? null : BambuModels.Resolve(type, devicePrefix);
+        return !ReferenceEquals(previous, model);
+    }
+
+    private static bool HasReportData(JsonElement print) =>
+        ReportFields.Any(name => print.TryGetProperty(name, out _))
+        || (print.TryGetProperty("device", out var device) && device.ValueKind == JsonValueKind.Object
+            && DeviceFields.Any(name => device.TryGetProperty(name, out _)));
 
     private static string? ReadString(JsonElement print, string name, string? previous)
     {
@@ -93,11 +200,6 @@ internal sealed class BambuReports
             && value >= 0 && value <= maximum ? value : null;
     }
 
-    private static double? ReadTemperature(JsonElement print, string name, double? previous)
-    {
-        if (!print.TryGetProperty(name, out var field))
-            return previous;
-        return double.TryParse(field.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
-            && double.IsFinite(value) ? value : null;
-    }
+    private static double? ReadTemperature(JsonElement print, string name, double? previous) =>
+        print.TryGetProperty(name, out var field) ? BambuHardware.ParseTemperature(field) : previous;
 }

@@ -10,6 +10,8 @@ public sealed class SnapshotBuilder
     private readonly Dictionary<string, Node> entities = new(StringComparer.Ordinal);
     private readonly Dictionary<string, SectionResult> sections = new(StringComparer.Ordinal);
     private readonly List<PrinterRelation> relations = [];
+    private string[] availableSections = [];
+    private string availableSectionsCoverage = "partial";
 
     /// <summary>Starts an observation with a timestamp in round-trip (O) format.</summary>
     public SnapshotBuilder(string observedAt)
@@ -34,12 +36,31 @@ public sealed class SnapshotBuilder
         sections[section] = new SectionResult(section, coverage);
     }
 
-    /// <summary>Copies the current entities, sections, and relations into a standalone observation.</summary>
+    /// <summary>Records the sections and coverage for the current printer's discovery list.</summary>
+    public void SetAvailableSections(string[] sections, string coverage)
+    {
+        ArgumentNullException.ThrowIfNull(sections);
+        if (coverage is not ("complete" or "partial"))
+            throw new ArgumentException("查询清单完整性必须是 complete 或 partial。", nameof(coverage));
+
+        var copy = (string[])sections.Clone();
+        if (copy.Any(string.IsNullOrWhiteSpace) || copy.Distinct(StringComparer.Ordinal).Count() != copy.Length)
+            throw new ArgumentException("查询范围 ID 必须非空且唯一。", nameof(sections));
+
+        availableSections = copy;
+        availableSectionsCoverage = coverage;
+    }
+
+    /// <summary>Copies the current discovery list, entities, sections, and relations into a standalone observation.</summary>
     public PrinterObservation Build() => new(
         observedAt,
         sections.Values.ToArray(),
         entities.Values.Select(node => node.Build()).ToArray(),
-        relations.ToArray());
+        relations.ToArray())
+    {
+        AvailableSections = (string[])availableSections.Clone(),
+        AvailableSectionsCoverage = availableSectionsCoverage
+    };
 
     private Node CreateNode(string id)
     {

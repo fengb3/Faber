@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Faber.Sdk;
 
 namespace Faber.Drivers.Bambu;
@@ -18,7 +20,7 @@ internal sealed class BambuHardware
     private sealed class Extruder
     {
         public int? Nozzle;
-        public int? PackedTemperature;
+        public BambuTemperature Temperature;
     }
 
     private readonly SortedDictionary<int, Unit> units = [];
@@ -27,12 +29,24 @@ internal sealed class BambuHardware
     private ulong? amsMask;
     private ulong? occupiedMask;
     private int? nozzleMask;
-    private bool fullUnits, fullNozzles, seenAms, seenNozzles;
+    private bool fullUnits, fullNozzles, seenAms, seenNozzles, seenExtruderTemperature;
+    private BambuTemperature? bed;
+    private BambuTemperature? chamber;
 
     public string FeederCoverage => Coverage(fullUnits && HasAllUnits() && AllReportedSlotsAccountedFor(), seenAms);
 
     public string ToolheadCoverage => Coverage(fullNozzles && nozzleMask is >= 0 and < 65536 &&
         Enumerable.Range(0, 16).All(i => (nozzleMask.Value & 1 << i) == 0 || nozzles.Contains(i)), seenNozzles);
+
+    public bool HasChamberTemperature => chamber.HasValue;
+
+    public bool HasTemperatureEvidence =>
+        bed.HasValue || HasChamberTemperature || seenExtruderTemperature || MountedNozzles().Any();
+
+    public string TemperatureCoverage =>
+        bed is { IsComplete: true } && (chamber is null or { IsComplete: true })
+        && ToolheadCoverage == "complete" && MountedNozzles().All(id => NozzleTemperature(id).IsComplete)
+            ? "complete" : "partial";
 
     private static string Coverage(bool complete, bool seen)
     {
@@ -45,19 +59,78 @@ internal sealed class BambuHardware
     {
         if (TryObject(print, "ams", out var ams))
             MergeAms(ams, full);
+        bed = MergeLegacyTemperature(print, "bed_temper", "bed_target_temper", bed);
+        chamber = MergeLegacyTemperature(print, "chamber_temper", "ctt", chamber);
         if (!TryObject(print, "device", out var device))
             return;
-        if (TryObject(device, "nozzle", out var nozzle))
+
+        // A component temperature supersedes both legacy fields reported in this frame.
+        if (device.TryGetProperty("bed_temp", out var bedTemp))
+            bed = DecodeTemperature(bedTemp);
+        if (device.TryGetProperty("ctc", out var ctc))
+        {
+            if (HasInvalidInfo(ctc, JsonValueKind.Object, out var info))
+                chamber = default(BambuTemperature);
+            else if (info.ValueKind == JsonValueKind.Object && info.TryGetProperty("temp", out var chamberTemp))
+                chamber = DecodeTemperature(chamberTemp);
+        }
+
+        MergeToolheads(device, full);
+    }
+
+    private void MergeToolheads(JsonElement device, bool full)
+    {
+        // Invalidate old bindings before accepting any new ones from this frame.
+        if (device.TryGetProperty("nozzle", out var nozzle))
             MergeNozzles(nozzle, full);
-        if (TryObject(device, "extruder", out var extruder) && TryArray(extruder, "info", out var tools))
-            MergeExtruders(tools);
+        if (device.TryGetProperty("extruder", out var extruder))
+        {
+            if (HasInvalidInfo(extruder, JsonValueKind.Array, out var tools))
+                extruders.Clear();
+            else if (tools.ValueKind == JsonValueKind.Array)
+                MergeExtruders(tools);
+        }
+
+        if (nozzle.ValueKind == JsonValueKind.Object && nozzle.TryGetProperty("exist", out var exist))
+        {
+            nozzleMask = ParseNumber(exist);
+            if (nozzleMask is >= 0 and < 65536 and int mask)
+                ForgetAbsentNozzleBindings(mask);
+        }
+    }
+
+    private static bool HasInvalidInfo(JsonElement component, JsonValueKind expected, out JsonElement info)
+    {
+        info = default;
+        return component.ValueKind != JsonValueKind.Object ||
+            (component.TryGetProperty("info", out info) && info.ValueKind != expected);
+    }
+
+    private void ForgetAbsentNozzleBindings(int mask)
+    {
+        foreach (var tool in extruders.Values)
+        {
+            if (tool.Nozzle is >= 0 and < 16 and int id && (mask & 1 << id) == 0)
+            {
+                tool.Nozzle = null;
+                tool.Temperature = default;
+            }
+        }
     }
 
     private void MergeNozzles(JsonElement nozzle, bool full)
     {
         seenNozzles = true;
-        nozzleMask = ReadNumber(nozzle, "exist", nozzleMask);
-        if (!TryArray(nozzle, "info", out var list))
+        if (HasInvalidInfo(nozzle, JsonValueKind.Array, out var list))
+        {
+            fullNozzles = false;
+            nozzles.Clear();
+            extruders.Clear();
+            if (nozzle.ValueKind != JsonValueKind.Object)
+                nozzleMask = null;
+            return;
+        }
+        if (list.ValueKind == JsonValueKind.Undefined)
             return;
 
         bool parsed = true;
@@ -80,8 +153,16 @@ internal sealed class BambuHardware
                 continue;
             if (!extruders.TryGetValue(id, out var tool))
                 extruders[id] = tool = new();
-            tool.Nozzle = ReadNumber(item, "hnow", tool.Nozzle);
-            tool.PackedTemperature = ReadNumber(item, "temp", tool.PackedTemperature);
+            int? nozzle = ReadNumber(item, "hnow", tool.Nozzle);
+            if (nozzle != tool.Nozzle)
+                tool.Temperature = default;
+            tool.Nozzle = nozzle;
+
+            if (item.TryGetProperty("temp", out var temperature))
+            {
+                seenExtruderTemperature = true;
+                tool.Temperature = DecodeTemperature(temperature);
+            }
         }
     }
 
@@ -154,25 +235,71 @@ internal sealed class BambuHardware
             unit.HasTrayList = full && validSlots && unit.Materials.Count > 0;
     }
 
-    public void AddEntities(SnapshotBuilder snapshot, string[] sections)
+    public SnapshotBuilder.Node? AddEntities(SnapshotBuilder snapshot, string[] sections)
     {
+        bool includeToolheads = sections.Contains("toolheads", StringComparer.Ordinal);
+        bool includeTemperatures = sections.Contains("temperatures", StringComparer.Ordinal);
         Dictionary<int, SnapshotBuilder.Node> mounted = [];
-        if (sections.Contains("toolheads", StringComparer.Ordinal))
+        if (includeToolheads || includeTemperatures)
+            AddNozzles(snapshot, mounted, includeToolheads, includeTemperatures);
+
+        if (includeTemperatures && bed is { } bedReading)
+            AddTemperature(snapshot.Root.AddChild("bed"), bedReading);
+
+        SnapshotBuilder.Node? chamberNode = null;
+        if (chamber is { } chamberReading && (includeTemperatures || sections.Contains("chamber", StringComparer.Ordinal)))
         {
-            // Studio's nozzle ID high nibble marks rack nozzles. Only enumerate
-            // explicitly present head-mounted nozzles. Rack topology is not mapped.
-            SnapshotBuilder.Node? head = null;
-            foreach (int id in nozzles.Where(id => id < 16 && nozzleMask is >= 0 && (nozzleMask & 1 << id) != 0))
-            {
-                head ??= snapshot.Root.AddChild("head-0", FaberComponents.Toolhead);
-                var node = mounted[id] = head.AddChild($"nozzle-{id}", FaberComponents.Nozzle);
-                var tools = extruders.Values.Where(t => t.Nozzle == id).ToArray();
-                if (tools.Length == 1 && tools[0].PackedTemperature is int temp && (temp & 0xffff) != 0xffff)
-                    node.Add(FaberComponents.Temperature, new Temperature(temp & 0xffff));
-            }
+            chamberNode = snapshot.Root.AddChild("chamber");
+            AddTemperature(chamberNode, chamberReading);
         }
-        if (!sections.Contains("feeders", StringComparer.Ordinal))
-            return;
+
+        if (sections.Contains("feeders", StringComparer.Ordinal))
+            AddFeeders(snapshot, mounted);
+
+        return chamberNode;
+    }
+
+    private void AddNozzles(SnapshotBuilder snapshot, Dictionary<int, SnapshotBuilder.Node> mounted,
+        bool includeToolheads, bool includeTemperatures)
+    {
+        SnapshotBuilder.Node? head = null;
+        foreach (int id in MountedNozzles())
+        {
+            head ??= snapshot.Root.AddChild("head-0", FaberComponents.Toolhead);
+            var node = mounted[id] = head.AddChild($"nozzle-{id}", FaberComponents.Nozzle);
+            var temperature = NozzleTemperature(id);
+            if (includeToolheads && temperature.Celsius is double value)
+                node.Add(FaberComponents.Temperature, new Temperature(value));
+            if (includeTemperatures)
+                AddTemperature(node, temperature);
+        }
+    }
+
+    // Studio's nozzle ID high nibble marks rack nozzles. Only enumerate
+    // explicitly present head-mounted nozzles. Rack topology is not mapped.
+    private IEnumerable<int> MountedNozzles() =>
+        nozzles.Where(id => id < 16 && nozzleMask is >= 0 && (nozzleMask & 1 << id) != 0);
+
+    private BambuTemperature NozzleTemperature(int id)
+    {
+        Extruder? bound = null;
+        foreach (var tool in extruders.Values)
+        {
+            if (tool.Nozzle != id)
+                continue;
+            if (bound is not null)
+                return default;
+            bound = tool;
+        }
+
+        return bound?.Temperature ?? default;
+    }
+
+    private static void AddTemperature(SnapshotBuilder.Node node, BambuTemperature value) =>
+        node.Add("bambu.temperature", 1, value, BambuTemperatureJson.Default.BambuTemperature);
+
+    private void AddFeeders(SnapshotBuilder snapshot, Dictionary<int, SnapshotBuilder.Node> mounted)
+    {
         foreach (var (id, unit) in units)
         {
             var feeder = snapshot.Root.AddChild($"ams-{id}", FaberComponents.Feeder);
@@ -252,12 +379,42 @@ internal sealed class BambuHardware
     private static int? Id(JsonElement item) => item.ValueKind == JsonValueKind.Object &&
         ReadNumber(item, "id", null) is >= 0 and <= 255 and int id ? id : null;
 
-    private static int? ReadNumber(JsonElement obj, string key, int? previous)
+    private static int? ReadNumber(JsonElement obj, string key, int? previous) =>
+        obj.TryGetProperty(key, out var value) ? ParseNumber(value) : previous;
+
+    private static int? ParseNumber(JsonElement value) =>
+        int.TryParse(value.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed)
+        && parsed >= 0 ? parsed : null;
+
+    private static BambuTemperature? MergeLegacyTemperature(JsonElement obj, string measuredKey, string targetKey,
+        BambuTemperature? previous)
     {
-        if (!obj.TryGetProperty(key, out var value))
+        bool hasMeasured = obj.TryGetProperty(measuredKey, out var measured);
+        bool hasTarget = obj.TryGetProperty(targetKey, out var target);
+        if (!hasMeasured && !hasTarget)
             return previous;
-        return int.TryParse(value.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed) && parsed >= 0 ? parsed : null;
+
+        return new(
+            hasMeasured ? ParseTemperature(measured) : previous?.Celsius,
+            hasTarget ? ParseTemperature(target) : previous?.TargetCelsius);
     }
+
+    internal static double? ParseTemperature(JsonElement field) =>
+        double.TryParse(field.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
+        && double.IsFinite(value) ? value : null;
+
+    private static BambuTemperature DecodeTemperature(JsonElement value)
+    {
+        // Firmware may encode the same 32 bits as a signed or unsigned integer.
+        if (!long.TryParse(value.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long packed)
+            || packed is < int.MinValue or > uint.MaxValue)
+            return default;
+
+        uint bits = unchecked((uint)packed);
+        return new(DecodeHalf(bits & 0xffff), DecodeHalf(bits >> 16));
+    }
+
+    private static double? DecodeHalf(uint bits) => bits == 0xffff ? null : bits;
 
     private static ulong? ReadHex(JsonElement obj, string key, ulong? previous)
     {
@@ -272,3 +429,14 @@ internal sealed class BambuHardware
     private static bool TryArray(JsonElement obj, string name, out JsonElement property) =>
         obj.TryGetProperty(name, out property) && property.ValueKind == JsonValueKind.Array;
 }
+
+[StructLayout(LayoutKind.Auto)]
+internal readonly record struct BambuTemperature(double? Celsius, double? TargetCelsius)
+{
+    [JsonIgnore]
+    public bool IsComplete => Celsius.HasValue && TargetCelsius.HasValue;
+}
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(BambuTemperature))]
+internal sealed partial class BambuTemperatureJson : JsonSerializerContext;

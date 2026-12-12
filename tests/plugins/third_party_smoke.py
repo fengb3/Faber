@@ -74,7 +74,14 @@ def verify(cli: Path, fixture: Path):
         assert partial[1]["status"]["jobName"] == "second.local"
         assert partial[2]["printerName"] == "gone" and partial[2]["error"]["code"] == "driver_unavailable"
         data("printer", "remove", "--printerName", "gone")
-        details = data("printer", "inspect", "--printerName", "alpha", "--section", "fixture.channel")
+        inspect = ("printer", "inspect", "--printerName", "alpha")
+        discovery = data(*inspect)
+        assert set(discovery) == {"observedAt", "availableSections", "availableSectionsCoverage"}
+        assert discovery["availableSections"] == ["status", "fixture.channel"]
+        assert discovery["availableSectionsCoverage"] == "complete"
+        details = data(*inspect, "--section", "fixture.channel")
+        assert set(details) == {"observedAt", "sections", "entities", "relations"}
+        assert details["sections"] == [{"section": "fixture.channel", "coverage": "complete"}]
         assert details["entities"][0]["components"] == [
             {"type": "fixture.vendor", "schemaVersion": 17, "payload": {"celsius": 33.5}}]
         duplicate = home / "plugins" / "duplicate"

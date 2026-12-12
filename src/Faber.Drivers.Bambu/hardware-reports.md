@@ -10,3 +10,40 @@
 | `ams.ams[].info`、`tray[].id`、`tray_exist_bits` | 十六进制 info 的第 8 至 11 位给出挤出机绑定。直连时可由挤出机追到喷嘴。槽位占用取存在位，材料取该槽位的 `tray_type`。驱动保留未知绑定和未知占用，不为换料器、未验证的单元类型猜测连接。[DevFilaSystem](https://github.com/bambulab/BambuStudio/blob/2273faba1db5df289d62bb06884547c632bb9768/src/slic3r/GUI/DeviceCore/DevFilaSystem.cpp) |
 
 每次查询独立采集。完整报告替换基线，增量按 AMS、槽位、挤出机和喷嘴的设备 ID 合并。仅有增量或掩码与清单冲突时会报告部分覆盖。旧打印机只上报整机喷嘴温度时，读数仍在 `printer status` 返回，不创建虚拟喷嘴。
+
+## 0.1.2 离线机型表
+
+机型 ID、型号别名、子系列、三字符前缀、数字风扇映射和舱体能力取自 Bambu Studio 提交 `58a36385bf78ae1583071c22d962dd5bc1c915c7`。明确的非 FDM 配置仅用于识别机型。风扇映射和舱体能力是配置依据，实际安装、运行模式与读数仍以设备报告为准。[上游机型目录](https://github.com/bambulab/BambuStudio/tree/58a36385bf78ae1583071c22d962dd5bc1c915c7/resources/printers) · [GNU AGPL v3 上游许可](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/LICENSE)
+
+常规构建使用 [已提交的生成表](BambuModels.g.cs)。更新时检出上游对应提交，从 Faber 仓库根目录运行以下命令。若选用不同提交，将目录和 `--revision` 同步更换，并核对新生成表的差异。
+
+```powershell
+python -B scripts/import_bambu_models.py "path/to/BambuStudio/resources/printers" --revision 58a36385bf78ae1583071c22d962dd5bc1c915c7 --output src/Faber.Drivers.Bambu/BambuModels.g.cs
+```
+
+## 0.1.2 风道与舱体
+
+- 风扇来自 `device.airduct.parts`。部件类型取 `id` 的低 4 位，编号取紧接的 8 位。风扇档位取 `state` 的低 8 位，以百分比表示。仅投影风扇类型。报告的 0 为有效档位，缺失或无效档位为 `null`。设备编号保留在 `bambu.fan` 中。[Studio 风道协议解析](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/DeviceCore/DevFan.cpp#L178-L231) · [Studio 风道类型与模式定义](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/DeviceCore/DevFan.h)
+- 模式的 `ctrl`、`off` 项分别右移 4 位得到部件编号，`off` 优先。风扇的 `manualControl` 和 `forcedOff` 描述当前模式，不覆盖设备上报的档位。X2D 强冷的 `subMode` 为 1 时，右侧风扇用于过滤，为 0 或 -1 时用于辅助。位置由机型配置确定并在模式切换后保留。X2D 编号 1 和 3 的用途来自已有 LAN 采样说明。[Studio 风扇控制显示逻辑](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/Widgets/FanControl.cpp#L517-L543) · [X2D 机型配置](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/resources/printers/N6.json) · [X2D 实机只读记录](../../docs/versions/0.1.x-printer-routes.md#x2d-实机只读记录)
+- 舱体、舱温显示和舱温可编辑的静态能力来自随包机型表。顶层 `print` 的 `support_chamber`、`support_chamber_temp_display`、`support_chamber_temp_edit` 若明确报告布尔值，则采用该值。字段由 Studio 读取，LAN 实际出现情况待验。主动加热能力依据厂商对 X2D 的独立说明。其他机型保留未知。[Studio 舱体配置解析](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/DeviceCore/DevConfig.cpp#L19-L48) · [Bambu Lab X2D 发布说明](https://blog.bambulab.com/xcellence-made-simple-bambu-lab-presents-the-x2d/)
+
+## 0.1.2 温度、灯光、运动和设备报错
+
+- 热床取 `device.bed_temp`，舱温取 `device.ctc.info.temp`，同一帧优先于 `bed_temper` / `bed_target_temper` 和 `chamber_temper` / `ctt`。喷嘴取唯一绑定的 `device.extruder.info[].temp`。压缩值的低、高 16 位分别为实测与目标温度，`0xffff` 在对应字段表示未知。目标 `0` 有效。`chamber` 与 `temperatures` 均可读取已上报的舱温。组合查询在同一舱体实体上保留一份温度与一份模式组件。[温度投影](BambuHardware.cs)
+- 灯光来自 `lights_report[].node` 和 `mode`，以 `lights/<node>` 为 ID。`chamber_light` 的用途为 `chamber`，未知节点保留原 ID 和原模式。有效空灯表表示没有灯。缺表或坏行按报告完整性处理。[灯光投影](BambuLights.cs)
+- 运动的归零状态取 `home_flag`。有效零值表示三轴均归零，其他值的第 0、1、2 位分别对应 X、Y、Z。缺少有效标记时，归零状态未知。位置仍为 `null`。12 月 11 日实机样本中的 `z_bias` 是偏移量。[运动投影](BambuMotion.cs)
+- `print_error`、`mc_print_error_code` 独立保留原始整数，零为明确正常。`hms` 按 `attr` 和 `code` 识别活动项，并从两者解码模块、部件和级别。有效空表明确清空，畸形表不足以确认解除。每个来源保留各自的采集时间。在同一连接内确认解除时，记录 Faber 观察到解除的时间。0.1.2 未将设备时间映射到 `occurredAt` 或 `clearedAt`。[设备报错投影](BambuErrors.cs)
+
+2026-12-11 的 X2D LAN 样本提供实际风扇编号、零档与模式控制清单。当日样本未见可用的 X、Y、Z 位置。2026-12-12 使用 0.1.2 测试包从 X2D 读到独立温区、不同风扇档位和两条持续上报的 HMS 记录。模式切换及告警解除仅有自动化验证。[实机只读记录](../../docs/versions/0.1.x-printer-routes.md#x2d-实机只读记录) · [自动化验证](../../docs/versions/0.1.x-printer-routes.md#012-自动化验证) · [X2D 只读验收](../../docs/versions/0.1.x-printer-routes.md#x2d-只读验收)
+
+### HMS 记录与界面显示
+
+0.1.2 保留设备上报的所有可解码 HMS 项。X2D 在纯局域网模式下的两份新完整报告中，仍包含两条机身面板未显示的记录。临时只读诊断发现两条记录各自的 `ts_unix` 和 `ts_boot` 均未变化。`ts_unix` 看起来是早于采样日的 14 位日历时间，未标注时区。采集时间不能用作故障发生时间，面板没有提示也不足以确认解除。
+
+两条码均收录在 [Studio 的 X2D 中文词表](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/resources/hms/hms_zh-cn_20P.json) 中，且 `intro` 为空。Studio 将这种条目标为内部项，词表加载成功后在 HMS 面板中隐藏。词表中查不到的码不会因此归为内部项。下列链接对应导入机型表所用的上游修订，机身固件的筛选规则尚未确认。[内部项判定](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/DeviceCore/DevHMSQuery.cpp#L266-L294) · [HMS 面板过滤](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/HMSPanel.cpp#L18-L39)
+
+### 同一设备的显示差异
+
+- 本次实测用的是 Studio 2.9.1.70。该版本[按长码去重后显示角标](https://github.com/bambulab/BambuStudio/blob/v02.09.01.70/src/slic3r/GUI/Monitor.cpp#L434-L451)，[详情跳过查询就绪且文案为空的条目](https://github.com/bambulab/BambuStudio/blob/v02.09.01.70/src/slic3r/GUI/HMSPanel.cpp#L205-L258)。实机角标为 2，详情为空。角标可对照数量，无法验证具体码值。OrcaSlicer 2.5.3 的 HMS 页也没有可见明细。
+- [Faber 的耗材槽](BambuHardware.cs)取 `tray_type` 作为基础材质。实机一槽为 `PLA`，同时上报了支撑料预设。Studio 会结合[预设与上报类型](https://github.com/bambulab/BambuStudio/blob/v02.09.01.70/src/slic3r/GUI/DeviceCore/DevFilaSystem.cpp#L1702-L1719)，按[支撑标记](https://github.com/bambulab/BambuStudio/blob/v02.09.01.70/src/libslic3r/PrintConfig.cpp#L9009-L9052)显示 `Sup.PLA`。0.1.2 的 `material` 未区分支撑用途。
+- [Studio 的舱灯图标](https://github.com/bambulab/BambuStudio/blob/v02.09.01.70/src/slic3r/GUI/StatusPanel.cpp#L4716-L4723)区分关闭与开启，[常亮和闪烁](https://github.com/bambulab/BambuStudio/blob/v02.09.01.70/src/slic3r/GUI/DeviceCore/DevLamp.h#L25-L26)都显示开启。设备页此次的灰色图标与 `chamber_light: off` 一致，不能据此核对工作灯。

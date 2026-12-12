@@ -43,6 +43,8 @@ class Moonraker(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
+        # Tell the client to open a new connection for the toolheads query after the list.
+        self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(data)
 
@@ -76,13 +78,20 @@ def smoke(cli, home, bundle):
             assert (status["layer"], status["totalLayers"], status["remainingMinutes"]) == (12, 24, None)
             assert (status["nozzleCelsius"], status["bedCelsius"]) == (210.5, 60)
             assert json.loads(run("printer", "status"))[0]["status"]["printerName"] == "desk"
-            details = json.loads(run("printer", "inspect", "--printerName", "desk"))
-            assert {s["section"]: s["coverage"] for s in details["sections"]} == {
-                "toolheads": "complete", "feeders": "unsupported"}
+            inspect = ("printer", "inspect", "--printerName", "desk")
+            discovery = json.loads(run(*inspect))
+            assert set(discovery) == {"observedAt", "availableSections", "availableSectionsCoverage"}
+            assert discovery["availableSections"] == ["status", "toolheads"]
+            assert discovery["availableSectionsCoverage"] == "complete"
+            details = json.loads(run(*inspect, "--section", "toolheads"))
+            assert set(details) == {"observedAt", "sections", "entities", "relations"}
+            assert details["sections"] == [{"section": "toolheads", "coverage": "complete"}]
             temperatures = {e["id"]: c["payload"]["celsius"] for e in details["entities"]
                             for c in e["components"] if c["type"] == "faber.temperature"}
             assert temperatures == {"extruder": 210.5, "extruder1": 185.0}
             assert {"from": "toolhead", "kind": "contains", "to": "extruder1"} in details["relations"]
+            feeders = json.loads(run(*inspect, "--section", "feeders"))
+            assert feeders["sections"] == [{"section": "feeders", "coverage": "unsupported"}]
             info_args = ("moonraker", "server-info", "--printerName", "desk")
             assert json.loads(run(*info_args)) == {
                 "klippyConnected": True, "klippyState": "ready",

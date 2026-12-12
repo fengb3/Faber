@@ -19,11 +19,12 @@ internal static class BambuLanReader
         string host, string deviceId, string accessCode, string[] sections, CancellationToken cancellationToken) =>
         ReadObservationAsync(host, deviceId, accessCode, 8883, PrinterRoots.Value, sections, cancellationToken);
 
+    // An injected client retains the read handlers. Use it for one read and dispose it in the caller.
     internal static Task<PrinterObservation> ReadObservationAsync(
         string host, string deviceId, string accessCode, int port, X509Certificate2Collection trustedRoots,
-        string[] sections, CancellationToken cancellationToken, TimeSpan? timeout = null) =>
+        string[] sections, CancellationToken cancellationToken, TimeSpan? timeout = null, IMqttClient? mqttClient = null) =>
         ReadAsync(host, deviceId, accessCode, port, trustedRoots, timeout,
-            sections.Contains("status", StringComparer.Ordinal), reports => reports.Observe(sections), cancellationToken);
+            sections.Contains("status", StringComparer.Ordinal), reports => reports.Observe(sections), cancellationToken, mqttClient);
 
     internal static Task<PrinterSnapshot> ReadAsync(
         string host, string deviceId, string accessCode, int port, X509Certificate2Collection trustedRoots,
@@ -34,7 +35,8 @@ internal static class BambuLanReader
     [SuppressMessage("Usage", "MA0054", Justification = "Keep broker-provided text and connection details out of user-visible MQTT exceptions.")]
     private static async Task<T> ReadAsync<T>(
         string host, string deviceId, string accessCode, int port, X509Certificate2Collection trustedRoots,
-        TimeSpan? timeout, bool requireState, Func<BambuReports, T> project, CancellationToken cancellationToken) where T : class
+        TimeSpan? timeout, bool requireState, Func<BambuReports, T> project, CancellationToken cancellationToken,
+        IMqttClient? mqttClient = null) where T : class
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (trustedRoots.Count == 0)
@@ -42,7 +44,8 @@ internal static class BambuLanReader
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(timeout ?? ReadTimeout);
-        using var client = new MqttClientFactory().CreateMqttClient();
+        using var ownedClient = mqttClient is null ? new MqttClientFactory().CreateMqttClient() : null;
+        var client = mqttClient ?? ownedClient!;
         var options = new MqttClientOptionsBuilder()
             .WithTcpServer(host, port)
             .WithTlsOptions(tls => tls.UseTls()
@@ -87,7 +90,7 @@ internal static class BambuLanReader
         CancellationToken deadline, CancellationToken cancellationToken) where T : class
     {
         var reportTopic = $"device/{deviceId}/report";
-        var reports = new BambuReports();
+        var reports = new BambuReports(deviceId);
         var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var fullReport = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         T? latest = null;
@@ -96,8 +99,8 @@ internal static class BambuLanReader
             if (message.ApplicationMessage.Topic != reportTopic || message.ApplicationMessage.Retain)
                 return Task.CompletedTask;
 
-            reports.Merge(message.ApplicationMessage.Payload, DateTimeOffset.UtcNow);
-            if (reports.Latest is not { } snapshot || (requireState && snapshot.State is null))
+            if (!reports.Merge(message.ApplicationMessage.Payload, DateTimeOffset.UtcNow)
+                || reports.Latest is not { } snapshot || (requireState && snapshot.State is null))
                 return Task.CompletedTask;
 
             // Store an immutable result. A later, incomplete pushall can replace

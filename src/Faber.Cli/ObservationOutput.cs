@@ -10,9 +10,11 @@ internal sealed record QueryError(string Code, string Message);
 internal sealed record FleetItem(string PrinterName, PrinterStatus? Status, QueryError? Error);
 internal sealed record ComponentOutput(string Type, int SchemaVersion, JsonElement Payload);
 internal sealed record EntityOutput(string Id, ComponentOutput[] Components);
+internal sealed record SectionDiscovery(string ObservedAt, string[] AvailableSections, string AvailableSectionsCoverage);
 internal sealed record Inspection(string ObservedAt, SectionResult[] Sections, EntityOutput[] Entities, PrinterRelation[] Relations);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true)]
+[JsonSerializable(typeof(SectionDiscovery))]
 [JsonSerializable(typeof(Inspection))]
 [JsonSerializable(typeof(FleetItem[]))]
 internal partial class ObservationJson : JsonSerializerContext;
@@ -53,13 +55,21 @@ internal static class ObservationOutput
         return new(component.Type, component.SchemaVersion, payload.RootElement.Clone());
     }
 
+    public static void Discover(PrinterObservation observation, IOutputFormatter formatter)
+    {
+        var result = new SectionDiscovery(observation.ObservedAt, observation.AvailableSections, observation.AvailableSectionsCoverage);
+        WriteInspection(JsonSerializer.Serialize(result, ObservationJson.Default.SectionDiscovery), formatter);
+    }
+
     public static void Inspect(PrinterObservation observation, IOutputFormatter formatter)
     {
         var result = new Inspection(observation.ObservedAt, observation.Sections, observation.Entities.Select(e =>
             new EntityOutput(e.Id, e.Components.Select(Expand).ToArray())).ToArray(), observation.Relations);
-        var json = JsonSerializer.Serialize(result, ObservationJson.Default.Inspection);
-        Console.WriteLine(formatter.Format == "markdown" ? $"\u0060\u0060\u0060json\n{json}\n\u0060\u0060\u0060" : json);
+        WriteInspection(JsonSerializer.Serialize(result, ObservationJson.Default.Inspection), formatter);
     }
+
+    private static void WriteInspection(string json, IOutputFormatter formatter) =>
+        Console.WriteLine(formatter.Format == "markdown" ? $"\u0060\u0060\u0060json\n{json}\n\u0060\u0060\u0060" : json);
 
     public static void Fleet(List<FleetItem> items, IOutputFormatter formatter)
     {
