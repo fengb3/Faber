@@ -40,3 +40,7 @@ PrinterObservation observation = snapshot.Build();
 镜头发现沿用 `ReadAsync`，详查 `cameras` 时在 `printer` 下添加 `cameras/<标识>` 实体和 `FaberComponents.Camera`。确认没有相机时省略发现项，单查返回空的完整范围。证据不足使用 `partial`，未实现查询使用 `unsupported`。
 
 可以在导出 `IPrinterDriver` 的同一清单用相同键导出 `IPrinterWatchDriver` 或 `IPrinterCameraDriver`。前者在同一作用域串行返回初始观测和后续变化，范围为 `status`、`temperatures`、`errors`。后者按完整镜头实体 ID 截图或播放，传入 `null` 时由驱动选择。驱动应在本次操作中重新核实能力，禁止回退到用户没有选择的其他镜头。
+
+未实现持续监看时，宿主轮询 `ReadAsync`，一次请求 `status`、`temperatures`、`errors`，未支持的范围要逐项标为 `unsupported`。持续会话需要释放连接时，先用 `AddScoped` 注册实现，再通过 `ExportScoped` 从相同作用域解析该实例。
+
+相机驱动的 `SnapshotAsync` 返回 `CameraSnapshot`，包含实际镜头的完整 ID、带偏移量的 `DateTimeOffset` 往返格式时间和 Base64 JPEG（解码后最多 8 MiB）。宿主负责写文件。`LiveAsync` 在播放器关闭后完成。仅支持查询的驱动仍可返回镜头详情，两个操作字段均设为 `false` 并说明原因。

@@ -47,3 +47,12 @@ python -B scripts/import_bambu_models.py "path/to/BambuStudio/resources/printers
 - 本次实测用的是 Studio 2.9.1.70。该版本[按长码去重后显示角标](https://github.com/bambulab/BambuStudio/blob/v02.09.01.70/src/slic3r/GUI/Monitor.cpp#L434-L451)，[详情跳过查询就绪且文案为空的条目](https://github.com/bambulab/BambuStudio/blob/v02.09.01.70/src/slic3r/GUI/HMSPanel.cpp#L205-L258)。实机角标为 2，详情为空。角标可对照数量，无法验证具体码值。OrcaSlicer 2.5.3 的 HMS 页也没有可见明细。
 - [Faber 的耗材槽](BambuHardware.cs)取 `tray_type` 作为基础材质。实机一槽为 `PLA`，同时上报了支撑料预设。Studio 会结合[预设与上报类型](https://github.com/bambulab/BambuStudio/blob/v02.09.01.70/src/slic3r/GUI/DeviceCore/DevFilaSystem.cpp#L1702-L1719)，按[支撑标记](https://github.com/bambulab/BambuStudio/blob/v02.09.01.70/src/libslic3r/PrintConfig.cpp#L9009-L9052)显示 `Sup.PLA`。0.1.2 的 `material` 未区分支撑用途。
 - [Studio 的舱灯图标](https://github.com/bambulab/BambuStudio/blob/v02.09.01.70/src/slic3r/GUI/StatusPanel.cpp#L4716-L4723)区分关闭与开启，[常亮和闪烁](https://github.com/bambulab/BambuStudio/blob/v02.09.01.70/src/slic3r/GUI/DeviceCore/DevLamp.h#L25-L26)都显示开启。设备页此次的灰色图标与 `chamber_light: off` 一致，不能据此核对工作灯。
+
+## 0.1.3 X2D 相机与监看
+
+2026-12-13，Windows x64 原生测试包 `f0f0eda`，一台 X2D。固件版本未在面板核对。以下是本次连接的结果，其他机型和固件需单独核实。
+
+- 默认发现包含 `cameras`。单查识别出当前源 `cameras/default`，清单为 `partial`，无可核对的数字 ID。实测截图为 1920 × 1080，该尺寸来自 JPEG 文件，单查中的 `resolution` 仍为 `null`。
+- 设备的 MQTT 和 RTSPS 端口出示相同叶证书，序列号匹配。RTSPS 仅出示叶证书，单用内置根无法构建完整链。驱动从本次已验证的 MQTT 连接复制中间证书到 `ExtraStore`，根信任仍限定为内置拓竹根，继续校验序列号。回环另测了错误根和错误序列号。
+- 本机取流使用 TCP 322、TLS、RTSP Digest 和 H.264 交错传输。设备的 `Content-Base` 省略了 RTSPS 标准端口，驱动保持已登记主机和原 TLS 连接。旧式挑战未声明算法时省略响应中的算法字段，兼容[只解析带引号参数的 live555 实现](https://github.com/rgaufman/live555/blob/master/liveMedia/RTSPServer.cpp#L1003-L1055)。保活和 RTCP 接收报告参考[公开客户端实现](https://github.com/ClusterM/open-bamboo-networking/blob/master/stubs/rtsp_client.cpp#L1-L22)，未在真机上单独禁用保活做对比。
+- 实况关闭、编号冲突、切换镜头和断连由回环模拟。打印过程中真机持续上报两条 HMS。解除、重复与再次出现用模拟报告核对。详见[版本验收记录](../../docs/versions/0.1.x-printer-routes.md#v013)。
