@@ -70,15 +70,23 @@ internal partial class PrinterCommands(PrinterRegistry registry, IOutputFormatte
         return items.Any(i => i.Error is not null) ? 1 : 0;
     }
 
-    /// <summary>读取驱动观测到的部件和组件。</summary>
+    /// <summary>列出当前打印机可查询的范围，或读取一个指定范围的详情。</summary>
     /// <param name="printername">已登记的打印机别名。</param>
-    /// <param name="section">只查询指定范围。默认查询 toolheads 和 feeders。</param>
+    /// <param name="section">只查询指定范围。省略时列出当前打印机可查询的范围。</param>
     [Command("inspect"), CommandFilter<PrinterNameFilter>]
     public async Task Inspect(string printername, CancellationToken cancellationToken, string section = "")
     {
         var printer = registry.Get(printername);
-        var observation = await Read(printer, section.Length == 0 ? ["toolheads", "feeders"] : [section], cancellationToken);
-        ObservationOutput.Inspect(observation, output);
+        if (section.Length == 0)
+        {
+            var discovery = await Read(printer, [], cancellationToken);
+            ObservationOutput.Discover(discovery, output);
+        }
+        else
+        {
+            var observation = await Read(printer, [section], cancellationToken);
+            ObservationOutput.Inspect(observation, output);
+        }
     }
 
     private async Task<PrinterObservation> Read(RegisteredPrinter printer, string[] sections, CancellationToken token)

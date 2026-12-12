@@ -47,10 +47,11 @@ public sealed class MoonrakerDriver(ICurrentPrinter current) : IPrinterDriver
     {
         cancellationToken.ThrowIfCancellationRequested();
         var endpoint = GetBaseAddress(current.GetTarget(DriverKey).Connection.Host);
+        bool discovery = request.Sections.Length == 0;
         bool status = request.Sections.Contains("status", StringComparer.Ordinal);
         bool toolheads = request.Sections.Contains("toolheads", StringComparer.Ordinal);
         MoonrakerToolheads? inventory = null;
-        if (toolheads)
+        if (discovery || toolheads)
         {
             using var response = await GetAsync(endpoint, "printer/objects/list", cancellationToken);
             inventory = MoonrakerToolheads.Parse(response.RootElement);
@@ -59,10 +60,14 @@ public sealed class MoonrakerDriver(ICurrentPrinter current) : IPrinterDriver
         var fields = new List<string>();
         if (status)
             fields.Add(StatusFields);
-        inventory?.AddQueryFields(fields, status);
+        if (toolheads)
+            inventory!.AddQueryFields(fields, status);
         using var reading = fields.Count == 0 ? null
             : await GetAsync(endpoint, Query + string.Join('&', fields), cancellationToken);
         var snapshot = new SnapshotBuilder(DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+        if (discovery)
+            snapshot.SetAvailableSections(["status", "toolheads"], "complete");
+
         foreach (string section in request.Sections.Distinct(StringComparer.Ordinal))
         {
             switch (section)

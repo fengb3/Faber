@@ -11,7 +11,7 @@
     <ToolPackageRuntimeIdentifiers>win-x64;linux-x64;osx-arm64</ToolPackageRuntimeIdentifiers>
     <PackageId>Faber.Cli</PackageId>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <Version>0.1.1</Version>
+    <Version>0.1.2</Version>
     <Description>登记 3D 打印机，通过局域网查询拓竹和 Klipper 打印状态。</Description>
     <SuperCliInstallSkill>false</SuperCliInstallSkill>
   </PropertyGroup>

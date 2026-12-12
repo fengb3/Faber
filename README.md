@@ -1,6 +1,6 @@
 # Faber CLI
 
-Faber CLI 0.1.1 可以在本机登记 3D 打印机，通过局域网单次读取状态和部件信息。每个平台的安装包均附带拓竹 LAN 和 Klipper / Moonraker 两个驱动，也可以安装第三方驱动。
+Faber CLI 0.1.2 可以在本机登记 3D 打印机，通过局域网单次读取状态和部件信息。每个平台的安装包均附带拓竹 LAN 和 Klipper / Moonraker 两个驱动，也可以安装第三方驱动。
 
 ## 从源码运行
 
@@ -40,9 +40,11 @@ Moonraker 会在 Klipper 上报层数和温度时填充相应字段。剩余时�
 
 省略设备名时，`faber printer status` 按别名返回所有登记，每项包含 `printerName`、`status` 和 `error`。没有登记时返回 `[]`。全部成功返回 0，有设备失败仍输出其余设备的结果，并返回 1。
 
-要看单个喷嘴温度、AMS 槽位或材料，运行 `faber printer inspect --printerName home`。在输出的 `sections` 中，`complete` 表示已取得该范围的清单，`partial` 表示本次只确认了部分信息，`unsupported` 表示驱动无法提供该范围。拓竹用户也可以用 `faber bambu ams list --printerName home --output markdown` 直接查看供料器。
+运行 `faber printer inspect --printerName home` 查看当前设备的可查范围。输出包含采集时间 `observedAt`、清单 `availableSections` 和清单完整性 `availableSectionsCoverage`。清单为 `partial` 时仍有可能漏项。
 
-## 0.1.1 可用命令
+要查看喷嘴温度，加上 `--section toolheads`。要查看 AMS 槽位或材料，使用 `--section feeders`。详情输出包含 `observedAt`、`sections`、`entities` 和 `relations`。范围标为 `complete` 表示本次取得该范围的清单或摘要，`partial` 表示只确认了部分信息，`unsupported` 表示驱动无法提供该范围。拓竹用户也可以用 `faber bambu ams list --printerName home --output markdown` 直接查看供料器。
+
+## 0.1.2 可用命令
 
 | 命令 | 用途 |
 |---|---|
@@ -56,7 +58,7 @@ Moonraker 会在 Klipper 上报层数和温度时填充相应字段。剩余时�
 | `printer remove --printerName bench` | 清除该设备已保存的凭据并删除本机登记 |
 | `printer status --printerName home` | 认证并读取当前状态 |
 | `printer status` | 逐台查询登记，返回各自的状态或错误。任一台失败时，仍输出其他设备的结果，并返回非零退出码 |
-| `printer inspect --printerName home [--section toolheads]` | 查看观测到的部件、关系和范围完整性，默认查询 `toolheads` 和 `feeders` |
+| `printer inspect --printerName home [--section toolheads]` | 列出当前设备可查的范围。使用 `--section` 查看一个范围的详情 |
 | `bambu ams list --printerName home` | 读取拓竹打印机报告的 AMS 和槽位 |
 | `moonraker server-info --printerName klipper` | 读取 Moonraker 版本和 Klipper 连接状态 |
 
@@ -67,6 +69,8 @@ Moonraker 会在 Klipper 上报层数和温度时填充相应字段。剩余时�
 访问码和 API Key 单独保存在登记目录的 `credentials.json` 中，以设备登记 ID 为键。Faber 创建文件时将读写权限限制为当前用户。文件内容是明文，备份和分享时应将它视为密码文件。改别名会沿用原凭据，移除登记会删除对应的凭据。
 
 从 0.1.0 升级时，原有打印机登记可继续使用。脚本中的 `printer add --driver bambu --via lan` 改为 `printer register bambu`，Moonraker 改为 `printer register moonraker`。保留别名和地址参数。此前将访问码保存在系统凭据库中的用户，可用 `printer auth set --printerName <别名>` 补录一次。
+
+从 0.1.1 升级时，原先从默认 `printer inspect` 输出读取 `entities` 的脚本要加上 `--section toolheads` 或 `--section feeders`，按需分别查询。已有登记和凭据可继续使用。
 
 状态查询会验证拓竹的设备证书和机身序列号，并通过 MQTT 请求一份状态报告。证书来自 [Bambu Studio 的打印机 CA 集合](https://github.com/bambulab/BambuStudio/blob/master/resources/cert/printer.cer)。
 
@@ -79,7 +83,7 @@ Moonraker 会在 Klipper 上报层数和温度时填充相应字段。剩余时�
 ```powershell
 dotnet test tests/Faber.Tests
 python -B scripts/publish_bundle.py --rid win-x64 --verify
-dotnet tool install Faber.Cli --version 0.1.1 --framework net10.0 --add-source ./artifacts/release/win-x64/packages --tool-path ./artifacts/tools
+dotnet tool install Faber.Cli --version 0.1.2 --framework net10.0 --add-source ./artifacts/release/win-x64/packages --tool-path ./artifacts/tools
 .\artifacts\tools\faber printer --help
 ```
 
@@ -91,9 +95,11 @@ dotnet tool install Faber.Cli --version 0.1.1 --framework net10.0 --add-source .
 
 运行 `faber printer register --help` 可查看已安装插件提供的登记命令，运行 `faber --help` 可查看品牌命令。通用查询仍使用 `faber printer status --printerName <别名>`。更新或卸载时退出 Faber，替换或移除整个插件目录。插件缺失期间可以 `list`、`info`、`rename` 或 `remove` 原登记，装回兼容插件即可恢复查询。同一驱动 key 或命令不能在用户目录和随包目录中重复安装。
 
+升级到 0.1.2 前，将每个现用的第三方插件目录整体移出 `plugins/`。服务指纹随 SDK 更新。用 Faber.Sdk 0.1.2 为目标 RID 重新发布后，把新版原生库、清单与随附依赖作为一整套装回原插件位置。
+
 ### 编写驱动
 
-插件项目面向 `net10.0`，设置 `PublishAot=true`，引用 `Faber.Sdk` 0.1.1 和 `SuperCli.PluginSdk` 0.2.2。实现 `IPrinterDriver` 后，在 `SuperCli.PluginServices.Configure` 中注册客户端。以下代码用 `AcmeDriver` 演示 `acme/lan` 的按设备作用域注册。
+插件项目面向 `net10.0`，设置 `PublishAot=true`，引用 `Faber.Sdk` 0.1.2 和 `SuperCli.PluginSdk` 0.2.2。实现 `IPrinterDriver` 后，在 `SuperCli.PluginServices.Configure` 中注册客户端。以下代码用 `AcmeDriver` 演示 `acme/lan` 的按设备作用域注册。
 
 ```csharp
 services.ImportService<ICurrentPrinter>();

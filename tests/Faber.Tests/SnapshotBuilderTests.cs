@@ -9,6 +9,47 @@ public sealed class SnapshotBuilderTests
     private const string ObservedAt = "2026-12-09T08:17:23.1234567+08:00";
 
     [Fact]
+    public void AvailableSectionsAreIndependentAcrossInputsAndSnapshots()
+    {
+        var snapshot = new SnapshotBuilder(ObservedAt);
+        var original = snapshot.Build();
+        Assert.Empty(original.AvailableSections);
+        Assert.Equal("partial", original.AvailableSectionsCoverage);
+
+        string[] sections = ["status", "Status", " acme.chamber "];
+        snapshot.SetAvailableSections(sections, "complete");
+        sections[0] = "external change";
+        var first = snapshot.Build();
+        Assert.Equal(["status", "Status", " acme.chamber "], first.AvailableSections);
+        Assert.Equal("complete", first.AvailableSectionsCoverage);
+
+        first.AvailableSections[1] = "snapshot change";
+        Assert.Equal(["status", "Status", " acme.chamber "], snapshot.Build().AvailableSections);
+        snapshot.SetAvailableSections([], "complete");
+        var empty = snapshot.Build();
+        Assert.Empty(empty.AvailableSections);
+        Assert.Equal("complete", empty.AvailableSectionsCoverage);
+        Assert.Equal("partial", original.AvailableSectionsCoverage);
+    }
+
+    [Theory]
+    [InlineData(null, "complete")]
+    [InlineData(new[] { "" }, "complete")]
+    [InlineData(new[] { " " }, "partial")]
+    [InlineData(new[] { "status", "status" }, "complete")]
+    [InlineData(new[] { "status" }, "unsupported")]
+    [InlineData(new[] { "status" }, "Complete")]
+    public void RejectsInvalidAvailableSectionsWithoutChangingThePreviousList(string[]? sections, string coverage)
+    {
+        var snapshot = new SnapshotBuilder(ObservedAt);
+        snapshot.SetAvailableSections(["status"], "complete");
+        Assert.ThrowsAny<ArgumentException>(() => snapshot.SetAvailableSections(sections!, coverage));
+        var observation = snapshot.Build();
+        Assert.Equal(["status"], observation.AvailableSections);
+        Assert.Equal("complete", observation.AvailableSectionsCoverage);
+    }
+
+    [Fact]
     public void BuildReturnsStableEntityIdsAndExplicitRelations()
     {
         var snapshot = new SnapshotBuilder(ObservedAt);

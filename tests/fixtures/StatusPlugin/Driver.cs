@@ -44,6 +44,9 @@ internal sealed class StatusDriver(ICurrentPrinter current) : IPrinterDriver, ID
             return Task.FromResult(new PrinterObservation(DateTimeOffset.UnixEpoch.ToString("O"),
                 [new("status", "complete")], [null!], []));
         var snapshot = new SnapshotBuilder(DateTimeOffset.UtcNow.ToString("O"));
+        if (request.Sections.Length == 0)
+            snapshot.SetAvailableSections(["status", "fixture.channel"], "complete");
+
         foreach (var section in request.Sections)
         {
             if (section == "status")

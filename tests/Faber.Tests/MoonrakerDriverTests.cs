@@ -10,6 +10,30 @@ namespace Faber.Tests;
 public sealed class MoonrakerDriverTests
 {
     [Fact]
+    public async Task DiscoveryOnlyListsObjects()
+    {
+        using var http = new LoopbackMoonraker();
+        var client = new MoonrakerDriver(new CurrentPrinter(http.Host, null));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var read = client.ReadAsync(new([]), deadline.Token);
+        Assert.False(read.IsCompletedSuccessfully, "Discovery finished before requesting the object list.");
+        var request = await http.Reply("""
+            {"result":{"objects":["toolhead","extruder","heater_bed","print_stats"]}}
+            """, deadline.Token);
+        Assert.StartsWith("GET /printer/objects/list ", request[0]);
+        Assert.DoesNotContain(request, line => line.StartsWith("X-Api-Key:", StringComparison.OrdinalIgnoreCase));
+
+        var result = await read;
+        Assert.Equal(["status", "toolheads"], result.AvailableSections);
+        Assert.Equal("complete", result.AvailableSectionsCoverage);
+        Assert.Empty(result.Sections);
+        Assert.Empty(result.Relations);
+        var root = Assert.Single(result.Entities);
+        Assert.Equal("printer", root.Id);
+        Assert.Empty(root.Components);
+    }
+
+    [Fact]
     public async Task CombinedReadDiscoversConfiguredExtrudersAndTakesOneSetOfReadings()
     {
         using var http = new LoopbackMoonraker();
@@ -78,8 +102,9 @@ public sealed class MoonrakerDriverTests
     public async Task UnsupportedSectionsNeedNeitherNetworkNorCredential()
     {
         var client = new MoonrakerDriver(new CurrentPrinter("127.0.0.1:1", null, AllowCredential: false));
-        var observation = await client.ReadAsync(new(["feeders", "vendor.unknown"]), CancellationToken.None);
-        Assert.Equal([new("feeders", "unsupported"), new("vendor.unknown", "unsupported")], observation.Sections);
+        string[] sections = ["feeders", "temperatures", "fans", "chamber", "lights", "motion", "errors", "vendor.unknown"];
+        var observation = await client.ReadAsync(new(sections), CancellationToken.None);
+        Assert.Equal(sections.Select(section => new SectionResult(section, "unsupported")), observation.Sections);
         Assert.Equal("printer", Assert.Single(observation.Entities).Id);
     }
 
@@ -100,13 +125,15 @@ public sealed class MoonrakerDriverTests
         Assert.Equal(same, a.CredentialEndpoint == b.CredentialEndpoint);
     }
 
-    [Fact]
-    public async Task InvalidDiscoveryDoesNotClaimACompleteEmptyInventory()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InvalidDiscoveryDoesNotClaimACompleteEmptyInventory(bool discoverSections)
     {
         using var http = new LoopbackMoonraker();
         var client = new MoonrakerDriver(new CurrentPrinter(http.Host, null));
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var read = client.ReadAsync(new(["toolheads"]), deadline.Token);
+        var read = client.ReadAsync(new(discoverSections ? [] : ["toolheads"]), deadline.Token);
         await http.Reply("""{"result":{}}""", deadline.Token);
         await Assert.ThrowsAsync<IOException>(() => read);
     }

@@ -1,6 +1,6 @@
 namespace Faber.Sdk;
 
-/// <summary>The distinct sections requested in one observation.</summary>
+/// <summary>The distinct sections requested in one observation. An empty list requests discovery only.</summary>
 public sealed record PrinterReadRequest(string[] Sections);
 
 /// <summary>One observation of a printer and its requested components.</summary>
@@ -12,7 +12,14 @@ public sealed record PrinterObservation(
     string ObservedAt,
     SectionResult[] Sections,
     PrinterEntity[] Entities,
-    PrinterRelation[] Relations);
+    PrinterRelation[] Relations)
+{
+    /// <summary>The queryable sections discovered for the current printer.</summary>
+    public string[] AvailableSections { get; init; } = [];
+
+    /// <summary>Whether the discovery list is complete or partial.</summary>
+    public string AvailableSectionsCoverage { get; init; } = "partial";
+}
 
 /// <summary>Coverage is complete, partial, or unsupported for a requested section.</summary>
 public sealed record SectionResult(string Section, string Coverage);
