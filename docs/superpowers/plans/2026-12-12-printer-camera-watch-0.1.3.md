@@ -1,0 +1,90 @@
+# Faber 0.1.3 · 相机与持续监看实施计划
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**目标**　用已登记的别名发现本机可读镜头、保存一张新 JPEG、观看实况，以及单独监看状态、温度和告警。
+
+**架构**　保留单查接口，按驱动键增加两个可选服务。宿主绑定打印机、校验输出、保存文件。拓竹驱动维护 MQTT 会话，完成 RTSPS 取流并通过管道使用本机 FFmpeg 或 ffplay。
+
+**技术栈**　.NET SDK 10.0.405 或后续 10.0 版本、Native AOT、SuperCli 0.2.2、MQTTnet 5.2.0.1603、System.Text.Json 源生成、xUnit、Python 3。
+
+**设计依据**　[0.1.3 设计提案](../specs/2026-12-12-printer-camera-watch-0.1.3-design.md)与[系列验收](../../versions/0.1.x-printer-routes.md#v013)。待用户审阅后执行，当前未实现。
+
+## 全局约束
+
+- 在 `codex/printer-routes-0.1.3` 的独立工作树开发。只提交任务涉及的文件，每次提交后 `git push` 同步到 [WIP PR #6](https://github.com/fengb3/Faber/pull/6)。评审期间保持目标版本 0.1.3。每项完成后再勾选。
+- 使用中文帮助与错误，保留 `--printerName`、现有登记格式、单查与凭据脱敏。只读，测试使用隔离 `FABER_HOME`、假凭据和回环服务。截图、原始地址、序列号和认证数据不得进入仓库或 PR。
+- 下文 CLI、SDK、Bambu 分别指 `src/Faber.Cli/`、`src/Faber.Sdk/`、`src/Faber.Drivers.Bambu/`。测试类位于 `tests/Faber.Tests/<类名>.cs`。每项先运行新增测试确认预期的失败，最小实现后重跑该组至全绿。单类命令为 `dotnet test tests/Faber.Tests -c Release -p:FaberBuildPlugins=false --filter "FullyQualifiedName~类名"`。涉及原生插件的测试去掉 `-p:FaberBuildPlugins=false`。
+
+## 重点复查
+
+1. 跨清单冒用其他驱动的键时，宿主应在解析服务和发放凭据前拒绝加载。原生插件仍须来自可信来源。
+2. 两条 HMS 先后出现、重排、部分损坏再解除时，不丢事件、不误报。
+3. 设备清单与当前镜头冲突，或取流前切换了镜头时，不交付错误镜头的照片。
+4. 分片丢失、交错数据抢在 PLAY 响应前到达或握手超时，不交付损坏帧。
+5. 子进程阻塞、窗口先退出、并发创建目标文件及 Ctrl+C 均需正确收尾。
+
+---
+
+### 1. 可选驱动契约与作用域
+
+- [ ] 扩展 `PluginDirectoryTests`、`PrinterScopeTests`。在 `RejectsForeignCapability` 中断言 `Assert.Throws<InvalidOperationException>`，覆盖跨清单、重复和无主导出。纯单查驱动应有 `Assert.Null(camera)`。取消与清理同时失败时断言保留调用者令牌，异常隐藏假访问码。运行这两类测试。
+- [ ] 在 SDK 新增 `IPrinterWatchDriver.cs` 的 `Task<PrinterObservation> NextAsync(CancellationToken token)` 和 `IPrinterCameraDriver.cs` 的 `Task<CameraList> ListAsync(CancellationToken token)`、`Task<CameraSnapshot> SnapshotAsync(string cameraId, CancellationToken token)`、`Task LiveAsync(string cameraId, CancellationToken token)`。
+- [ ] 用公开记录类型定义 `CameraList(string ObservedAt, string Coverage, PrinterCamera[] Cameras)`、`PrinterCamera(string Id, bool Current, bool Snapshot, bool Live, string? Reason)`、`CameraSnapshot(string CameraId, string ObservedAt, string JpegBase64)`。时间一律带偏移，采用 `O` 格式。
+- [ ] 修改 CLI 的 `DriverCatalog.cs`、`PrinterApplication.cs`、`PrinterDrivers.cs`。同一清单内先收集主驱动，再校验可选服务。导入可选接口，按键解析，禁止将原生代理强制转换为另一接口。把 `PrinterCommands.cs` 的作用域逻辑抽到 `PrinterSession.cs`，统一绑定、异常脱敏和异步释放。
+- [ ] 同步 `src/` 下 CLI、SDK、两个驱动的项目版本、`tests/fixtures/StatusPlugin/StatusPlugin.csproj` 的 SDK 版本、`README.md` 安装示例和 SDK 的 `README.md`。跑上述测试、`InspectionTests` 及严格构建。通过后提交 `✨ Add optional watch and camera driver contracts`。
+
+### 2. 前台监看与无相机设备
+
+- [ ] 新建 `PrinterWatchTests`，用可控时间和模拟驱动依次返回进度 10、10、11。断言 `Assert.Equal([10, 11], progress)`，每行可单独解析，首行无需等待。检查缺失别名、轮询间隔、读取不重叠、每帧校验、Markdown、取消、断连、读取异常与清理失败。运行该类。
+- [ ] 在 CLI 的 `PrinterCommands.cs` 添加 `Watch(string printername, CancellationToken cancellationToken)`，新建 `PrinterWatch.cs`。一次绑定，串行等待 `NextAsync`。没有对应导出时按 `["status","temperatures","errors"]` 调用 `ReadAsync`，每次结束后等待 2 秒，比较轮询结果时忽略顶层时间，按实体、组件及关系的标识整理顺序，比较内容与覆盖度。
+- [ ] 复用 `ObservationValidation.cs`、`ObservationOutput.cs` 的校验和详情投影。JSON 逐行输出完整观测并刷新，Markdown 先显示摘要。扩展 `MoonrakerDriverTests` 与 `CliTests`，断言额外两项均为 `unsupported`，无媒体工具仍可读状态。重跑本组，提交 `✨ Watch printer observations in the foreground`。
+
+### 3. 拓竹连续报告与告警
+
+- [ ] 扩展 `BrokerPrinter.cs`，公开只读 `ConnectCount` 和 `RequestCount` 计数。新建 `BambuWatchTests`，依次投递保留消息、有效状态、HMS A/B、B/A、坏行、仅 A、空表、再次 A。断言 `Assert.Equal(1, broker.ConnectCount)` 和 `Assert.Equal(1, broker.RequestCount)`，重排无输出，坏行不解除，后续有效清单依次解除 B、A。覆盖其他主题、无关回执、仅部件温度改变、仅 HMS 首帧、静默、队列满、首帧超时、取消与断线。运行该类。
+- [ ] 在 Bambu 的 `BambuLanReader.cs` 复用证书、连接选项、订阅与请求逻辑，保留单查超时语义。新建 `BambuWatch.cs` 实现作用域级 `NextAsync` 和 `IAsyncDisposable`，在 `PluginServices.cs` 按 `bambu/lan` 导出。过滤非目标、保留消息与无关回执。首帧超时 20 秒，变化队列容量 64，满时显式失败。
+- [ ] 通过 `BambuReports.cs`、`BambuErrors.cs` 的合并结果比较任务、各温区、覆盖和各来源的活动及解除身份集合。明确区分 `unknown`、`active` 和 `clear`，保留原始观测时间。运行本组、`BrokerReaderTests`、`BambuErrorsTests`、`BambuTemperatureTests`，通过后提交 `✨ Stream Bambu telemetry and alarm changes over one MQTT session`。
+
+### 4. 镜头发现与命令选择
+
+- [ ] 新建 `CameraCommandTests` 与 `BambuCameraTests`。覆盖无驱动能力、确认空表、部分空表、仅 `ipcam`、实况关闭、无编号、清单冲突以及未知 ID。用 `Assert.False(singleWithoutCurrent.Live)` 固定单编号缺当前项的行为。给出 `[4,5]` 且当前为 4 时，显式指定 5 应拒绝且无切镜头请求。运行两类测试。
+- [ ] CLI 在 `PrinterCommands.cs` 的 `printer` 组下增加 `camera`，新建 `CameraSelection.cs` 校验时间、覆盖度、唯一 ID 和当前项。实现 `List(string printername, CancellationToken cancellationToken)`，按设计输出。所有新命令应用 `PrinterNameFilter`，用 `CliTests` 检查帮助和缺参。
+- [ ] 在 Bambu 新建 `BambuCameraState.cs`、`BambuCameraSession.cs`，从 `BambuLanReader.cs` 复用连接与订阅。按设计解析 `print.ipcam`，通过 `Task<CameraList> ListAsync(CancellationToken token)` 返回当前清单。只接受已登记目标，绝不使用报告中的主机和凭据。复用 20 秒发现期限，在取流前与执行中区分增量遗漏、切换、完整报告重置和断连。这里先测内部会话，完整能力在第 7 项导出。
+- [ ] 回环验证只发布一次 `pushall`，实况源失效应取消媒体读取，普通状态增量不会中断。重跑本组、`BambuDiscoveryTests` 和 `BambuLanReportsTests`。提交 `✨ Discover current printer cameras and validate selection`。
+
+### 5. RTSPS 认证与会话
+
+- [ ] 新建测试端 `RtspPrinter.cs` 和 `BambuRtspTests`。复用 `BrokerPrinter.cs` 的测试证书签发逻辑。模拟证书不匹配、认证挑战、错误凭据、错误 CSeq、跨主机控制地址、超长响应和提前抵达的 RTP。断言 `Assert.Equal(1, server.AuthenticatedDescribeCount)`，凭据不在请求地址和异常中。运行该类。
+- [ ] Bambu 新建 `BambuRtspSession.cs`、`RtspMessages.cs`、`RtspDigest.cs`。用登记主机、序列号和内置根建立 TLS，固定 322 端口与 `/streaming/live/1`。实现设计约定的握手，只在已验证设备证书的同一连接内回应 Digest 挑战，支持无 qop 及 `auth`。若固件要求 MD5，仅在协议计算处说明分析器例外。
+- [ ] 限定响应头 32 KiB、SDP 256 KiB。读取 H.264 视频轨道和协商的 TCP 交错通道，确认 PLAY 成功后才转交缓存的早到数据，分离 RTCP、保活响应与 RTP。以 `Task<byte[]> ReadRtpAsync(CancellationToken token)` 返回单个视频 RTP 包。握手、读取、保活和释放共用受控生命周期。用假时钟覆盖握手超时和播放中断，重跑测试。提交 `✨ Open authenticated Bambu camera sessions over TLS`。
+
+### 6. H.264 重组与本机媒体工具
+
+- [ ] 新建 `H264FramesTests`、`CameraMediaTests`。用小型合成包逐字节比较单包、STAP-A、FU-A 的 Annex B 结果。覆盖序号回绕、丢包、截断、超限、SPS/PPS 缺失与下一关键帧恢复。断言 `Assert.Null(incompleteFrame)`。模拟工具未安装、stderr 堵塞、进程先退出、解码挂起、非 JPEG 返回和取消。运行两类测试。
+- [ ] Bambu 新建 `H264Frames.cs`，以 `VideoFrame? Push(byte[] packet, DateTimeOffset receivedAt)` 交付完整帧，记录帧数据、关键帧标记和接收时间。限定单帧 8 MiB，损坏时重新同步。首个关键帧和后续无有效帧的超时均为 20 秒。
+- [ ] Bambu 新建 `CameraMedia.cs`，提供 `Task<byte[]> DecodeAsync(VideoFrame frame, CancellationToken token)` 和 `Task PlayAsync(IAsyncEnumerable<VideoFrame> frames, CancellationToken token)`。异步枚举仅用于驱动内部。从 PATH 中的绝对目录解析工具，禁用 shell，排除凭据与 FFREPORT。以 `ffmpeg -nostdin -hide_banner -loglevel error -f h264 -i pipe:0 -frames:v 1 -c:v mjpeg -f image2pipe pipe:1` 和 `ffplay -hide_banner -loglevel error -autoexit -f h264 -i pipe:0` 为测试基准。截图仅写入当前关键帧，关闭输入，最多 10 秒取得单张 8 MiB 以内 JPEG。播放期间同时等待窗口和媒体管道。
+- [ ] 检查进程参数及环境不存在假访问码、媒体地址和报告文件设置。模拟卡死与断流，断言进程退出、读写任务完成。重跑本组，提交 `✨ Decode fresh camera frames and play H.264 through local tools`。
+
+### 7. 截图落盘与前台实况
+
+- [ ] 在 `CameraCommandTests`、`BambuCameraTests` 增加完整调用用例，验证截图 ID、时间与落盘字节。设置旧文件后断言 `Assert.Equal(original, File.ReadAllBytes(path))`。测试畸形 Base64、超大返回、错误 ID、竞争创建、写入失败、切换镜头、用户关窗及断流。运行本组。
+- [ ] 新建 Bambu 的 `BambuCameraDriver.cs`，实现第 1 项的接口并在 `PluginServices.cs` 导出。连接第 4 至 6 项。保留相机 MQTT 订阅，来源失效时取消取流并区分外部取消。返回 JPEG 前复核来源，实况正常关闭返回成功。
+- [ ] 在 CLI 的 `PrinterCommands.cs` 添加 `snapshot`、`live`，两者接受可选 `--camera`。新建 `CameraSnapshotFile.cs` 处理必填 `--save`、类型与大小、同目录临时文件和禁止覆盖的改名。取图失败或取消不输出成功结果。重跑本组与 `CliTests`，提交 `✨ Save printer snapshots and open live camera views`。
+
+### 8. 原生包与本地验收
+
+- [ ] 扩展 `scripts/smoke_bundle.py`、`tests/fixtures/StatusPlugin/Driver.cs`、`tests/plugins/third_party_smoke.py`，用纯单查驱动验证降级与无相机提示，用测试插件验证原生代理的相机清单、截图和连续两次观测后断连。先确认新断言失败再补测试插件，逐行解析 JSON，所有进程测试设置超时。另用 0.1.2 的原生单查插件验证兼容性。提交 `✅ Exercise camera and watch services across native plugins`。
+- [ ] 运行下列命令。要求严格构建零警告、全部测试通过，确认原生主包、.NET tool、随包两驱动与使用本次 SDK 的插件可用。记录平台和提交号。
+
+```powershell
+dotnet build Faber.slnx -c Release -warnaserror -p:FaberBuildPlugins=false -p:FaberStrictBuild=true
+dotnet test tests/Faber.Tests
+python -B -m unittest discover -s tests/release -v
+$env:FaberStrictBuild = 'true'
+python -B scripts/publish_bundle.py --rid win-x64 --verify
+```
+
+- [ ] 核对 `ffmpeg -version` 和 `ffplay -version`，用合成 H.264 片段验证工具实际解码与窗口退出。使用原生测试包按[系列计划](../../versions/0.1.x-printer-routes.md#v013)对照 X2D。现场由操作者通过面板切换舱灯，记录两张新帧和实况变化。正常打印中核对进度或温度，回放告警出现、解除与断连。未执行项保持待验。
+- [ ] 更新 `README.md`、`src/Faber.Sdk/README.md`、`src/Faber.Drivers.Bambu/hardware-reports.md`、`ROADMAP.md`、`docs/versions/0.1.x-printer-routes.md`。区分实现、回环与现场结论。核对本地链接和锚点，运行 `git diff --check`，提交 `📝 Document Faber 0.1.3 setup and acceptance results`。
+- [ ] 审查整个分支，修复后重跑相关验证。PR 补充脱敏输出和实际验收结果，完成开发后去掉 WIP 并转为可评审。确认本地验收完成、评审问题已处理及最终提交的 Code quality 通过，再经 PR 合并。不要执行发布。
