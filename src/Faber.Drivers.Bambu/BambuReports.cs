@@ -105,7 +105,7 @@ internal sealed class BambuReports
                 "status" => status.State is null ? "partial" : "complete",
                 "toolheads" => HardwareCoverage(hardware.ToolheadCoverage, isX2D),
                 "feeders" => HardwareCoverage(hardware.FeederCoverage, isX2D),
-                "temperatures" => isX2D && !hardware.HasChamberTemperature ? "partial" : hardware.TemperatureCoverage,
+                "temperatures" => TemperatureCoverage(),
                 _ => "unsupported",
             });
         return builder.Build();
@@ -121,6 +121,15 @@ internal sealed class BambuReports
         if (isX2D || hardware.HasTemperatureEvidence)
             available.Add("temperatures");
         builder.SetAvailableSections(available.ToArray(), isX2D && HasFullReport ? "complete" : "partial");
+    }
+
+    private string TemperatureCoverage()
+    {
+        bool expectsChamberTemperature = model?.Chamber is
+            { SupportsChamberTemperatureDisplay: true } or { SupportsChamberTemperatureEdit: true };
+        return expectsChamberTemperature && !hardware.HasChamberTemperature
+            ? "partial"
+            : hardware.TemperatureCoverage;
     }
 
     private static string HardwareCoverage(string coverage, bool isX2D) =>

@@ -75,6 +75,24 @@ internal sealed class BambuHardware
             MergeNozzles(nozzle, full);
         if (TryObject(device, "extruder", out var extruder) && TryArray(extruder, "info", out var tools))
             MergeExtruders(tools);
+
+        // Reconcile after the whole frame so a repeated extruder row cannot restore a removed nozzle's binding.
+        ForgetAbsentNozzleBindings();
+    }
+
+    private void ForgetAbsentNozzleBindings()
+    {
+        if (nozzleMask is not (>= 0 and < 65536 and int mask))
+            return;
+
+        foreach (var tool in extruders.Values)
+        {
+            if (tool.Nozzle is >= 0 and < 16 and int id && (mask & 1 << id) == 0)
+            {
+                tool.Nozzle = null;
+                tool.Temperature = default;
+            }
+        }
     }
 
     private void MergeNozzles(JsonElement nozzle, bool full)

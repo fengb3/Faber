@@ -54,6 +54,55 @@ public sealed class BambuTemperatureTests
     }
 
     [Fact]
+    public void An_explicitly_removed_nozzle_needs_a_fresh_binding_and_temperature_after_reinstallation()
+    {
+        var reports = new BambuReports();
+        Merge(reports, BambuComponentsTests.DualAms);
+        Merge(reports, """{"print":{"msg":1,"device":{"nozzle":{"exist":2}}}}""");
+        Assert.DoesNotContain(reports.Observe([Section]).Entities, entity => entity.Id == "nozzle-0");
+
+        Merge(reports, """{"print":{"msg":1,"device":{"nozzle":{"exist":3}}}}""");
+        var reinstalled = reports.Observe([Section, "feeders"]);
+        AssertTemperature(reinstalled, "nozzle-0", null, null);
+        AssertTemperature(reinstalled, "nozzle-1", 159, 88);
+        Assert.DoesNotContain(new PrinterRelation("ams-0", "feeds", "nozzle-0"), reinstalled.Relations);
+
+        Merge(reports, """{"print":{"msg":1,"device":{"extruder":{"info":[{"id":0,"temp":5898400}]}}}}""");
+        AssertTemperature(reports.Observe([Section]), "nozzle-0", null, null);
+        Merge(reports, """{"print":{"msg":1,"device":{"extruder":{"info":[{"id":0,"hnow":0,"temp":5898400}]}}}}""");
+        AssertTemperature(reports.Observe([Section]), "nozzle-0", 160, 90);
+    }
+
+    [Fact]
+    public void Does_not_cache_a_reported_binding_while_the_nozzle_is_explicitly_absent()
+    {
+        var reports = new BambuReports();
+        Merge(reports, BambuComponentsTests.DualAms);
+        Merge(reports, """
+            {"print":{"msg":1,"device":{"nozzle":{"exist":2},"extruder":{"info":[{"id":0,"hnow":0,"temp":5898400}]}}}}
+            """);
+        Merge(reports, """{"print":{"msg":1,"device":{"nozzle":{"exist":3}}}}""");
+
+        AssertTemperature(reports.Observe([Section]), "nozzle-0", null, null);
+    }
+
+    [Fact]
+    public void Keeps_binding_evidence_while_initial_presence_is_unknown()
+    {
+        var reports = new BambuReports();
+        Merge(reports, """
+            {"print":{"msg":0,"device":{"bed_temp":43,"extruder":{"info":[{"id":0,"hnow":0,"temp":14418140}]}}}}
+            """);
+        Assert.DoesNotContain(reports.Observe([Section]).Entities, entity => entity.Id == "nozzle-0");
+
+        Merge(reports, """{"print":{"msg":1,"device":{"nozzle":{"exist":1,"info":[{"id":0}]}}}}""");
+
+        var changed = reports.Observe([Section]);
+        AssertTemperature(changed, "nozzle-0", 220, 220);
+        Assert.Equal("partial", Coverage(changed));
+    }
+
+    [Fact]
     public void Does_not_reuse_a_temperature_observed_before_its_binding_is_known()
     {
         var reports = new BambuReports();
@@ -171,7 +220,10 @@ public sealed class BambuTemperatureTests
     [Theory]
     [InlineData("unknown-model", "complete")]
     [InlineData("N6", "partial")]
-    public void Coverage_requires_known_readings_and_chamber_evidence_for_the_x2d(string printerType, string coverage)
+    [InlineData("N10", "partial")]
+    [InlineData("O1D", "partial")]
+    [InlineData("N7", "complete")]
+    public void Coverage_requires_chamber_values_when_the_model_supports_chamber_temperature(string printerType, string coverage)
     {
         var reports = new BambuReports();
         Merge(reports, $$$"""
@@ -179,7 +231,9 @@ public sealed class BambuTemperatureTests
               "nozzle":{"exist":1,"info":[{"id":0}]},"extruder":{"info":[{"id":0,"hnow":0,"temp":14418140}]}} }}
             """);
 
-        Assert.Equal(coverage, Coverage(reports.Observe([Section])));
+        var missing = reports.Observe([Section]);
+        Assert.Equal(coverage, Coverage(missing));
+        Assert.DoesNotContain(missing.Entities, entity => entity.Id == "chamber");
         Merge(reports, """{"print":{"msg":1,"device":{"ctc":{"info":{"temp":2621470}}}}}""");
         Assert.Equal("complete", Coverage(reports.Observe([Section])));
     }
