@@ -50,7 +50,7 @@ faber printer inspect --printerName home --section errors
 
 单查返回 `observedAt`、`sections`、`entities` 和 `relations`。`sections` 中的 `complete` 表示已取得所查范围的清单或摘要，`partial` 表示只确认了部分信息，`unsupported` 表示驱动无法提供该范围。用 `--section feeders` 查看供料器，拓竹用户也可运行 `faber bambu ams list --printerName home --output markdown`。Moonraker 支持 `status` 和 `toolheads`。
 
-拓竹新增 `temperatures`、`fans`、`chamber`、`lights`、`motion` 和 `errors`。`errors` 按设备来源列出报错和告警，查询失败仍通过命令的错误通道返回。已在一台 X2D 上读到完整清单并逐项查询，运动和报错数据仅部分可用。面板对照待完成。[查询范围、样本与验收](docs/versions/0.1.x-printer-routes.md#v012)
+拓竹新增 `temperatures`、`fans`、`chamber`、`lights`、`motion` 和 `errors`。`errors` 按来源列出设备上报的错误和 HMS 记录，查询失败仍通过命令的错误通道返回。HMS 的 `active` 表示设备仍在上报，可能包含面板不显示的内部项。已在一台 X2D 上读到完整清单并逐项查询，运动和报错数据仅部分可用。[查询范围、样本与验收](docs/versions/0.1.x-printer-routes.md#v012)
 
 ## 0.1.2 可用命令
 

@@ -32,6 +32,12 @@ python -B scripts/import_bambu_models.py "path/to/BambuStudio/resources/printers
 - 热床取 `device.bed_temp`，舱温取 `device.ctc.info.temp`，同一帧优先于 `bed_temper` / `bed_target_temper` 和 `chamber_temper` / `ctt`。喷嘴取唯一绑定的 `device.extruder.info[].temp`。压缩值的低、高 16 位分别为实测与目标温度，`0xffff` 在对应字段表示未知。目标 `0` 有效。[温度投影](BambuHardware.cs)
 - 灯光来自 `lights_report[].node` 和 `mode`，以 `lights/<node>` 为 ID。`chamber_light` 的用途为 `chamber`，未知节点保留原 ID 和原模式。有效空灯表表示没有灯。缺表或坏行按报告完整性处理。[灯光投影](BambuLights.cs)
 - 运动的归零状态取 `home_flag`。有效零值表示三轴均归零，其他值的第 0、1、2 位分别对应 X、Y、Z。缺少有效标记时，归零状态未知。位置仍为 `null`。12 月 11 日实机样本中的 `z_bias` 是偏移量。[运动投影](BambuMotion.cs)
-- `print_error`、`mc_print_error_code` 独立保留原始整数，零为明确正常。`hms` 按 `attr` 和 `code` 识别活动项，并从两者解码模块、部件和级别。有效空表明确清空，畸形表不足以确认解除。每个来源保留各自的采集时间。在同一连接内确认解除时，记录 Faber 观察到解除的时间。设备事件时间当前未知。[设备报错投影](BambuErrors.cs)
+- `print_error`、`mc_print_error_code` 独立保留原始整数，零为明确正常。`hms` 按 `attr` 和 `code` 识别活动项，并从两者解码模块、部件和级别。有效空表明确清空，畸形表不足以确认解除。每个来源保留各自的采集时间。在同一连接内确认解除时，记录 Faber 观察到解除的时间。0.1.2 未将设备时间映射到 `occurredAt` 或 `clearedAt`。[设备报错投影](BambuErrors.cs)
 
-2026-12-11 的 X2D LAN 样本提供实际风扇编号、零档与模式控制清单。当日样本未见可用的 X、Y、Z 位置。2026-12-12 使用 0.1.2 测试包从 X2D 读到独立温区、不同风扇档位和两条同时活动的 HMS 项。模式切换及告警解除仅有自动化验证，现场对照待完成。[实机只读记录](../../docs/versions/0.1.x-printer-routes.md#x2d-实机只读记录) · [自动化验证](../../docs/versions/0.1.x-printer-routes.md#012-自动化验证) · [X2D 只读验收](../../docs/versions/0.1.x-printer-routes.md#x2d-只读验收待执行)
+2026-12-11 的 X2D LAN 样本提供实际风扇编号、零档与模式控制清单。当日样本未见可用的 X、Y、Z 位置。2026-12-12 使用 0.1.2 测试包从 X2D 读到独立温区、不同风扇档位和两条持续上报的 HMS 记录。模式切换及告警解除仅有自动化验证。[实机只读记录](../../docs/versions/0.1.x-printer-routes.md#x2d-实机只读记录) · [自动化验证](../../docs/versions/0.1.x-printer-routes.md#012-自动化验证) · [X2D 只读验收](../../docs/versions/0.1.x-printer-routes.md#x2d-只读验收待执行)
+
+### HMS 记录与界面显示
+
+0.1.2 保留设备上报的所有可解码 HMS 项。X2D 在纯局域网模式下的两份新完整报告中，仍包含两条机身面板未显示的记录。临时只读诊断发现两条记录各自的 `ts_unix` 和 `ts_boot` 均未变化。`ts_unix` 看起来是早于采样日的 14 位日历时间，未标注时区。采集时间不能用作故障发生时间，面板没有提示也不足以确认解除。
+
+两条码均收录在 [Studio 的 X2D 中文词表](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/resources/hms/hms_zh-cn_20P.json) 中，且 `intro` 为空。Studio 将这种条目标为内部项，词表加载成功后在 HMS 面板中隐藏。词表中查不到的码不会因此归为内部项。此规则解释 Studio 的显示行为，机身固件如何筛选尚未确认。[内部项判定](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/DeviceCore/DevHMSQuery.cpp#L266-L294) · [HMS 面板过滤](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/HMSPanel.cpp#L18-L39)
