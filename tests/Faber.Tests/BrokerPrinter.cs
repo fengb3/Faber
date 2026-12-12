@@ -99,7 +99,7 @@ internal sealed class BrokerPrinter : IAsyncDisposable
         return request.CreateSelfSigned(now.AddDays(-1), now.AddDays(1));
     }
 
-    private static X509Certificate2 IssuePrinterCertificate(string serial, X509Certificate2 root)
+    internal static X509Certificate2 IssuePrinterCertificate(string serial, X509Certificate2 root)
     {
         using var key = RSA.Create(2048);
         var request = new CertificateRequest($"CN={serial}", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
