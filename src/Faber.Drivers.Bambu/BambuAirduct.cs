@@ -38,7 +38,7 @@ internal sealed class BambuAirduct
     }
 
     public bool HasChamberEvidence(BambuModel? model) =>
-        modeId.HasValue || modes is not null || hasChamber.HasValue || supportsTemperatureDisplay.HasValue
+        modeId.HasValue || subMode.HasValue || modes is not null || hasChamber.HasValue || supportsTemperatureDisplay.HasValue
         || supportsTemperatureEdit.HasValue || ChamberCapabilities(model) is
             { SupportsChamber: true } or { SupportsChamberTemperatureDisplay: true } or { SupportsChamberTemperatureEdit: true };
 
@@ -132,10 +132,10 @@ internal sealed class BambuAirduct
         };
     }
 
-    private static HashSet<int>? ReadControlIds(JsonElement row, string field, HashSet<int>? missing = null)
+    private static HashSet<int>? ReadControlIds(JsonElement row, string field)
     {
         if (!row.TryGetProperty(field, out var array))
-            return missing;
+            return [];
         if (array.ValueKind != JsonValueKind.Array)
             return null;
 
@@ -209,8 +209,8 @@ internal sealed class BambuAirduct
                 continue;
             }
 
-            // Studio treats an omitted off list as having no forced-off fans.
-            var controls = new ModeControls(ReadControlIds(row, "ctrl"), ReadControlIds(row, "off", []));
+            // Studio defaults omitted control lists to empty.
+            var controls = new ModeControls(ReadControlIds(row, "ctrl"), ReadControlIds(row, "off"));
             completeModes &= modes.TryAdd(id, controls) && controls.Manual is not null && controls.Off is not null;
         }
     }

@@ -200,10 +200,42 @@ public sealed class BambuAirductTests
     }
 
     [Fact]
-    public void Malformed_control_lists_keep_speeds_but_leave_manual_control_unknown()
+    public void Submode_only_delta_discovers_and_describes_the_chamber_without_a_model()
+    {
+        var reports = new BambuReports();
+        MergeAirduct(reports, """{"subMode":1}""");
+
+        var discovery = reports.Observe([]);
+        Assert.Contains("chamber", discovery.AvailableSections, StringComparer.Ordinal);
+        Assert.Equal("partial", discovery.AvailableSectionsCoverage);
+        var read = reports.Observe(["chamber"]);
+        Assert.Equal("partial", Coverage(read, "chamber"));
+        var chamber = Payload(read, "chamber", "bambu.chamber");
+        Assert.Equal(1, chamber.GetProperty("subMode").GetInt32());
+        Assert.Equal(JsonValueKind.Null, chamber.GetProperty("modeId").ValueKind);
+    }
+
+    [Fact]
+    public void Omitted_control_lists_describe_a_complete_automatic_mode()
     {
         var reports = X2dReports();
-        MergeAirduct(reports, """{"modeList":[{"modeId":0,"ctrl":[32,160],"off":[null]},false]}""");
+        MergeAirduct(reports, """{"modeList":[{"modeId":0}]}""");
+
+        var read = reports.Observe(["fans", "chamber"]);
+        Assert.Equal("complete", Coverage(read, "chamber"));
+        AssertFan(read, "fans/left", 2, "left", "auxiliary", 30, false);
+        Assert.False(NullableBoolean(Payload(read, "fans/left", "bambu.fan"), "forcedOff"));
+        var mode = Assert.Single(Payload(read, "chamber", "bambu.chamber").GetProperty("modes").EnumerateArray());
+        Assert.Empty(ManualFans(mode));
+    }
+
+    [Theory]
+    [InlineData("""{"modeList":[{"modeId":0,"ctrl":[32,160],"off":[null]},false]}""")]
+    [InlineData("""{"modeList":[{"modeId":0,"ctrl":null}]}""")]
+    public void Malformed_control_lists_keep_speeds_but_leave_manual_control_unknown(string airduct)
+    {
+        var reports = X2dReports();
+        MergeAirduct(reports, airduct);
         var read = reports.Observe(["fans", "chamber"]);
         AssertFan(read, "fans/left", 2, "left", "auxiliary", 30, null);
         AssertFan(read, "fans/right", 10, "right", "auxiliary", 50, null);
