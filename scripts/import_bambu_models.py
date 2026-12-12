@@ -8,6 +8,7 @@ import re
 import tempfile
 
 
+AUXILIARY_FILES = {"filaments_blacklist.json", "version.json"}
 BASELINE = "00.00.00.00"
 VERSION = re.compile(r"[0-9]{2}(\.[0-9]{2}){3}")
 MODEL_TOKEN = re.compile(r"[A-Za-z0-9_-]+")
@@ -149,19 +150,11 @@ def changed_field(overlay):
 
 
 def read_model(document):
-    if not isinstance(document, dict):
-        return None
+    require_object(document, "root")
     versions = sorted(key for key in document if VERSION.fullmatch(key))
     reject_duplicate_keys(document, "", VERSION.fullmatch)
     if BASELINE not in document:
-        has_identity = "model_id" in document or {"printer_type", "sn_prefix"} <= document.keys()
-        has_versioned_fields = any(
-            isinstance(document[version], dict) and changed_field(document[version])
-            for version in versions
-        )
-        if has_identity or has_versioned_fields:
-            raise ValueError(f"{BASELINE}: model is missing its baseline")
-        return None
+        raise ValueError(f"{BASELINE}: model is missing its baseline")
 
     baseline = require_object(document[BASELINE], BASELINE)
     reject_duplicate_keys(baseline, BASELINE, (IDENTITY_FIELDS + ("print", "fan")).__contains__)
@@ -200,13 +193,11 @@ def read_model(document):
 def read_models(directory):
     models = {}
     for path in sorted(directory.iterdir()):
-        if not path.is_file() or path.suffix != ".json":
+        if not path.is_file() or path.suffix != ".json" or path.name in AUXILIARY_FILES:
             continue
         try:
             document = json.loads(path.read_bytes(), object_pairs_hook=JsonObject)
             model = read_model(document)
-            if model is None:
-                continue
             if model.id in models:
                 raise ValueError(f"model_id: duplicate model {model.id!r}, first seen in {models[model.id][0].name}")
             models[model.id] = (path, model)

@@ -129,6 +129,19 @@ class BambuModelsImporterTests(unittest.TestCase):
         (self.printers / "invalid.json").write_text('{"broken":', encoding="utf-8")
         self.assert_failed_import("line", previous)
 
+    def test_damaged_model_alongside_a_valid_model_keeps_the_previous_table(self):
+        self.write_json("N6.json", model())
+        for damaged in ([], {}):
+            with self.subTest(damaged=damaged):
+                self.write_json("N7.json", model("N7", "22E"))
+                previous = self.successful_import()
+                self.assertIn(b'"N7"', previous)
+                self.write_json("N7.json", damaged)
+                result = self.run_import()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(str(self.printers / "N7.json"), result.stderr)
+                self.assertEqual(previous, self.output.read_bytes())
+
     def test_identifiable_model_without_versioned_baseline_keeps_the_previous_table(self):
         config = model("N7", "22E")
         self.write_json("base.json", model())
