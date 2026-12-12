@@ -21,9 +21,9 @@ internal static class BambuLanReader
 
     internal static Task<PrinterObservation> ReadObservationAsync(
         string host, string deviceId, string accessCode, int port, X509Certificate2Collection trustedRoots,
-        string[] sections, CancellationToken cancellationToken, TimeSpan? timeout = null) =>
+        string[] sections, CancellationToken cancellationToken, TimeSpan? timeout = null, IMqttClient? mqttClient = null) =>
         ReadAsync(host, deviceId, accessCode, port, trustedRoots, timeout,
-            sections.Contains("status", StringComparer.Ordinal), reports => reports.Observe(sections), cancellationToken);
+            sections.Contains("status", StringComparer.Ordinal), reports => reports.Observe(sections), cancellationToken, mqttClient);
 
     internal static Task<PrinterSnapshot> ReadAsync(
         string host, string deviceId, string accessCode, int port, X509Certificate2Collection trustedRoots,
@@ -34,7 +34,8 @@ internal static class BambuLanReader
     [SuppressMessage("Usage", "MA0054", Justification = "Keep broker-provided text and connection details out of user-visible MQTT exceptions.")]
     private static async Task<T> ReadAsync<T>(
         string host, string deviceId, string accessCode, int port, X509Certificate2Collection trustedRoots,
-        TimeSpan? timeout, bool requireState, Func<BambuReports, T> project, CancellationToken cancellationToken) where T : class
+        TimeSpan? timeout, bool requireState, Func<BambuReports, T> project, CancellationToken cancellationToken,
+        IMqttClient? mqttClient = null) where T : class
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (trustedRoots.Count == 0)
@@ -42,7 +43,8 @@ internal static class BambuLanReader
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(timeout ?? ReadTimeout);
-        using var client = new MqttClientFactory().CreateMqttClient();
+        using var ownedClient = mqttClient is null ? new MqttClientFactory().CreateMqttClient() : null;
+        var client = mqttClient ?? ownedClient!;
         var options = new MqttClientOptionsBuilder()
             .WithTcpServer(host, port)
             .WithTlsOptions(tls => tls.UseTls()

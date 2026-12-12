@@ -1,7 +1,10 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using Faber.Drivers.Bambu;
 using Faber.Sdk;
+using MQTTnet;
 
 namespace Faber.Tests;
 
@@ -88,15 +91,51 @@ public sealed class BrokerReaderTests
     [Fact]
     public async Task Error_query_after_an_empty_envelope_fails_on_disconnect()
     {
-        Task<PrinterObservation> read;
+        await using var printer = await BrokerPrinter.StartAsync(DeviceId, AccessCode);
         using var deadline = new CancellationTokenSource(TestLimit);
-        await using (var printer = await BrokerPrinter.StartAsync(DeviceId, AccessCode))
+        using var relayStop = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        using var relay = new TcpListener(IPAddress.Loopback, 0);
+        relay.Start();
+        using var mqttClient = new MqttClientFactory().CreateMqttClient();
+        var read = BambuLanReader.ReadObservationAsync("127.0.0.1", DeviceId, AccessCode, ((IPEndPoint)relay.LocalEndpoint).Port,
+            [printer.Root], ["errors"], deadline.Token, mqttClient: mqttClient);
+
+        using var readerConnection = await relay.AcceptTcpClientAsync(deadline.Token);
+        using var brokerConnection = new TcpClient();
+        await brokerConnection.ConnectAsync(IPAddress.Loopback, printer.Port, deadline.Token);
+        var readerStream = readerConnection.GetStream();
+        var brokerStream = brokerConnection.GetStream();
+        var toPrinter = readerStream.CopyToAsync(brokerStream, relayStop.Token);
+        var toReader = brokerStream.CopyToAsync(readerStream, relayStop.Token);
+        try
         {
-            read = BambuLanReader.ReadObservationAsync("127.0.0.1", DeviceId, AccessCode, printer.Port, [printer.Root],
-                ["errors"], deadline.Token);
             await WaitForRequest(printer, read, deadline.Token);
+            var processed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            // The driver subscribed before requesting status, so its handler runs first.
+            mqttClient.ApplicationMessageReceivedAsync += _ =>
+            {
+                processed.TrySetResult();
+                return Task.CompletedTask;
+            };
             await printer.ReportAsync("""{"print":{"command":"push_status","msg":0,"sequence_id":"0"}}""", deadline.Token);
+            await processed.Task.WaitAsync(deadline.Token);
         }
+        finally
+        {
+            await relayStop.CancelAsync();
+            try
+            {
+                await Task.WhenAll(toPrinter, toReader);
+            }
+            catch (OperationCanceledException) when (relayStop.IsCancellationRequested)
+            {
+                // The forwarding tasks may still be waiting for more traffic.
+            }
+        }
+
+        // Abort the TLS connection by resetting the socket owned by the relay.
+        readerConnection.Client.LingerState = new LingerOption(true, 0);
+        readerConnection.Client.Close(0);
 
         var error = await Assert.ThrowsAsync<IOException>(() => read);
         Assert.Contains("断开", error.Message);
