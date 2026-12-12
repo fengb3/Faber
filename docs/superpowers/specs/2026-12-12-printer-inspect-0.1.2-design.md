@@ -6,7 +6,7 @@
 
 用户在本机按别名发现当前打印机能查什么，再选取一个 ID 查询。脚本可以分辨设备明确报告正常、报告缺数据和 Faber 查询失败。每次命令只读一次当前状态。保留现有登记、凭据、离线 `printer info`、单机与多机 `status`、部件查询及品牌命令。相机、监看、操作控制、故障历史存储和在线错误翻译不在本版范围内。
 
-**拓竹优先。** 本版六个新范围的开发与功能验收聚焦拓竹 LAN，以 X2D 面板为对照。Moonraker 只跟进新 SDK，保留已有查询。其他品牌和 Moonraker 的功能扩展等拓竹完成后再安排。
+**拓竹优先。** 本版为拓竹 LAN 离线提取 Studio 整个机型目录中与发现、风扇和舱体有关的配置。六个新范围以 X2D 面板为真机对照。其他机型逐项标明配置依据与模拟覆盖。Moonraker 只跟进新 SDK，保留已有查询。其他品牌和 Moonraker 的功能扩展等拓竹完成后再安排。
 
 ### 已有 section 与默认行为
 
@@ -52,14 +52,31 @@ CLI、SDK 和随包驱动以 0.1.2 为目标。保持 .NET 10、SuperCli 0.2.2�
 - 默认 `inspect` 发送 `PrinterReadRequest([])`。空数组表示只发现，不隐含任何详情请求。驱动快照保留 `printer` 根和空的 `Sections`。CLI 仅输出上例三个字段，JSON 和 Markdown 内的 JSON 保持一致。
 - 显式 `--section` 原样转交一个 ID，包括 `acme.chamber` 一类扩展。无需先发现，输出 `observedAt`、`sections`、`entities` 和 `relations`，省略发现字段。`sections` 只含本次请求的范围。已知支持但读数或清单不足时为 `partial`，确认无法提供时为 `unsupported`，确认取得清单或摘要时为 `complete`。选填读数未知仍为 `null`。
 - Moonraker 发现时只读已有的对象列表，公布 `status` 和 `toolheads`，不请求部件读数。对 `feeders` 和未实现的六个范围正常返回 `unsupported`，不因缺少功能而抛错。原有连接、鉴权及响应格式错误仍按查询失败处理。第三方测试插件公布 `status` 和 `fixture.channel`，只用于验证新版 SDK 和宿主。
-- 拓竹在本次连接内根据机型与实际报告列出支持项。按 [N6 机型定义](https://github.com/bambulab/BambuStudio/blob/master/resources/printers/N6.json#L82-L85)以序列号前缀 `20P` 识别 X2D，公布上例九项。收到完整报告后可标清单完整，只有增量时标 `partial`。即便清单完整，缺失的部件数据也只能标 `partial`，不能凭机型填入四个零档。
-- 未识别机型公布 `status` 和报告有证据的范围，发现标 `partial`，不套用 X2D 左右位置。显式查询六个新范围时，如果缺少证据，按数据未知返回 `partial`，例如只收到任务状态时查询风扇。原有 `toolheads`、`feeders` 在未知机型且没有对应报告时保留 0.1.1 的 `unsupported`。未知的范围 ID 也返回 `unsupported`。
+- 拓竹在本次连接内根据机型与实际报告列出支持项。确认 X2D 时公布上例九项。收到完整报告后可标清单完整，只有增量时标 `partial`。即便清单完整，缺失的部件数据也只能标 `partial`，不能凭机型填入四个零档。
+- 其他机型公布 `status` 和报告有证据的范围，清单标 `partial`。确认有可解释的风扇映射时可额外公布 `fans`，有模式映射或明确舱体配置时可公布 `chamber`。未识别机型仅依赖报告。显式查询六个新范围时，如果缺少证据，按数据未知返回 `partial`，例如只收到任务状态时查询风扇。原有 `toolheads`、`feeders` 在未知机型且没有对应报告时保留 0.1.1 的 `unsupported`。未知的范围 ID 也返回 `unsupported`。
+
+## 离线机型表
+
+选用离线提取，随拓竹驱动嵌入精简的机型表。这样能复用机型差异，避免在协议解析器里逐个型号加条件。仅维护 X2D 特例会把机型知识散落在代码中。运行时读取 Studio 安装目录或在线下载会让相同版本的 Faber 随外部环境改变行为。
+
+### 来源和更新
+
+以 [Bambu Studio 的固定提交](https://github.com/bambulab/BambuStudio/tree/58a36385bf78ae1583071c22d962dd5bc1c915c7/resources/printers)为首次来源。目录中 18 份机型 JSON 对应 17 个不同显示名，其中 8 份有固件版本分段。维护者主动运行离线脚本，从本地上游目录按结构识别机型，跳过材料黑名单、版本文件及 G-code。按 `model_id` 排序生成确定的表，记录来源、提交和[上游许可](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/LICENSE)。只提取所需字段和归一化枚举，不打包原文件、文案、图标、G-code 或 Studio 程序。常规构建、测试和查询使用仓库内的生成结果。
+
+读取 `00.00.00.00` 下的 `model_id`、`printer_type`、`subseries`、`sn_prefix`、`fan` 中的数字模式与部件映射，以及 `print` 下的 `support_chamber`、`support_chamber_temp_display` 和 `support_chamber_temp_edit`。三项舱体能力均可未知。[Studio 按版本叠加配置](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/Utils/json_diff.cpp#L82-L110)，本次扫描未发现上述字段有版本覆盖。若将来出现相关覆盖、未知风扇值、重复机型 ID 或损坏的机型文件，更新工具应定位文件和字段并停止，保留原表。无关字段或版本增补不影响生成。本版不增加固件查询。
+
+### 匹配和数据优先级
+
+1. 本次连接上报的 `print.printer_type` 可匹配标准 ID、[型号别名](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/DeviceCore/DevConfigUtil.h#L245-L265)与子系列。缺少机型字段时使用[序列号前三位](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/DeviceCore/DevConfigUtil.cpp#L143-L205)唯一匹配。序列号只在驱动内部使用。型号信息晚到时从同一连接已采集的部件编号重新投影。
+2. 上报的型号无法识别、与已知前缀冲突或仍有多个候选时，回退到通用解析。比如 [O1C](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/resources/printers/O1C.json#L70-L74) 和 [O1C2](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/resources/printers/O1C2.json#L73-L78) 都用 `31B`，不能按遍历顺序挑一个。仅靠这个前缀保留未知，收到明确匹配的型号可消除歧义。
+3. 机型表解释部件位置、模式用途和静态能力。风扇身份随物理位置固定，按模式和子模式查用途，未知时保留设备编号。X2D 的 2 在左、10 在右，[P2S](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/resources/printers/N7.json#L63-L80) 正好相反。模式下的可手调清单、实际安装、读数、当前模式、故障与时间始终取设备证据。报告明确给出的能力优先于配置。缺少字段不能把能力推算成读数。
+4. `chamber` 区分有舱体、可显示舱温、可编辑舱温、主动加热硬件和当前运行模式。可编辑或有名为加热的模式都不足以单独证明主动加热。X2D 可用[厂商明确说明](https://blog.bambulab.com/xcellence-made-simple-bambu-lab-presents-the-x2d/)确认主动加热，其他缺乏独立依据的机型保留未知。带机型推断的字段在硬件文档中标明依据。非打印模式机型不从配置推定 FDM 能力。
 
 ## 拓竹报告与部件
 
 每次 LAN 查询新建解析状态。保留证书校验、凭据读取、订阅和 `pushall`。忽略保留消息、错误主题及无关回执。完整状态建立新基线，增量只更新出现的字段，硬件列表按设备 ID 合并。显式无效读数变未知。设备序列号只用于现有连接校验及机型识别，不写入观测载荷。
 
-`inspect` 接受至少含一个已识别状态或部件字段的 `print` 报告，无需任务状态。空对象或只有 `command`、`msg`、序列号等信封字段的消息既不完成读取，也不替换基线。仅带格式错误的 `hms` 字段仍说明收到了状态报告，此时该来源为未知且覆盖不完整。若收到有效报告前断连、超时或登录失败，返回非零退出码和中文错误，不输出成功快照。已取得报告时按本次证据给出覆盖度。`status` 仍需有效任务状态。
+发现与部件查询接受至少含一个已识别状态或部件字段的 `print` 报告，无需任务状态。空对象或只有 `command`、`msg`、序列号等信封字段的消息既不完成读取，也不替换基线。仅带格式错误的 `hms` 字段仍说明收到了状态报告，此时该来源为未知且覆盖不完整。若收到有效报告前断连、超时或登录失败，返回非零退出码和中文错误，不输出成功快照。已取得报告时按本次证据给出覆盖度。`printer status` 与 `inspect --section status` 均请求 `["status"]`，仍需有效任务状态。只收到 HMS 时可读 `errors`，查询 `status` 则继续等待。
 
 沿用 `printer` 根、已有喷嘴 ID 和 `contains` 关系。新载荷使用带版本的 `bambu.*` 组件和源生成 JSON。一次组合请求中的同一实体只创建一次。旧 `faber.temperature` 和 `faber.print-status` 的含义不变。
 
@@ -92,6 +109,6 @@ HMS 按来源替换活动清单。即使外层为增量 `msg=1`，有效的 `hms
 
 ## 验证边界
 
-1. xUnit 用带固定时间的脱敏样本或明确标为模拟的报告验证清单、组合请求、各部件、显式零、缺失、畸形及多个告警的出现和解除。回环 MQTT 验证接收、断连、超时、登录失败和新连接隔离。
+1. 离线导入测试覆盖可复现性、前缀冲突、版本增补与畸形输入。xUnit 用同一份模拟风道数据核对 X2D 与 P2S 的相反映射，验证 H2C 消歧、未知机型、能力冲突。用带固定时间的脱敏样本或明确标为模拟的报告验证清单、组合请求、各部件、显式零、缺失、畸形及多个告警的出现和解除。回环 MQTT 验证接收、断连、超时、登录失败和新连接隔离。
 2. 使用隔离的 `FABER_HOME` 检查 CLI、离线信息、凭据和多机查询。Moonraker 只用回环 HTTP 做兼容性回归，检查原有命令能用、未实现的范围正常返回 `unsupported`。检查严格 Release 构建、完整测试、发布脚本和 Windows x64 Native AOT 主包及第三方测试插件。不将本机结果外推到其他平台。
 3. 真机对照按[系列计划](../../versions/0.1.x-printer-routes.md#v012)执行。2026-12-11 已有的一帧风道观测仅作字段依据。面板逐项调整、运动对照、告警发生与解除均需独立记录；未观察到的行为保持待验。本次开发不发送控制指令。

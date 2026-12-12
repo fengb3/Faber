@@ -18,7 +18,7 @@
 
 ### 0.1.2 · 机器状态与设备报错
 
-设计中。`inspect` 默认只列当前设备的 section，用 `--section` 单查。优先实现拓竹的部件状态、打印错误与告警，Moonraker 同步适配 SDK。[查询范围与验收](docs/versions/0.1.x-printer-routes.md#v012)
+设计中。`inspect` 默认只列当前设备的 section，用 `--section` 单查。拓竹驱动结合离线机型表与实机报告读取部件状态、打印错误和告警。Moonraker 同步适配 SDK。[查询范围与验收](docs/versions/0.1.x-printer-routes.md#v012)
 
 ### 0.1.3 · 相机与持续监看
 
