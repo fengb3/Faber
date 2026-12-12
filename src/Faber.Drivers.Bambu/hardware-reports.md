@@ -26,3 +26,12 @@ python -B scripts/import_bambu_models.py "path/to/BambuStudio/resources/printers
 - 风扇来自 `device.airduct.parts`。部件类型取 `id` 的低 4 位，编号取紧接的 8 位。风扇档位取 `state` 的低 8 位，以百分比表示。仅投影风扇类型。报告的 0 为有效档位，缺失或无效档位为 `null`。设备编号保留在 `bambu.fan` 中。[Studio 风道协议解析](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/DeviceCore/DevFan.cpp#L178-L231) · [Studio 风道类型与模式定义](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/DeviceCore/DevFan.h)
 - 模式的 `ctrl`、`off` 项分别右移 4 位得到部件编号，`off` 优先。风扇的 `manualControl` 和 `forcedOff` 描述当前模式，不覆盖设备上报的档位。X2D 强冷的 `subMode` 为 1 时，右侧风扇用于过滤，为 0 或 -1 时用于辅助。位置由机型配置确定并在模式切换后保留。X2D 编号 1 和 3 的用途来自已有 LAN 采样说明。[Studio 风扇控制显示逻辑](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/Widgets/FanControl.cpp#L517-L543) · [X2D 机型配置](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/resources/printers/N6.json) · [X2D 实机只读记录](../../docs/versions/0.1.x-printer-routes.md#x2d-实机只读记录)
 - 舱体、舱温显示和舱温可编辑的静态能力来自随包机型表。顶层 `print` 的 `support_chamber`、`support_chamber_temp_display`、`support_chamber_temp_edit` 若明确报告布尔值，则采用该值。字段由 Studio 读取，LAN 实际出现情况待验。主动加热能力依据厂商对 X2D 的独立说明。其他机型保留未知。[Studio 舱体配置解析](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/DeviceCore/DevConfig.cpp#L19-L48) · [Bambu Lab X2D 发布说明](https://blog.bambulab.com/xcellence-made-simple-bambu-lab-presents-the-x2d/)
+
+## 0.1.2 温度、灯光、运动和设备报错
+
+- 热床取 `device.bed_temp`，舱温取 `device.ctc.info.temp`，同一帧优先于 `bed_temper` / `bed_target_temper` 和 `chamber_temper` / `ctt`。喷嘴取唯一绑定的 `device.extruder.info[].temp`。压缩值的低、高 16 位分别为实测与目标温度，`0xffff` 在对应字段表示未知。目标 `0` 有效。[温度投影](BambuHardware.cs)
+- 灯光来自 `lights_report[].node` 和 `mode`，以 `lights/<node>` 为 ID。`chamber_light` 的用途为 `chamber`，未知节点保留原 ID 和原模式。有效空灯表表示没有灯。缺表或坏行按报告完整性处理。[灯光投影](BambuLights.cs)
+- 运动的归零状态取 `home_flag`。有效零值表示三轴均归零，其他值的第 0、1、2 位分别对应 X、Y、Z。缺少有效标记时，归零状态未知。位置仍为 `null`。12 月 11 日实机样本中的 `z_bias` 是偏移量。[运动投影](BambuMotion.cs)
+- `print_error`、`mc_print_error_code` 独立保留原始整数，零为明确正常。`hms` 按 `attr` 和 `code` 识别活动项，并从两者解码模块、部件和级别。有效空表明确清空，畸形表不足以确认解除。每个来源保留各自的采集时间。在同一连接内确认解除时，记录 Faber 观察到解除的时间。设备事件时间当前未知。[设备报错投影](BambuErrors.cs)
+
+2026-12-11 的 X2D LAN 样本提供实际风扇编号、零档与模式控制清单。当日样本未见可用的 X、Y、Z 位置。部件读数的变更、模式切换和告警生命周期有自动化验证，仍待逐项对照 X2D 面板。[实机只读记录](../../docs/versions/0.1.x-printer-routes.md#x2d-实机只读记录) · [自动化验证](../../docs/versions/0.1.x-printer-routes.md#012-自动化验证) · [X2D 只读验收](../../docs/versions/0.1.x-printer-routes.md#x2d-只读验收待执行)

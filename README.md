@@ -40,9 +40,17 @@ Moonraker 会在 Klipper 上报层数和温度时填充相应字段。剩余时�
 
 省略设备名时，`faber printer status` 按别名返回所有登记，每项包含 `printerName`、`status` 和 `error`。没有登记时返回 `[]`。全部成功返回 0，有设备失败仍输出其余设备的结果，并返回 1。
 
-运行 `faber printer inspect --printerName home` 查看当前设备的可查范围。输出包含采集时间 `observedAt`、清单 `availableSections` 和清单完整性 `availableSectionsCoverage`。清单为 `partial` 时仍有可能漏项。
+从 0.1.2 起，`printer inspect` 默认只返回 `observedAt`、`availableSections` 和 `availableSectionsCoverage`，JSON 和 Markdown 使用相同字段。`complete` 表示已列出驱动确认的全部可查范围，`partial` 表示清单可能漏项。原先直接读取默认输出中 `entities` 的脚本需加 `--section`，每次查询一个范围。
 
-要查看喷嘴温度，加上 `--section toolheads`。要查看 AMS 槽位或材料，使用 `--section feeders`。详情输出包含 `observedAt`、`sections`、`entities` 和 `relations`。范围标为 `complete` 表示本次取得该范围的清单或摘要，`partial` 表示只确认了部分信息，`unsupported` 表示驱动无法提供该范围。拓竹用户也可以用 `faber bambu ams list --printerName home --output markdown` 直接查看供料器。
+```powershell
+faber printer inspect --printerName home
+faber printer inspect --printerName home --section toolheads
+faber printer inspect --printerName home --section errors
+```
+
+单查返回 `observedAt`、`sections`、`entities` 和 `relations`。`sections` 中的 `complete` 表示已取得所查范围的清单或摘要，`partial` 表示只确认了部分信息，`unsupported` 表示驱动无法提供该范围。用 `--section feeders` 查看供料器，拓竹用户也可运行 `faber bambu ams list --printerName home --output markdown`。Moonraker 支持 `status` 和 `toolheads`。
+
+拓竹新增 `temperatures`、`fans`、`chamber`、`lights`、`motion` 和 `errors`。`errors` 按设备来源列出报错和告警，查询失败仍通过命令的错误通道返回。2026-12-11 的 X2D 实机样本记录了风扇和舱温模式。六个新范围均有自动化测试，X2D 面板逐项对照待执行。[查询范围、样本与验收](docs/versions/0.1.x-printer-routes.md#v012)
 
 ## 0.1.2 可用命令
 
@@ -95,7 +103,7 @@ dotnet tool install Faber.Cli --version 0.1.2 --framework net10.0 --add-source .
 
 运行 `faber printer register --help` 可查看已安装插件提供的登记命令，运行 `faber --help` 可查看品牌命令。通用查询仍使用 `faber printer status --printerName <别名>`。更新或卸载时退出 Faber，替换或移除整个插件目录。插件缺失期间可以 `list`、`info`、`rename` 或 `remove` 原登记，装回兼容插件即可恢复查询。同一驱动 key 或命令不能在用户目录和随包目录中重复安装。
 
-升级到 0.1.2 前，将每个现用的第三方插件目录整体移出 `plugins/`。服务指纹随 SDK 更新。用 Faber.Sdk 0.1.2 为目标 RID 重新发布后，把新版原生库、清单与随附依赖作为一整套装回原插件位置。
+升级到 0.1.2 前，将每个现用的第三方插件目录整体移出 `plugins/`。服务指纹随 SDK 更新，第三方插件需引用 Faber.Sdk 0.1.2，为对应 RID 重新编译、发布，再将新版原生库、清单和随附依赖整套装回。已有登记和凭据可继续使用。
 
 ### 编写驱动
 
