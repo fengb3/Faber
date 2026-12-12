@@ -34,4 +34,4 @@ python -B scripts/import_bambu_models.py "path/to/BambuStudio/resources/printers
 - 运动的归零状态取 `home_flag`。有效零值表示三轴均归零，其他值的第 0、1、2 位分别对应 X、Y、Z。缺少有效标记时，归零状态未知。位置仍为 `null`。12 月 11 日实机样本中的 `z_bias` 是偏移量。[运动投影](BambuMotion.cs)
 - `print_error`、`mc_print_error_code` 独立保留原始整数，零为明确正常。`hms` 按 `attr` 和 `code` 识别活动项，并从两者解码模块、部件和级别。有效空表明确清空，畸形表不足以确认解除。每个来源保留各自的采集时间。在同一连接内确认解除时，记录 Faber 观察到解除的时间。设备事件时间当前未知。[设备报错投影](BambuErrors.cs)
 
-2026-12-11 的 X2D LAN 样本提供实际风扇编号、零档与模式控制清单。当日样本未见可用的 X、Y、Z 位置。部件读数的变更、模式切换和告警生命周期有自动化验证，仍待逐项对照 X2D 面板。[实机只读记录](../../docs/versions/0.1.x-printer-routes.md#x2d-实机只读记录) · [自动化验证](../../docs/versions/0.1.x-printer-routes.md#012-自动化验证) · [X2D 只读验收](../../docs/versions/0.1.x-printer-routes.md#x2d-只读验收待执行)
+2026-12-11 的 X2D LAN 样本提供实际风扇编号、零档与模式控制清单。当日样本未见可用的 X、Y、Z 位置。2026-12-12 使用 0.1.2 测试包从 X2D 读到独立温区、不同风扇档位和两条同时活动的 HMS 项。模式切换及告警解除仅有自动化验证，现场对照待完成。[实机只读记录](../../docs/versions/0.1.x-printer-routes.md#x2d-实机只读记录) · [自动化验证](../../docs/versions/0.1.x-printer-routes.md#012-自动化验证) · [X2D 只读验收](../../docs/versions/0.1.x-printer-routes.md#x2d-只读验收待执行)
