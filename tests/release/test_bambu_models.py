@@ -170,6 +170,36 @@ class BambuModelsImporterTests(unittest.TestCase):
         (self.printers / "base.json").write_text(document, encoding="utf-8")
         self.assertEqual(previous, self.successful_import())
 
+    def test_ignores_repeated_firmware_containers_with_only_unused_metadata(self):
+        self.write_json("base.json", model())
+        previous = self.successful_import()
+        overlay = (
+            '{"print":{"description":"old"},"print":{"description":"new"},'
+            '"fan":{"0":{"description":"old"},"0":{"description":"new"}},'
+            '"fan":{"0":{"description":"another supported text update"}}}'
+        )
+        document = json.dumps(model())[:-1] + f', "01.02.03.04": {overlay}}}'
+        (self.printers / "base.json").write_text(document, encoding="utf-8")
+        self.assertEqual(previous, self.successful_import())
+
+    def test_repeated_firmware_containers_cannot_hide_catalog_overrides(self):
+        self.write_json("base.json", model())
+        previous = self.successful_import()
+        version = "01.02.03.04"
+        duplicates = (
+            ('{"print":{},"print":{"support_chamber":false},"print":{"description":"new"}}',
+             "print.support_chamber"),
+            ('{"fan":{"0":{"2":"Left(Aux)"}},"fan":{"0":{"description":"new"}}}',
+             "fan.0.2"),
+            ('{"fan":{"0":{"2":"Left(Aux)"},"0":{"description":"new"}}}',
+             "fan.0.2"),
+        )
+        for overlay, field in duplicates:
+            with self.subTest(overlay=overlay):
+                document = json.dumps(model("N7", "22E"))[:-1] + f', "{version}": {overlay}}}'
+                (self.printers / "invalid.json").write_text(document, encoding="utf-8")
+                self.assert_failed_import(f"{version}.{field}", previous)
+
     def assert_failed_import(self, field, previous):
         result = self.run_import()
         self.assertNotEqual(result.returncode, 0)

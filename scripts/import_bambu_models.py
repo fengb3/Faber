@@ -33,11 +33,16 @@ FAN_LABELS = {
 class JsonObject(dict):
     def __init__(self, pairs):
         super().__init__()
-        self.duplicates = set()
+        self.duplicates = {}
         for key, value in pairs:
             if key in self:
-                self.duplicates.add(key)
+                self.duplicates.setdefault(key, []).append(self[key])
             self[key] = value
+
+    def values_for(self, key):
+        if key in self:
+            return (*self.duplicates.get(key, ()), self[key])
+        return ()
 
 
 @dataclass(frozen=True)
@@ -122,32 +127,24 @@ def changed_field(overlay):
     for field in IDENTITY_FIELDS:
         if field in overlay:
             return field
-    # A repeated container can hide an earlier firmware override.
-    repeated_container = duplicate_key(overlay, ("print", "fan").__contains__)
-    if repeated_container is not None:
-        return repeated_container
-    if "print" in overlay:
-        capabilities = overlay["print"]
+    for capabilities in overlay.values_for("print"):
         if not isinstance(capabilities, dict):
             return "print"
         for field in CHAMBER_FIELDS:
             if field in capabilities:
                 return f"print.{field}"
-    if "fan" in overlay:
-        fan = overlay["fan"]
+    for fan in overlay.values_for("fan"):
         if not isinstance(fan, dict):
             return "fan"
-        repeated_mode = duplicate_key(fan, INTEGER_KEY.fullmatch)
-        if repeated_mode is not None:
-            return f"fan.{repeated_mode}"
-        for mode, parts in fan.items():
+        for mode in fan:
             if not INTEGER_KEY.fullmatch(mode):
                 continue
-            if not isinstance(parts, dict):
-                return f"fan.{mode}"
-            for part in parts:
-                if INTEGER_KEY.fullmatch(part):
-                    return f"fan.{mode}.{part}"
+            for parts in fan.values_for(mode):
+                if not isinstance(parts, dict):
+                    return f"fan.{mode}"
+                for part in parts:
+                    if INTEGER_KEY.fullmatch(part):
+                        return f"fan.{mode}.{part}"
     return None
 
 
