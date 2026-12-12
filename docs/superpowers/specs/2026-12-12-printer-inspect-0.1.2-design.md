@@ -89,7 +89,7 @@ CLI、SDK 和随包驱动以 0.1.2 为目标。保持 .NET 10、SuperCli 0.2.2�
 | `motion` | 返回任务状态与 `motion/x`、`motion/y`、`motion/z` 的坐标、单位 `mm` 和归零状态。报告有有效 `home_flag` 时依据 Studio 的逐轴规则；未上报时不沿用 Studio 的初始化默认值。现有 X2D 样本没有可靠坐标，返回 `null` 和部分覆盖。禁止用 `z_bias`、层高或任务进度推算位置。 |
 | `errors` | 根实体上按下节规则投影三类来源，不依赖任务状态，允许单独读取。 |
 
-字段依据见 [Studio 热床](https://github.com/bambulab/BambuStudio/blob/master/src/slic3r/GUI/DeviceCore/DevBed.cpp)、[舱温](https://github.com/bambulab/BambuStudio/blob/master/src/slic3r/GUI/DeviceCore/DevChamber.cpp)、[挤出机](https://github.com/bambulab/BambuStudio/blob/2273faba1db5df289d62bb06884547c632bb9768/src/slic3r/GUI/DeviceCore/DevExtruderSystem.cpp#L418-L419)、[X2D 机型](https://github.com/bambulab/BambuStudio/blob/master/resources/printers/N6.json)、[风道](https://github.com/bambulab/BambuStudio/blob/master/src/slic3r/GUI/DeviceCore/DevFan.cpp)、[灯](https://github.com/bambulab/BambuStudio/blob/master/src/slic3r/GUI/DeviceManager.cpp#L3336-L3342)及[轴状态](https://github.com/bambulab/BambuStudio/blob/master/src/slic3r/GUI/DeviceCore/DevAxis.h#L15-L17)。
+字段依据见 [Studio 热床](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/DeviceCore/DevBed.cpp#L8-L21)、[舱温](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/DeviceCore/DevChamber.cpp#L30-L43)、[挤出机](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/DeviceCore/DevExtruderSystem.cpp#L458-L494)、[X2D 机型](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/resources/printers/N6.json#L64-L85)、[风道](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/DeviceCore/DevFan.cpp#L178-L231)、[灯](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/DeviceManager.cpp#L3602-L3609)及[轴状态](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/DeviceCore/DevAxis.h#L16-L18)。
 
 ## 错误与解除
 
@@ -105,7 +105,7 @@ CLI、SDK 和随包驱动以 0.1.2 为目标。保持 .NET 10、SuperCli 0.2.2�
 
 HMS 按来源替换活动清单。即使外层为增量 `msg=1`，有效的 `hms` 数组也表示当时的全部活动项，从 `[A, B]` 变为 `[A]` 可以确认 B 解除。含坏行时保留可读项，标部分覆盖，不凭缺行判定解除。没有任何可读项的坏表标未知。外层完整报告缺少来源会清除该项基线，之后不能拿清除前的活动项推断解除。
 
-按[打印错误解析](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/DeviceManager.cpp#L3311-L3325)与 [HMS 解析](https://github.com/bambulab/BambuStudio/blob/master/src/slic3r/GUI/DeviceCore/DevHMS.cpp)处理。仅保留设备实际提供且能识别的原文、部件、级别及发生和解除时间。首次观测时间不能当作发生时间。既不跨查询推断历史，也不转储未知原始报文或凭据。
+按[打印错误解析](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/DeviceManager.cpp#L3311-L3325)与 [HMS 解析](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/DeviceCore/DevHMS.cpp#L8-L61)处理。仅保留设备实际提供且能识别的原文、部件、级别及发生和解除时间。首次观测时间不能当作发生时间。既不跨查询推断历史，也不转储未知原始报文或凭据。
 
 ## 验证边界
 

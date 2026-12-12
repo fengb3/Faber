@@ -78,8 +78,8 @@
 
 新增 `src/Faber.Drivers.Bambu/BambuLights.cs`、`BambuMotion.cs`，接入 `BambuReports.cs`。灯按节点合并，运动复用 `PrinterSnapshot.State`。
 
-- [x] 新建 `BambuLightsTests`、`BambuMotionTests`。验证闪烁、增量只更新一盏灯、显式空灯表和缺失灯表。用 `home_flag=5` 断言 X/Z 已归零、Y 未归零，未上报时为 `null`，有 `z_bias` 时仍断言 `Assert.Null(position)`。运行确认缺少这两个范围。
-- [x] 灯使用 `Merge(JsonElement print, bool full)` 及 `AddEntities(SnapshotBuilder builder)`，按 `node` 保留 `mode` 和可知用途。运动使用 `Merge(JsonElement print)` 及 `AddEntities(SnapshotBuilder builder, string? state)`。仅按已知协议解释归零标记，每轴单位 `mm`，无可靠位置时保持部分覆盖。
+- [x] 新建 `BambuLightsTests`、`BambuMotionTests`。验证闪烁、增量只更新一盏灯、显式空灯表和缺失灯表。用 `home_flag=5` 断言 X/Z 已归零、Y 未归零。接着只上报任务状态，验证 `msg=1` 增量保留三轴归零值，随后 `msg=0` 完整报告将三轴归零值重置为 `null`。有 `z_bias` 时仍断言 `Assert.Null(position)`。运行确认缺少这两个范围。
+- [x] 灯使用 `Merge(JsonElement print, bool full)` 及 `AddEntities(SnapshotBuilder builder)`，按 `node` 保留 `mode` 和可知用途。`BambuReports` 在完整报告到达时重建 `BambuMotion`，增量报告沿用已有实例。运动使用 `Merge(JsonElement print)` 及 `AddEntities(SnapshotBuilder builder, string? state)`。仅按已知协议解释归零标记，每轴单位 `mm`，无可靠位置时保持部分覆盖。
 - [x] 重跑两类测试与发现测试，通过后提交 `✨ Inspect lights and axis homing state`。
 
 ### 7. 设备故障、解除及来源时间
