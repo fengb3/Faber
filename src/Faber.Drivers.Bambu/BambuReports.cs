@@ -20,6 +20,7 @@ internal sealed class BambuReports
     private readonly string? devicePrefix;
     private readonly BambuAirduct airduct = new();
     private readonly BambuLights lights = new();
+    private readonly BambuErrors errors = new();
     private BambuHardware hardware = new();
     private BambuMotion motion = new();
     private BambuModel? model;
@@ -83,6 +84,7 @@ internal sealed class BambuReports
             airduct.Merge(print, full);
             lights.Merge(print, full);
             motion.Merge(print);
+            errors.Merge(print, receivedAt, full);
             HasFullReport |= full;
             return true;
         }
@@ -117,6 +119,8 @@ internal sealed class BambuReports
             lights.AddEntities(builder);
         if (sections.Contains("motion", StringComparer.Ordinal))
             motion.AddEntities(builder, status.State);
+        if (sections.Contains("errors", StringComparer.Ordinal))
+            errors.AddEntities(builder);
 
         foreach (string section in sections.Distinct(StringComparer.Ordinal))
             builder.SetCoverage(section, section switch
@@ -129,6 +133,7 @@ internal sealed class BambuReports
                 "chamber" => airduct.ChamberCoverage,
                 "lights" => lights.Coverage,
                 "motion" => "partial",
+                "errors" => errors.Coverage,
                 _ => "unsupported",
             });
         return builder.Build();
@@ -144,6 +149,7 @@ internal sealed class BambuReports
         AddWhenSupported("chamber", airduct.HasChamberEvidence(model));
         AddWhenSupported("lights", lights.HasEvidence);
         AddWhenSupported("motion", motion.HasEvidence);
+        AddWhenSupported("errors", errors.HasEvidence);
         builder.SetAvailableSections(available.ToArray(), isX2D && HasFullReport ? "complete" : "partial");
 
         void AddWhenSupported(string section, bool hasEvidence)

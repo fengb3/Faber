@@ -8,6 +8,68 @@ public sealed class BambuDiscoveryTests
 {
     private static readonly DateTimeOffset FirstReport = new(2026, 12, 12, 9, 0, 0, TimeSpan.Zero);
 
+    internal static readonly string[] X2dSections =
+        ["status", "toolheads", "feeders", "temperatures", "fans", "chamber", "lights", "motion", "errors"];
+
+    [Fact]
+    public void X2D_discovers_exactly_nine_sections_and_each_can_be_queried_individually()
+    {
+        var reports = new BambuReports();
+        Merge(reports, """
+            {"print":{"msg":0,"printer_type":"N6","gcode_state":"IDLE",
+             "bed_temper":34,"bed_target_temper":36,"print_error":0,"mc_print_error_code":0,"hms":[],
+             "home_flag":7,"lights_report":[{"node":"chamber_light","mode":"on"}],
+             "device":{"nozzle":{"exist":1,"info":[{"id":0}]},
+                       "airduct":{"parts":[{"id":16,"state":12},{"id":32,"state":286},{"id":160,"state":50},{"id":48,"state":0}],
+                                  "modeCur":0,"modeList":[{"modeId":0,"ctrl":[16,32,160,48]}]}},
+             "ams":{"ams_exist_bits":"1","tray_exist_bits":"1","ams":[{"id":"0","tray":[{"id":"0","tray_type":"PETG"}]}]}}}
+            """, FirstReport);
+
+        var discovery = reports.Observe([]);
+        Assert.Equal(X2dSections, discovery.AvailableSections);
+        Assert.Equal("complete", discovery.AvailableSectionsCoverage);
+        Assert.Empty(discovery.Sections);
+        Assert.Empty(discovery.Relations);
+        Assert.Empty(Assert.Single(discovery.Entities).Components);
+
+        string[][] expectedComponents =
+        [
+            ["faber.print-status"],
+            ["faber.nozzle", "faber.toolhead"],
+            ["faber.filament-feeder", "faber.filament-slot"],
+            ["bambu.temperature", "faber.nozzle", "faber.toolhead"],
+            ["bambu.fan"],
+            ["bambu.chamber"],
+            ["bambu.light"],
+            ["bambu.axis", "bambu.motion"],
+            ["bambu.errors"],
+        ];
+        foreach (var (section, expected) in X2dSections.Zip(expectedComponents))
+        {
+            var observation = reports.Observe([section]);
+            var result = Assert.Single(observation.Sections);
+            Assert.Equal(section, result.Section, StringComparer.Ordinal);
+            Assert.NotEqual("unsupported", result.Coverage, StringComparer.Ordinal);
+            Assert.Empty(observation.AvailableSections);
+            var types = observation.Entities.SelectMany(entity => entity.Components).Select(component => component.Type);
+            Assert.Equal(expected, types.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal), StringComparer.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void Discovers_errors_on_an_unknown_model_only_with_evidence()
+    {
+        var reports = new BambuReports();
+        Merge(reports, """{"print":{"msg":1,"hms":{}}}""", FirstReport);
+        Assert.Equal("status", Assert.Single(reports.Observe([]).AvailableSections));
+
+        Merge(reports, """{"print":{"msg":1,"hms":[]}}""", FirstReport.AddSeconds(1));
+        var discovery = reports.Observe([]);
+        Assert.Equal(["status", "errors"], discovery.AvailableSections);
+        Assert.Equal("partial", discovery.AvailableSectionsCoverage);
+        Assert.Empty(Assert.Single(discovery.Entities).Components);
+    }
+
     [Theory]
     [InlineData("""{"print":{}}""")]
     [InlineData("""{"print":{"command":"push_status","msg":0,"sequence_id":"0"}}""")]

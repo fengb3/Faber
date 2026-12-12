@@ -62,12 +62,14 @@ public sealed class BrokerReaderTests
         using var deadline = new CancellationTokenSource(TestLimit);
 
         var error = await Assert.ThrowsAsync<IOException>(() =>
-            BambuLanReader.ReadAsync("127.0.0.1", DeviceId, wrongCode, printer.Port, [printer.Root], deadline.Token));
+            BambuLanReader.ReadObservationAsync("127.0.0.1", DeviceId, wrongCode, printer.Port, [printer.Root],
+                ["errors"], deadline.Token));
 
         Assert.True(printer.ReceivedConnect);
         Assert.False(printer.Subscription.Task.IsCompleted);
+        Assert.False(printer.Request.Task.IsCompleted);
         Assert.Contains("访问码", error.Message);
-        Assert.DoesNotContain(wrongCode, error.ToString());
+        AssertRedacted(error, wrongCode);
     }
 
     [Fact]
@@ -76,10 +78,50 @@ public sealed class BrokerReaderTests
         await using var printer = await BrokerPrinter.StartAsync(DeviceId, AccessCode);
         using var deadline = new CancellationTokenSource(TestLimit);
 
-        await Assert.ThrowsAsync<TimeoutException>(() =>
-            BambuLanReader.ReadAsync("127.0.0.1", DeviceId, AccessCode, printer.Port, [printer.Root], deadline.Token, TimeSpan.FromSeconds(2)));
+        var read = BambuLanReader.ReadAsync("127.0.0.1", DeviceId, AccessCode, printer.Port, [printer.Root],
+            deadline.Token, TimeSpan.FromSeconds(5));
+        await WaitForRequest(printer, read, deadline.Token);
 
-        Assert.True(printer.Request.Task.IsCompletedSuccessfully);
+        await Assert.ThrowsAsync<TimeoutException>(() => read);
+    }
+
+    [Fact]
+    public async Task Error_query_after_an_empty_envelope_fails_on_disconnect()
+    {
+        Task<PrinterObservation> read;
+        using var deadline = new CancellationTokenSource(TestLimit);
+        await using (var printer = await BrokerPrinter.StartAsync(DeviceId, AccessCode))
+        {
+            read = BambuLanReader.ReadObservationAsync("127.0.0.1", DeviceId, AccessCode, printer.Port, [printer.Root],
+                ["errors"], deadline.Token);
+            await WaitForRequest(printer, read, deadline.Token);
+            await printer.ReportAsync("""{"print":{"command":"push_status","msg":0,"sequence_id":"0"}}""", deadline.Token);
+        }
+
+        var error = await Assert.ThrowsAsync<IOException>(() => read);
+        Assert.Contains("断开", error.Message);
+        AssertRedacted(error, AccessCode);
+    }
+
+    [Fact]
+    public async Task Error_query_times_out_after_requesting_status_without_a_report()
+    {
+        await using var printer = await BrokerPrinter.StartAsync(DeviceId, AccessCode);
+        using var deadline = new CancellationTokenSource(TestLimit);
+        var read = BambuLanReader.ReadObservationAsync("127.0.0.1", DeviceId, AccessCode, printer.Port, [printer.Root],
+            ["errors"], deadline.Token, TimeSpan.FromSeconds(5));
+        await WaitForRequest(printer, read, deadline.Token);
+        await printer.ReportAsync("""{"print":{"command":"push_status","msg":0,"sequence_id":"0"}}""", deadline.Token);
+
+        var error = await Assert.ThrowsAsync<TimeoutException>(() => read);
+        Assert.Contains("超时", error.Message);
+        AssertRedacted(error, AccessCode);
+    }
+
+    private static void AssertRedacted(Exception error, string code)
+    {
+        Assert.DoesNotContain(code, error.ToString());
+        Assert.DoesNotContain(DeviceId, error.ToString());
     }
 
     [Fact]

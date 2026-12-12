@@ -1,5 +1,6 @@
+using System.Text.Json;
 using Faber.Drivers.Bambu;
-using Xunit;
+using Faber.Sdk;
 
 namespace Faber.Tests;
 
@@ -23,9 +24,7 @@ public sealed class BambuLanSnapshotTests
             """, deadline.Token);
 
         var observation = await read;
-        Assert.Contains("status", observation.AvailableSections, StringComparer.Ordinal);
-        Assert.Contains("toolheads", observation.AvailableSections, StringComparer.Ordinal);
-        Assert.Contains("feeders", observation.AvailableSections, StringComparer.Ordinal);
+        Assert.Equal(BambuDiscoveryTests.X2dSections, observation.AvailableSections);
         Assert.Equal(coverage, observation.AvailableSectionsCoverage);
         Assert.Empty(observation.Sections);
         Assert.Empty(observation.Relations);
@@ -96,5 +95,48 @@ public sealed class BambuLanSnapshotTests
         Assert.Equal("PREPARE", snapshot.State);
         Assert.Null(snapshot.ProgressPercent);
         Assert.Equal(51d, snapshot.BedCelsius);
+    }
+
+    [Fact]
+    public async Task Reads_errors_without_task_state_and_a_new_connection_has_no_baseline()
+    {
+        const string serial = "01P00A000000001";
+        const string code = "testcode";
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var first = await ReadErrorsAsync(serial, code,
+            """{"print":{"msg":0,"print_error":-42,"hms":[{"attr":1,"code":2}],"serial":"unrelated-data"}}""", deadline.Token);
+
+        var active = BambuErrorsTests.Source(first, "print_error");
+        Assert.Equal("active", active.GetProperty("state").GetString());
+        Assert.Equal(-42, Assert.Single(active.GetProperty("active").EnumerateArray()).GetProperty("code").GetInt32());
+        Assert.Equal("active", BambuErrorsTests.Source(first, "hms").GetProperty("state").GetString());
+        AssertSanitized(Assert.Single(Assert.Single(first.Entities).Components).PayloadJson, serial, code);
+        Assert.DoesNotContain("unrelated-data", Assert.Single(Assert.Single(first.Entities).Components).PayloadJson);
+
+        var next = await ReadErrorsAsync(serial, code, """{"print":{"msg":0,"print_error":0}}""", deadline.Token);
+        var clear = BambuErrorsTests.Source(next, "print_error");
+        Assert.Equal("clear", clear.GetProperty("state").GetString());
+        Assert.Empty(clear.GetProperty("active").EnumerateArray());
+        Assert.Empty(clear.GetProperty("cleared").EnumerateArray());
+        var unknown = BambuErrorsTests.Source(next, "hms");
+        Assert.Equal("unknown", unknown.GetProperty("state").GetString());
+        Assert.Equal(JsonValueKind.Null, unknown.GetProperty("observedAt").ValueKind);
+        Assert.Empty(unknown.GetProperty("cleared").EnumerateArray());
+    }
+
+    private static async Task<PrinterObservation> ReadErrorsAsync(string serial, string code, string payload, CancellationToken cancellationToken)
+    {
+        await using var printer = await BrokerPrinter.StartAsync(serial, code);
+        var read = BambuLanReader.ReadObservationAsync("127.0.0.1", serial, code, printer.Port, [printer.Root],
+            ["errors"], cancellationToken);
+        await printer.Request.Task.WaitAsync(cancellationToken);
+        await printer.ReportAsync(payload, cancellationToken);
+        return await read;
+    }
+
+    private static void AssertSanitized(string payload, string serial, string code)
+    {
+        Assert.DoesNotContain(serial, payload);
+        Assert.DoesNotContain(code, payload);
     }
 }
