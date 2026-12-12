@@ -59,7 +59,7 @@ public sealed class BambuDiscoveryTests
         Merge(reports, BambuComponentsTests.DualAms, FirstReport);
 
         var discovery = reports.Observe([]);
-        Assert.Equal(["status", "toolheads", "feeders"], discovery.AvailableSections);
+        Assert.Equal(["status", "toolheads", "feeders", "temperatures"], discovery.AvailableSections);
         Assert.Equal("partial", discovery.AvailableSectionsCoverage);
     }
 

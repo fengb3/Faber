@@ -105,6 +105,7 @@ internal sealed class BambuReports
                 "status" => status.State is null ? "partial" : "complete",
                 "toolheads" => HardwareCoverage(hardware.ToolheadCoverage, isX2D),
                 "feeders" => HardwareCoverage(hardware.FeederCoverage, isX2D),
+                "temperatures" => isX2D && !hardware.HasChamberTemperature ? "partial" : hardware.TemperatureCoverage,
                 _ => "unsupported",
             });
         return builder.Build();
@@ -117,6 +118,8 @@ internal sealed class BambuReports
             available.Add("toolheads");
         if (isX2D || hardware.FeederCoverage != "unsupported")
             available.Add("feeders");
+        if (isX2D || hardware.HasTemperatureEvidence)
+            available.Add("temperatures");
         builder.SetAvailableSections(available.ToArray(), isX2D && HasFullReport ? "complete" : "partial");
     }
 
@@ -144,11 +147,6 @@ internal sealed class BambuReports
             && value >= 0 && value <= maximum ? value : null;
     }
 
-    private static double? ReadTemperature(JsonElement print, string name, double? previous)
-    {
-        if (!print.TryGetProperty(name, out var field))
-            return previous;
-        return double.TryParse(field.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
-            && double.IsFinite(value) ? value : null;
-    }
+    private static double? ReadTemperature(JsonElement print, string name, double? previous) =>
+        print.TryGetProperty(name, out var field) ? BambuHardware.ParseTemperature(field) : previous;
 }
