@@ -64,6 +64,15 @@ def smoke(cli, home, bundle):
         assert "smoke-key" not in result.stdout + result.stderr
         return result.stdout if code == 0 else result.stderr
 
+    def check_camera_help():
+        for flags in ((), ("--help",)):
+            help_text = run("printer", "camera", *flags)
+            assert "snapshot" in help_text and "live" in help_text, help_text
+            assert "inspect" in help_text and "--section cameras" in help_text, help_text
+            assert not any(line.split()[:1] == ["list"] for line in help_text.splitlines()), help_text
+        run("printer", "camera", "list", code=1)
+
+    check_camera_help()
     assert "printer" in run("--help")
     assert "server-info" in run("moonraker", "--help")
     assert "ams" in run("bambu", "--help")
@@ -92,6 +101,15 @@ def smoke(cli, home, bundle):
             assert {"from": "toolhead", "kind": "contains", "to": "extruder1"} in details["relations"]
             feeders = json.loads(run(*inspect, "--section", "feeders"))
             assert feeders["sections"] == [{"section": "feeders", "coverage": "unsupported"}]
+            cameras = json.loads(run(*inspect, "--section", "cameras"))
+            assert cameras["sections"] == [{"section": "cameras", "coverage": "unsupported"}]
+            assert cameras["entities"] == [{"id": "printer", "components": []}]
+            assert cameras["relations"] == []
+            photo = home / "desk.jpg"
+            for action, flags in (("snapshot", ("--save", str(photo))), ("live", ())):
+                error = run("printer", "camera", action, "--printerName", "desk", *flags, code=1)
+                assert "驱动不支持相机操作" in error, error
+                assert not photo.exists()
             info_args = ("moonraker", "server-info", "--printerName", "desk")
             assert json.loads(run(*info_args)) == {
                 "klippyConnected": True, "klippyState": "ready",
@@ -120,6 +138,7 @@ def smoke(cli, home, bundle):
         shutil.rmtree(user)
         # Exercise the standalone host as well, with every native driver uninstalled.
         shutil.rmtree(bundle / "plugins" / "bambu")
+        check_camera_help()
         assert json.loads(run("printer", "info", "--printerName", "desk"))["name"] == "desk"
         assert "moonraker/lan" in run("printer", "status", "--printerName", "desk", code=1)
         run("printer", "rename", "--printerName", "desk", "--new-name", "old")
