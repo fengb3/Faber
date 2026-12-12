@@ -12,11 +12,13 @@ internal sealed class BambuReports
         "gcode_state", "subtask_name", "gcode_file", "mc_percent", "layer_num", "total_layer_num",
         "mc_remaining_time", "nozzle_temper", "bed_temper", "bed_target_temper", "chamber_temper", "ctt",
         "ams", "lights_report", "home_flag", "print_error", "mc_print_error_code", "hms",
+        "support_chamber", "support_chamber_temp_display", "support_chamber_temp_edit",
     ];
 
     private static readonly string[] DeviceFields = ["nozzle", "extruder", "bed_temp", "ctc", "airduct"];
 
     private readonly string? devicePrefix;
+    private readonly BambuAirduct airduct = new();
     private BambuHardware hardware = new();
     private BambuModel? model;
     private string? subtaskName;
@@ -72,6 +74,7 @@ internal sealed class BambuReports
             if (full)
                 hardware = new BambuHardware();
             hardware.Merge(print, full);
+            airduct.Merge(print, full);
             HasFullReport |= full;
             return true;
         }
@@ -99,6 +102,9 @@ internal sealed class BambuReports
                 status.NozzleCelsius, status.BedCelsius));
 
         hardware.AddEntities(builder, sections);
+        var chamberNode = hardware.HasChamberTemperature && sections.Contains("temperatures", StringComparer.Ordinal)
+            ? builder.GetEntity("chamber") : null;
+        airduct.AddEntities(builder, sections, model, chamberNode);
         foreach (string section in sections.Distinct(StringComparer.Ordinal))
             builder.SetCoverage(section, section switch
             {
@@ -106,6 +112,8 @@ internal sealed class BambuReports
                 "toolheads" => HardwareCoverage(hardware.ToolheadCoverage, isX2D),
                 "feeders" => HardwareCoverage(hardware.FeederCoverage, isX2D),
                 "temperatures" => TemperatureCoverage(),
+                "fans" => airduct.FanCoverage(model),
+                "chamber" => airduct.ChamberCoverage,
                 _ => "unsupported",
             });
         return builder.Build();
@@ -120,13 +128,18 @@ internal sealed class BambuReports
             available.Add("feeders");
         if (isX2D || hardware.HasTemperatureEvidence)
             available.Add("temperatures");
+        if (isX2D || airduct.HasFans || model?.FanMappings.Count > 0)
+            available.Add("fans");
+        if (isX2D || airduct.HasChamberEvidence(model))
+            available.Add("chamber");
         builder.SetAvailableSections(available.ToArray(), isX2D && HasFullReport ? "complete" : "partial");
     }
 
     private string TemperatureCoverage()
     {
-        bool expectsChamberTemperature = model?.Chamber is
-            { SupportsChamberTemperatureDisplay: true } or { SupportsChamberTemperatureEdit: true };
+        var chamber = airduct.ChamberCapabilities(model);
+        bool expectsChamberTemperature = chamber.SupportsChamber != false
+            && (chamber.SupportsChamberTemperatureDisplay == true || chamber.SupportsChamberTemperatureEdit == true);
         return expectsChamberTemperature && !hardware.HasChamberTemperature
             ? "partial"
             : hardware.TemperatureCoverage;
