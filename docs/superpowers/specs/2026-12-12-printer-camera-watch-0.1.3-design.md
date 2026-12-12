@@ -1,15 +1,17 @@
 # Faber 0.1.3 · 打印机相机与持续监看设计
 
-**状态**　提案，待审阅。已确定使用本机 FFmpeg 与 ffplay。以下接口、默认值和限制是本次设计建议。实现和验证进度以[系列验收记录](../../versions/0.1.x-printer-routes.md#v013)为准。
+**状态**　2026-12-13 修订，待复审。镜头发现并入 `inspect`，`printer camera` 只提供 `snapshot` 和 `live`。使用本机 FFmpeg 与 ffplay。实现和验证进度见[系列验收记录](../../versions/0.1.x-printer-routes.md#v013)。
 
 ## 使用场景与范围
 
 用户在本机按已登记的打印机别名选择镜头，保存一张能与现场对照的照片，或打开一个前台实况窗口。打印过程中，另一个终端能持续看到进度、温度和设备告警的变化。两条路径可以单独运行。先在拓竹 X2D 上验收，Moonraker 保留现有查询并支持轮询监看。
 
-沿用 0.1.2 的登记、凭据、单次查询和九项 X2D section。相机有独立命令。0.1.3 不改打印机设置、不切换设备的实况源、不启动打印、不录制视频、不访问云服务。后台订阅和事件恢复留给 [0.2.x](../../versions/0.2.x-serve-api.md)。
+沿用 0.1.2 的登记、凭据和单次查询。保留 X2D 原有九项 section，按设备证据决定是否增加 `cameras`。0.1.3 不改打印机设置、不切换设备的实况源、不启动打印、不录制视频、不访问云服务。后台订阅和事件恢复留给 [0.2.x](../../versions/0.2.x-serve-api.md)。
 
 ```powershell
-faber printer camera list --printerName home
+faber printer inspect --printerName home
+faber printer inspect --printerName home --section cameras
+faber printer camera
 faber printer camera snapshot --printerName home --save before.jpg
 faber printer camera live --printerName home
 faber printer watch --printerName home --output json
@@ -25,36 +27,85 @@ faber printer watch --printerName home --output json
 
 建议拓竹在一个 MQTT 会话中连续接收报告。没有持续读取接口的驱动沿用单次查询，明确显示轮询的能力边界。
 
-## 相机命令与结果
+## 通过 inspect 发现镜头
 
-`list` 需要成功读取设备报告，无需本机播放器。以下为模拟返回。两个能力标记表示当前设备允许尝试的操作，实际连通性、解码能力和本机工具在操作时验证。
+`printer inspect` 沿用现有三字段发现结果。驱动根据当前打印机决定是否在 `availableSections` 加入 `cameras`。默认结果不带镜头详情。`printer inspect --section cameras` 复用 `IPrinterDriver.ReadAsync` 和标准组件快照。两个查询都不连接媒体端口，不依赖 FFmpeg 或 ffplay。
+
+| 驱动掌握的证据 | 默认发现 | 显式单查 `cameras` |
+|---|---|---|
+| 确认有相机，实况可用 | 列出 | 返回镜头实体及各自可执行的操作 |
+| 确认有相机，实况关闭、暂不可用或只支持一种操作 | 列出 | 保留已识别镜头，标出受限操作和原因 |
+| 确认当前设备没有相机 | 省略 | `complete`，仅有 `printer` 根实体，没有镜头和关系 |
+| 当前驱动未实现相机查询 | 省略 | `unsupported`，仅有根实体。现有 Moonraker 驱动走此路径 |
+| 有效报告不足以确定是否有相机 | 省略，`availableSectionsCoverage` 为 `partial` | `partial`，不能由缺少镜头推断没有硬件 |
+| 已知有相机，镜头清单或当前源不明 | 列出 | `partial`，只返回有证据的镜头，身份不明时禁用取流 |
+
+发现覆盖度说明 section 是否列全，单查覆盖度说明该范围的证据是否完整。实况关闭本身不降低清单覆盖度。以上单查均为成功观测，退出码为 0。连接失败、认证失败或超时且无有效报告时报告查询错误，退出码为 1，不生成空清单。
+
+每个镜头是 `printer` 通过 `contains` 关联的子实体，ID 为 `cameras/<镜头标识>`。`faber.camera` v1 的 `current` 表示是否为当前源，`available` 表示当前能否取流，未知时可为 `null`。`snapshot` 和 `live` 分别表示驱动在当前条件下是否允许尝试该操作。受限时用 `reason` 说明原因。驱动依据结构化状态判断可用性，宿主无需解析原因文字。`name` 和 `resolution` 没有依据时为 `null`。不输出媒体地址、访问码或认证报文。
+
+以下模拟一台已识别镜头但关闭了局域网实况的设备。`--camera` 和截图结果的 `cameraId` 都使用完整实体 ID，例如 `cameras/4`。
 
 ```json
 {
-  "observedAt": "2026-12-12T10:00:00.0000000+08:00",
-  "coverage": "partial",
-  "cameras": [
-    { "id": "default", "current": true, "snapshot": true, "live": true, "reason": null }
-  ]
+  "observedAt": "2026-12-13T10:00:00.0000000+08:00",
+  "sections": [{ "section": "cameras", "coverage": "complete" }],
+  "entities": [
+    { "id": "printer", "components": [] },
+    {
+      "id": "cameras/4",
+      "components": [{
+        "type": "faber.camera",
+        "schemaVersion": 1,
+        "payload": {
+          "name": null, "resolution": null, "current": true,
+          "available": false, "snapshot": false, "live": false,
+          "reason": "局域网实况已关闭，请在打印机上开启后重试。"
+        }
+      }]
+    }
+  ],
+  "relations": [{ "from": "printer", "kind": "contains", "to": "cameras/4" }]
 }
 ```
 
-- `complete` 的空数组只用于驱动确认没有相机。`partial` 的空数组表示信息不足。没有相机接口、认证失败、查询超时分别返回中文错误和非零退出码。能识别镜头但实况关闭时保留该行，两个能力为 `false`，给出中文原因及检查 LAN Only Liveview 的提示。
-- `snapshot` 和 `live` 均先发现镜头。可传 `--camera <ID>` 精确选择。省略时优先唯一的当前镜头，其次是清单中唯一的镜头。存在歧义时提示可选 ID。指定了不可用或不存在的 ID 时拒绝取流，绝不替换为其他镜头。
-- `snapshot` 要求 `--save` 指向新建的 `.jpg` 或 `.jpeg` 文件。每次重新取流，采集时间是本机收到本次完整关键帧的时间。成功时返回 `cameraId`、`observedAt`、`save`，例如 `{"cameraId":"default","observedAt":"2026-12-12T10:01:00.0000000+08:00","save":"before.jpg"}`。先检查目录和冲突，在目标目录写独占临时文件，再以不覆盖方式改名。失败清理临时文件，原文件保持不变。
+## 常驻命令与设备能力检查
+
+`printer camera` 始终出现在帮助中。单独调用和加 `--help` 都显示中文帮助，列出 `snapshot`、`live`，提示用 `printer inspect --printerName <别名> --section cameras` 查看镜头，返回 0。无需别名、登记、凭据、网络或媒体工具。只有两个操作子命令要求 `--printerName`。
+
+1. 宿主解析别名，绑定登记并按 `driver/via` 查找可选相机服务。缺少该服务时提示“当前驱动不支持相机操作。”，不推断硬件状况。驱动可只实现相机查询，此时两个操作标记均为 `false`。未安装登记所需的基础驱动时，沿用原有的缺少驱动提示。
+2. 驱动结合机型和附件、当前报告、连接权限，复用 `inspect` 的同一套能力判断。用户可直接执行操作。宿主不预调 `ReadAsync`，不缓存先前的 `inspect` 输出。拓竹在本次操作的同一 MQTT 会话中获取和复核证据。
+3. 显式 `--camera` 必须精确匹配实体 ID（区分大小写），禁止回退。省略时优先选唯一的当前源，其次考虑唯一且可确认身份的镜头。歧义时提示指定 ID。清单不全时，不能把未列出的 ID 判定为不存在。
+4. 检查所选镜头对应的 `snapshot` 或 `live`。只有允许时才检查所需媒体工具并打开媒体连接。能力检查失败时，向标准错误写中文原因并返回 1，不连接 RTSPS、不启动媒体进程、不创建图片或临时文件。
+
+| 直接执行操作时的结果 | 示例诊断 |
+|---|---|
+| 确认无相机 | 打印机 office 不支持相机功能。 |
+| 已有镜头，实况关闭 | 打印机 home 的局域网实况已关闭，请在打印机上开启后重试。 |
+| 无法确认设备能力 | 暂时无法确认打印机 home 的相机能力，请稍后重试。 |
+| 镜头存在但不支持所选操作 | 镜头 cameras/4 不支持截图。 |
+| 报告完整但找不到所选 ID | 未找到镜头 cameras/5，请运行 `printer inspect --printerName home --section cameras` 核对镜头 ID。 |
+
+连接、认证和媒体工具错误按实际失败阶段报告。相机检查不会阻止 `watch`。后续 `set`、`invoke` 也可沿用常驻入口、驱动检查和执行前复核的原则。
+
+### 截图与实况
+
+- `snapshot` 要求 `--save` 指向新建的 `.jpg` 或 `.jpeg` 文件。每次重新取流，采集时间是本机收到本次完整关键帧的时间。成功时返回 `cameraId`、`observedAt`、`save`，例如 `{"cameraId":"cameras/default","observedAt":"2026-12-13T10:01:00.0000000+08:00","save":"before.jpg"}`。先检查目录和冲突，在目标目录写独占临时文件，再以不覆盖方式改名。失败清理临时文件，原文件保持不变。
 - `live` 在前台打开 ffplay，播放开始后关闭窗口或按 q 正常退出。Ctrl+C 取消返回 130。断流、缺少工具、解码或播放器启动失败时给出可操作的中文诊断，返回非零。标准输出不混入视频字节、日志或进程参数。
 
 ### 拓竹如何判断可取流的镜头
+
+已确认机型为 X2D 时，依据[厂商规格中的内置实况相机](https://store.bblcdn.eu/s8/default/df93e9699b6f4b6ca26f9bf408e8ef7b/X2D_spec.pdf#page=2)在原九项后列出 `cameras`。缺少实况报告时，单查为 `partial`，不从规格推算可访问镜头、分辨率或第二路视频。其他机型按可靠的机型、选配及设备证据判断。仅缺少 `ipcam` 字段不能证明没有相机。
 
 沿用 MQTT 的设备校验、订阅和一次 `pushall` 请求。最多等待 20 秒取得完整报告，只有有效增量时按部分覆盖返回。按连接合并 `print.ipcam`，完整报告重置遗漏项，增量只更新上报字段。相机字段单独出现也能用于发现，不改变 `status` 单查对任务状态的要求。
 
 | 设备证据 | 处理 |
 |---|---|
-| `support_liveview_cams`、`current_liveview` | 保留有效非负整数的十进制 ID，去重并标出当前项。完整有效列表且与当前 ID 一致时可报完整的实况镜头清单。非当前镜头提示需先在设备端选中。只要有编号，必须有明确匹配的当前项才可取流。即使只列出一个编号，缺少当前项或当前值为 `-1` 时也标 `partial`，保留编号并禁用取流。 |
-| 未提供镜头编号或当前值为 `-1` | 未得到其他有效 ID 且有实况源证据（含明确关闭的实况设置）时提供 `default`，标 `partial`。不可从录像清单、机型、工具头传感器数推算可用视频流。冲突或畸形信息保留部分覆盖，无法确认身份时拒绝按编号抓取。 |
+| `support_liveview_cams`、`current_liveview` | 有效非负整数按十进制映射为 `cameras/<编号>`，去重并标出当前项。完整有效列表且与当前 ID 一致时可报完整的实况镜头清单。非当前镜头提示需先在设备端选中。只要有编号，必须有明确匹配的当前项才可取流。即使只列出一个编号，缺少当前项或当前值为 `-1` 时也标 `partial`，保留编号并禁用取流。 |
+| 未提供镜头编号或当前值为 `-1` | 未得到其他有效 ID 且有实况源证据（含明确关闭的实况设置）时提供 `cameras/default`，标 `partial`。不可从录像清单、机型、工具头传感器数推算可用视频流。冲突或畸形信息保留部分覆盖，无法确认身份时拒绝按编号抓取。 |
 | `rtsp_url` 是有效的 `rtsps` 地址 | 仅用作协议证据。该字段缺失时可采用 `liveview.local=rtsps`。使用已登记目标和固定路径。明确禁用、相机未就绪、协议未知或不支持时，分别说明原因。缺字段与空数组均不足以证明无相机。 |
 
-拓竹在同一次相机命令中从发现到取帧结束持续订阅 MQTT。开始取流前、截图返回前复核当前源，实况期间监听变化。一旦上报切换、当前源信息相互矛盾、完整报告丢失确认依据、实况被关闭或 MQTT 断开，立即停止，丢弃尚未交付的照片并报告原因。增量未提及相机时保留上次观测。此保证以设备已送达的报告为限，视频帧本身没有可独立核实的镜头身份。`default` 只表示无编号的当前源。
+拓竹在一次截图或实况操作中从能力检查到取流结束持续订阅 MQTT。开始取流前、截图返回前复核当前源，实况期间监听变化。一旦上报切换、当前源信息相互矛盾、完整报告丢失确认依据、实况被关闭或 MQTT 断开，立即停止，丢弃尚未交付的照片并报告原因。增量未提及相机时保留上次观测。此保证以设备已送达的报告为限，视频帧本身没有可独立核实的镜头身份。`cameras/default` 只表示无编号的当前源。
 
 `ipcam_dev` 为 `"1"` 表示就绪，为 `"2"` 表示当前已释放，其他明确的非就绪值不允许取流。字段缺失时按实况证据判断。该字段本身不足以确认无相机。参见 [Studio 相机状态解析](https://github.com/bambulab/BambuStudio/blob/master/src/slic3r/GUI/DeviceCore/DevCamera.cpp#L5-L22)。
 
@@ -82,8 +133,8 @@ faber printer watch --printerName home --output json
 | 服务 | 约定 |
 |---|---|
 | `IPrinterWatchDriver.NextAsync(CancellationToken)` | 返回 `Task<PrinterObservation>`。首次建立会话，后续串行等待下一份变化，作用域销毁时断开。宿主对轮询结果忽略顶层采集时间做内容比较，拓竹驱动负责协议特有的去重。 |
-| `IPrinterCameraDriver.ListAsync(CancellationToken)` | 返回 `Task<CameraList>`。宿主检查时间、覆盖度、ID 唯一性、当前项和能力，再按用户输入选择。 |
-| `SnapshotAsync(string cameraId, CancellationToken)`、`LiveAsync(string cameraId, CancellationToken)` | 分别返回 `Task<CameraSnapshot>` 和 `Task`。拓竹驱动复核所选 ID 与当前源，负责媒体进程。截图以限定长度的 Base64 JPEG 跨越插件边界，宿主验证返回 ID、时间、大小和 JPEG 边界后保存。实况视频留在驱动与播放器之间。 |
+| `IPrinterDriver.ReadAsync` | 请求的 section 数组为空时发现范围，包含 `cameras` 时通过 `PrinterObservation` 返回组件和关系。无需单独的镜头清单服务。 |
+| `IPrinterCameraDriver.SnapshotAsync(string? cameraId, CancellationToken)`、`LiveAsync(string? cameraId, CancellationToken)` | 分别返回 `Task<CameraSnapshot>` 和 `Task`。`null` 表示让驱动按上述规则选择。驱动检查能力并管理媒体进程。截图返回实际镜头 ID、时间和限定长度的 Base64 JPEG。宿主校验非空 ID、显式指定时的一致性、时间、大小和 JPEG 边界后保存。实况视频留在驱动与播放器之间。 |
 
 CLI、SDK、随包驱动与测试插件的 SDK 引用同步到 0.1.3。用纯单查插件和可选能力插件分别验证原生加载。已有插件二进制兼容性以实际加载结果为准。README 在功能实现时同步安装、依赖、命令和迁移说明。
 
