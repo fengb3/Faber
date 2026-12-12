@@ -1,6 +1,6 @@
 # Faber 0.1.2 打印机状态与设备报错设计
 
-基线为 `origin/main` 的 `10407a6`。本设计落实[路线图](../../../ROADMAP.md#v01)中的 [0.1.2 范围与验收](../../versions/0.1.x-printer-routes.md#v012)，沿用 [0.1.1 部件、组件和关系模型](2026-12-09-faber-printer-driver-sdk-design.md)。下文描述拟交付行为，真机取样与验证结论另记在系列计划。
+基线为 `origin/main` 的 `10407a6`。本设计落实[路线图](../../../ROADMAP.md#v01)中的 [0.1.2 范围与验收](../../versions/0.1.x-printer-routes.md#v012)，沿用 [0.1.1 部件、组件和关系模型](2026-12-09-faber-printer-driver-sdk-design.md)。开发任务见[实施计划](../plans/2026-12-12-printer-inspect-0.1.2.md)，真机取样与验证结论另记在系列计划。
 
 ## 用户能做什么
 
