@@ -29,7 +29,9 @@ public sealed class BambuLanDriver : IPrinterDriver
         "LAN 访问码不能为空。",
         "这台打印机尚无可用的访问码。请运行 printer auth set --printerName <别名> 保存，或设置 FABER_BAMBU_ACCESS_CODE。");
 
-    public ConnectionCheck CheckConnection(PrinterConnection connection)
+    public ConnectionCheck CheckConnection(PrinterConnection connection) => ValidateConnection(connection);
+
+    private static ConnectionCheck ValidateConnection(PrinterConnection connection)
     {
         if (!IsHost(connection.Host))
             return new("--host 需要 IP 地址或 DNS 主机名，请去掉协议、路径及端口。", null);
@@ -38,12 +40,18 @@ public sealed class BambuLanDriver : IPrinterDriver
         return new(null, null);
     }
 
-    [SuppressMessage("Usage", "MA0015", Justification = "The invalid connection comes from the registry. The CLI displays the driver validation message verbatim.")]
     public Task<PrinterObservation> ReadAsync(PrinterReadRequest request, CancellationToken cancellationToken)
+    {
+        var (host, deviceId, accessCode) = Bind(current, cancellationToken);
+        return read(host, deviceId, accessCode, request.Sections, cancellationToken);
+    }
+
+    [SuppressMessage("Usage", "MA0015", Justification = "The invalid connection comes from the registry. The CLI displays the driver validation message verbatim.")]
+    internal static (string Host, string DeviceId, string AccessCode) Bind(ICurrentPrinter current, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var connection = current.GetTarget(DriverKey).Connection;
-        if (CheckConnection(connection).Error is { } error)
+        if (ValidateConnection(connection).Error is { } error)
             throw new ArgumentException(error);
         if (connection.DeviceId is null)
             throw new InvalidOperationException("读取状态需要机身序列号。请使用 printer connection set 并提供 --device-id。");
@@ -52,7 +60,7 @@ public sealed class BambuLanDriver : IPrinterDriver
         if (string.IsNullOrWhiteSpace(accessCode))
             throw new InvalidOperationException("读取拓竹 LAN 状态需要访问码。");
 
-        return read(connection.Host, connection.DeviceId, accessCode, request.Sections, cancellationToken);
+        return (connection.Host, connection.DeviceId, accessCode);
     }
 
     internal async Task<AmsList> ListAmsAsync(CancellationToken cancellationToken)

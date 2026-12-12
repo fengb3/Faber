@@ -16,10 +16,13 @@ internal sealed class BrokerPrinter : IAsyncDisposable
     private readonly X509Certificate2 certificate;
     private readonly string reportTopic;
     private int connectCount;
+    private int requestCount;
 
     public X509Certificate2 Root { get; }
     public int Port => options.TlsEndpointOptions.Port;
-    public bool ReceivedConnect => Volatile.Read(ref connectCount) > 0;
+    public int ConnectCount => Volatile.Read(ref connectCount);
+    public int RequestCount => Volatile.Read(ref requestCount);
+    public bool ReceivedConnect => ConnectCount > 0;
     public TaskCompletionSource<string> Subscription { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource<MqttApplicationMessage> Request { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -54,8 +57,11 @@ internal sealed class BrokerPrinter : IAsyncDisposable
         };
         server.InterceptingPublishAsync += publish =>
         {
-            if (publish.ApplicationMessage.Topic != reportTopic)
+            if (publish.ApplicationMessage.Topic == $"device/{serial}/request")
+            {
+                Interlocked.Increment(ref requestCount);
                 Request.TrySetResult(publish.ApplicationMessage);
+            }
             return Task.CompletedTask;
         };
     }
@@ -75,9 +81,11 @@ internal sealed class BrokerPrinter : IAsyncDisposable
         }
     }
 
-    public Task ReportAsync(string payload, CancellationToken cancellationToken, bool retain = false)
+    public Task StopAsync() => server.StopAsync();
+
+    public Task ReportAsync(string payload, CancellationToken cancellationToken, bool retain = false, string? topic = null)
     {
-        var message = new MqttApplicationMessageBuilder().WithTopic(reportTopic).WithPayload(payload).WithRetainFlag(retain).Build();
+        var message = new MqttApplicationMessageBuilder().WithTopic(topic ?? reportTopic).WithPayload(payload).WithRetainFlag(retain).Build();
         return server.InjectApplicationMessage(new InjectedMqttApplicationMessage(message), cancellationToken);
     }
 
