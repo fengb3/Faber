@@ -4,17 +4,17 @@
 
 ## 用户能做什么
 
-用户在本机按别名发现当前打印机能查什么，再选取一个 ID 查询。脚本可以分辨设备明确报告正常、报告缺数据和 Faber 查询失败。每次命令只读一次当前状态。保留现有登记、凭据、离线 `printer info`、单机与多机 `status`、默认部件及品牌命令。相机、监看、操作控制、故障历史存储和在线错误翻译不在本版范围内。
+用户在本机按别名发现当前打印机能查什么，再选取一个 ID 查询。脚本可以分辨设备明确报告正常、报告缺数据和 Faber 查询失败。每次命令只读一次当前状态。保留现有登记、凭据、离线 `printer info`、单机与多机 `status`、部件查询及品牌命令。相机、监看、操作控制、故障历史存储和在线错误翻译不在本版范围内。
 
 **拓竹优先。** 本版六个新范围的开发与功能验收聚焦拓竹 LAN，以 X2D 面板为对照。Moonraker 只跟进新 SDK，保留已有查询。其他品牌和 Moonraker 的功能扩展等拓竹完成后再安排。
 
 ### 已有 section 与默认行为
 
-0.1.1 已经把 `toolheads` 和 `feeders` 定义为两个独立 section。0.1.2 把它们和新增范围一起放进拓竹的发现清单。默认调用仍一次查询两项，保留两种部件之间的供料关系。只查其中一项时，结果不会引用本次没返回的实体。
+0.1.1 的默认调用合并查询 `toolheads` 和 `feeders`。0.1.2 改为默认只列清单，这两项与其他 section 一样按 ID 单查。原先直接读取默认输出中 `entities` 的脚本需要加上相应的 `--section`。单项详情只引用当次返回的实体，不跨两次独立查询拼接供料关系。SDK 仍可在一次组合请求中返回 `feeds` 关系。
 
 | 调用 | 详情 |
 |---|---|
-| `inspect` | 采集时间 `observedAt`、本次两项的完整性 `sections`、部件和读数 `entities`、包含与供料关系 `relations`。0.1.2 增加可查 ID 与清单完整性。 |
+| `inspect` | 仅返回采集时间、可查 ID 和发现清单完整性。 |
 | `inspect --section toolheads` | 打印头、已识别喷嘴和各喷嘴可读的实测温度。 |
 | `inspect --section feeders` | 供料单元与槽位、占用情况和材料。 |
 
@@ -26,16 +26,13 @@ faber printer inspect --printerName home --section fans
 faber printer inspect --printerName home --section errors
 ```
 
-以下是默认输出的模拟节选。即使已经查明可以读哪些范围，本次也可能只取得部分供料器数据。
+以下是 X2D 默认输出的模拟示例。清单完整仅表示已列全可查询的范围。单查时仍有可能只取得部分读数。
 
 ```json
 {
+  "observedAt": "2026-12-12T10:00:00.0000000+08:00",
   "availableSections": ["status", "toolheads", "feeders", "temperatures", "fans", "chamber", "lights", "motion", "errors"],
-  "availableSectionsCoverage": "complete",
-  "sections": [
-    { "section": "toolheads", "coverage": "complete" },
-    { "section": "feeders", "coverage": "partial" }
-  ]
+  "availableSectionsCoverage": "complete"
 }
 ```
 
@@ -44,7 +41,7 @@ faber printer inspect --printerName home --section errors
 | 方式 | 取舍 |
 |---|---|
 | 在 `printer` 根实体上附加发现组件 | 旧驱动可沿用原服务指纹。宿主需将特定组件提升到输出顶层，还要约定缺少该组件时的行为。 |
-| **扩展 SDK 快照，已选定** | 驱动直接提供可用 ID 与清单完整性，宿主按类型校验，一轮采集就能返回详情和发现结果。服务指纹会变化，用户已接受第三方驱动同步升级。 |
+| **扩展 SDK 快照，已选定** | 驱动直接提供可用 ID 与清单完整性，宿主按类型校验，发现时无需构造部件详情。服务指纹会变化，用户已接受第三方驱动同步升级。 |
 
 CLI、SDK 和随包驱动以 0.1.2 为目标。保持 .NET 10、SuperCli 0.2.2、Native AOT 与现有服务方法。第三方驱动使用新版 SDK 重新发布对应 RID 的原生库和清单，整包替换。旧二进制与新宿主不混用，遇到不匹配按现有插件加载错误处理。升级说明覆盖如何在启动新版前移走不兼容插件并在更新后恢复。无需迁移登记和凭据文件。
 
@@ -52,9 +49,9 @@ CLI、SDK 和随包驱动以 0.1.2 为目标。保持 .NET 10、SuperCli 0.2.2�
 
 以下字段与合并规则为本次设计建议。给 `PrinterObservation` 增加 `string[] AvailableSections` 和 `string AvailableSectionsCoverage`，由 `SnapshotBuilder` 设置并复制。保留原有构造方式，未提供发现信息时默认空数组和 `partial`。ID 区分大小写、非空白、按原值唯一。宿主拒绝无效清单和未知覆盖值，沿用中文快照错误，不回显载荷。清单完整性只有 `complete` 和 `partial`。前者表示已列出驱动为当前设备确认的全部可查范围，后者表示仍有可能漏项。空数组仅在清单完整时表示确实没有可查范围。
 
-- 默认 `inspect` 仍只请求 `toolheads`、`feeders`。驱动随同一次快照返回发现信息，CLI 在原有字段之外输出上例两个顶层字段。JSON 和 Markdown 内的 JSON 保持一致。
-- 显式 `--section` 原样转交一个 ID，包括 `acme.chamber` 一类扩展。无需先发现，输出省略发现字段。`sections` 始终只含请求的各项。已知支持但读数或清单不足时为 `partial`，确认无法提供时为 `unsupported`，确认取得清单或摘要时为 `complete`。选填读数未知仍为 `null`。
-- Moonraker 复用已有读取结果公布 `status` 和 `toolheads`，不增加 HTTP 请求。对 `feeders` 和未实现的六个范围正常返回 `unsupported`，不因缺少功能而抛错。原有连接、鉴权及响应格式错误仍按查询失败处理。第三方测试插件公布 `status` 和 `fixture.channel`，只用于验证新版 SDK 和宿主。
+- 默认 `inspect` 发送 `PrinterReadRequest([])`。空数组表示只发现，不隐含任何详情请求。驱动快照保留 `printer` 根和空的 `Sections`。CLI 仅输出上例三个字段，JSON 和 Markdown 内的 JSON 保持一致。
+- 显式 `--section` 原样转交一个 ID，包括 `acme.chamber` 一类扩展。无需先发现，输出 `observedAt`、`sections`、`entities` 和 `relations`，省略发现字段。`sections` 只含本次请求的范围。已知支持但读数或清单不足时为 `partial`，确认无法提供时为 `unsupported`，确认取得清单或摘要时为 `complete`。选填读数未知仍为 `null`。
+- Moonraker 发现时只读已有的对象列表，公布 `status` 和 `toolheads`，不请求部件读数。对 `feeders` 和未实现的六个范围正常返回 `unsupported`，不因缺少功能而抛错。原有连接、鉴权及响应格式错误仍按查询失败处理。第三方测试插件公布 `status` 和 `fixture.channel`，只用于验证新版 SDK 和宿主。
 - 拓竹在本次连接内根据机型与实际报告列出支持项。按 [N6 机型定义](https://github.com/bambulab/BambuStudio/blob/master/resources/printers/N6.json#L82-L85)以序列号前缀 `20P` 识别 X2D，公布上例九项。收到完整报告后可标清单完整，只有增量时标 `partial`。即便清单完整，缺失的部件数据也只能标 `partial`，不能凭机型填入四个零档。
 - 未识别机型公布 `status` 和报告有证据的范围，发现标 `partial`，不套用 X2D 左右位置。显式查询六个新范围时，如果缺少证据，按数据未知返回 `partial`，例如只收到任务状态时查询风扇。原有 `toolheads`、`feeders` 在未知机型且没有对应报告时保留 0.1.1 的 `unsupported`。未知的范围 ID 也返回 `unsupported`。
 
