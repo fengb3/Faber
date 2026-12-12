@@ -51,11 +51,9 @@ internal sealed class BambuReports
                 return false;
 
             // Model metadata belongs to the connection and may arrive without any live fields.
-            var previousModel = model;
-            if (ReadString(print, "printer_type", null) is { } printerType)
-                model = BambuModels.Resolve(printerType, devicePrefix);
+            bool modelChanged = MergeModel(print);
             if (!HasReportData(print))
-                return !ReferenceEquals(previousModel, model);
+                return modelChanged;
 
             // Legacy push_status messages omit msg. An explicit unknown kind cannot establish a full baseline.
             var kind = ReadInt(print, "msg", null);
@@ -171,6 +169,17 @@ internal sealed class BambuReports
 
     private static string HardwareCoverage(string coverage, bool isX2D) =>
         isX2D && coverage == "unsupported" ? "partial" : coverage;
+
+    private bool MergeModel(JsonElement print)
+    {
+        if (!print.TryGetProperty("printer_type", out var field))
+            return false;
+
+        var previous = model;
+        var type = field.ValueKind == JsonValueKind.String ? field.GetString() : null;
+        model = string.IsNullOrWhiteSpace(type) ? null : BambuModels.Resolve(type, devicePrefix);
+        return !ReferenceEquals(previous, model);
+    }
 
     private static bool HasReportData(JsonElement print) =>
         ReportFields.Any(name => print.TryGetProperty(name, out _))

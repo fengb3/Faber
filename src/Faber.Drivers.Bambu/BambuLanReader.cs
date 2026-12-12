@@ -19,6 +19,7 @@ internal static class BambuLanReader
         string host, string deviceId, string accessCode, string[] sections, CancellationToken cancellationToken) =>
         ReadObservationAsync(host, deviceId, accessCode, 8883, PrinterRoots.Value, sections, cancellationToken);
 
+    // An injected client retains the read handlers. Use it for one read and dispose it in the caller.
     internal static Task<PrinterObservation> ReadObservationAsync(
         string host, string deviceId, string accessCode, int port, X509Certificate2Collection trustedRoots,
         string[] sections, CancellationToken cancellationToken, TimeSpan? timeout = null, IMqttClient? mqttClient = null) =>

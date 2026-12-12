@@ -176,6 +176,25 @@ public sealed class BambuDiscoveryTests
         Assert.Equal(FirstReport, reports.Latest?.ObservedAt);
     }
 
+    [Theory]
+    [InlineData("123")]
+    [InlineData("\"  \"")]
+    [InlineData("null")]
+    public void Invalid_type_disables_prefix_capabilities_until_a_valid_type_arrives(string type)
+    {
+        var reports = new BambuReports("20P");
+        Merge(reports, $$$"""{"print":{"msg":0,"printer_type":{{{type}}},"gcode_state":"IDLE"}}""", FirstReport);
+        var generic = reports.Observe([]);
+        Assert.Equal("status", Assert.Single(generic.AvailableSections));
+        Assert.Equal("partial", generic.AvailableSectionsCoverage);
+        Assert.Single(reports.Observe(["chamber"]).Entities);
+
+        Merge(reports, """{"print":{"msg":1,"mc_percent":10}}""", FirstReport.AddSeconds(1));
+        Assert.Equal("status", Assert.Single(reports.Observe([]).AvailableSections));
+        Merge(reports, """{"print":{"msg":1,"printer_type":"N6"}}""", FirstReport.AddSeconds(2));
+        Assert.Equal(X2dSections, reports.Observe([]).AvailableSections);
+        Assert.Equal("complete", reports.Observe([]).AvailableSectionsCoverage);
+    }
 
     [Fact]
     public void Malformed_hms_counts_as_a_report_without_a_task_state()

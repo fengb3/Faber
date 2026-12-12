@@ -199,6 +199,28 @@ public sealed class BambuAirductTests
         Assert.Equal(JsonValueKind.Null, Payload(read, "chamber", "bambu.chamber").GetProperty("modes").ValueKind);
     }
 
+    [Theory]
+    [InlineData("null")]
+    [InlineData("{}")]
+    public void Malformed_parts_clear_speeds_but_retain_fan_identity_and_mode(string parts)
+    {
+        var reports = X2dReports();
+        MergeAirduct(reports, """{"modeCur":1}""");
+        AssertFan(reports.Observe(["fans"]), "fans/left", 2, "left", "heating", 30, false);
+
+        MergeAirduct(reports, $$$"""{"parts":{{{parts}}}}""");
+        var invalid = reports.Observe(["fans", "chamber"]);
+        AssertFan(invalid, "fans/left", 2, "left", "heating", null, false);
+        AssertFan(invalid, "fans/right", 10, "right", "filter", null, true);
+        Assert.Equal("partial", Coverage(invalid, "fans"));
+        Assert.Equal("complete", Coverage(invalid, "chamber"));
+
+        MergeAirduct(reports, """{"parts":[{"id":32,"state":0}]}""");
+        var recovered = reports.Observe(["fans"]);
+        AssertFan(recovered, "fans/left", 2, "left", "heating", 0, false);
+        AssertFan(recovered, "fans/right", 10, "right", "filter", null, true);
+    }
+
     [Fact]
     public void Submode_only_delta_discovers_and_describes_the_chamber_without_a_model()
     {

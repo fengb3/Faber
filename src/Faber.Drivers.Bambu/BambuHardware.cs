@@ -67,14 +67,43 @@ internal sealed class BambuHardware
         // A component temperature supersedes both legacy fields reported in this frame.
         if (device.TryGetProperty("bed_temp", out var bedTemp))
             bed = DecodeTemperature(bedTemp);
-        if (TryObject(device, "ctc", out var ctc) && TryObject(ctc, "info", out var info)
-            && info.TryGetProperty("temp", out var chamberTemp))
-            chamber = DecodeTemperature(chamberTemp);
+        if (device.TryGetProperty("ctc", out var ctc))
+        {
+            if (HasInvalidInfo(ctc, JsonValueKind.Object, out var info))
+                chamber = default(BambuTemperature);
+            else if (info.ValueKind == JsonValueKind.Object && info.TryGetProperty("temp", out var chamberTemp))
+                chamber = DecodeTemperature(chamberTemp);
+        }
 
-        if (TryObject(device, "extruder", out var extruder) && TryArray(extruder, "info", out var tools))
-            MergeExtruders(tools);
-        if (TryObject(device, "nozzle", out var nozzle))
+        MergeToolheads(device, full);
+    }
+
+    private void MergeToolheads(JsonElement device, bool full)
+    {
+        // Invalidate old bindings before accepting any new ones from this frame.
+        if (device.TryGetProperty("nozzle", out var nozzle))
             MergeNozzles(nozzle, full);
+        if (device.TryGetProperty("extruder", out var extruder))
+        {
+            if (HasInvalidInfo(extruder, JsonValueKind.Array, out var tools))
+                extruders.Clear();
+            else if (tools.ValueKind == JsonValueKind.Array)
+                MergeExtruders(tools);
+        }
+
+        if (nozzle.ValueKind == JsonValueKind.Object && nozzle.TryGetProperty("exist", out var exist))
+        {
+            nozzleMask = ParseNumber(exist);
+            if (nozzleMask is >= 0 and < 65536 and int mask)
+                ForgetAbsentNozzleBindings(mask);
+        }
+    }
+
+    private static bool HasInvalidInfo(JsonElement component, JsonValueKind expected, out JsonElement info)
+    {
+        info = default;
+        return component.ValueKind != JsonValueKind.Object ||
+            (component.TryGetProperty("info", out info) && info.ValueKind != expected);
     }
 
     private void ForgetAbsentNozzleBindings(int mask)
@@ -92,15 +121,16 @@ internal sealed class BambuHardware
     private void MergeNozzles(JsonElement nozzle, bool full)
     {
         seenNozzles = true;
-        if (nozzle.TryGetProperty("exist", out var exist))
+        if (HasInvalidInfo(nozzle, JsonValueKind.Array, out var list))
         {
-            nozzleMask = ParseNumber(exist);
-            // Reconcile the extruder rows against presence reported in this frame.
-            if (nozzleMask is >= 0 and < 65536 and int mask)
-                ForgetAbsentNozzleBindings(mask);
+            fullNozzles = false;
+            nozzles.Clear();
+            extruders.Clear();
+            if (nozzle.ValueKind != JsonValueKind.Object)
+                nozzleMask = null;
+            return;
         }
-
-        if (!TryArray(nozzle, "info", out var list))
+        if (list.ValueKind == JsonValueKind.Undefined)
             return;
 
         bool parsed = true;

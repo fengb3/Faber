@@ -53,6 +53,82 @@ public sealed class BambuTemperatureTests
         AssertTemperature(ambiguous, "nozzle-1", null, null);
     }
 
+    [Theory]
+    [InlineData("""{"info":null}""")]
+    [InlineData("""{"info":{}}""")]
+    [InlineData("null")]
+    public void Malformed_extruders_require_new_bindings_and_readings(string extruder)
+    {
+        var reports = CompleteTemperatures();
+        Merge(reports, $$$"""{"print":{"msg":1,"device":{"extruder":{{{extruder}}} } }}""");
+        var invalid = reports.Observe([Section, "feeders"]);
+        AssertTemperature(invalid, "nozzle-0", null, null);
+        AssertTemperature(invalid, "nozzle-1", null, null);
+        Assert.DoesNotContain(invalid.Relations, relation => relation.Kind == "feeds");
+        AssertTemperature(invalid, "bed", 43, 0);
+        AssertTemperature(invalid, "chamber", 30, 40);
+        Assert.Equal("partial", Coverage(invalid));
+
+        Merge(reports, """
+            {"print":{"msg":1,"device":{"extruder":{"info":[{"id":0,"temp":14418140},{"id":1,"hnow":0}]}}}}
+            """);
+        AssertTemperature(reports.Observe([Section]), "nozzle-0", null, null);
+        Merge(reports, """
+            {"print":{"msg":1,"device":{"extruder":{"info":[{"id":0,"hnow":1,"temp":14418140},{"id":1,"temp":5898400}]}}}}
+            """);
+        var recovered = reports.Observe([Section, "feeders"]);
+        AssertTemperature(recovered, "nozzle-0", 160, 90);
+        AssertTemperature(recovered, "nozzle-1", 220, 220);
+        Assert.Contains(new PrinterRelation("ams-1", "feeds", "nozzle-0"), recovered.Relations);
+        Assert.Equal("complete", Coverage(recovered));
+    }
+
+    [Theory]
+    [InlineData("""{"info":null}""")]
+    [InlineData("""{"info":{}}""")]
+    [InlineData("null")]
+    public void Malformed_nozzle_inventory_cannot_revive_old_bindings(string nozzle)
+    {
+        var reports = CompleteTemperatures();
+        Merge(reports, $$$"""
+            {"print":{"msg":1,"device":{"nozzle":{{{nozzle}}},"extruder":{"info":[{"id":1,"hnow":0,"temp":5898400}]}} }}
+            """);
+        var invalid = reports.Observe([Section, "toolheads", "feeders"]);
+        Assert.DoesNotContain(invalid.Entities, entity => entity.Id.StartsWith("nozzle-", StringComparison.Ordinal));
+        Assert.DoesNotContain(invalid.Relations, relation => relation.Kind == "feeds");
+        AssertTemperature(invalid, "bed", 43, 0);
+        AssertTemperature(invalid, "chamber", 30, 40);
+        Assert.Equal("partial", Coverage(invalid));
+        Assert.Equal("partial", invalid.Sections.Single(section => section.Section == "toolheads").Coverage);
+
+        Merge(reports, """{"print":{"msg":1,"device":{"nozzle":{"exist":3,"info":[{"id":0},{"id":1}]}}}}""");
+        var recovered = reports.Observe([Section, "feeders"]);
+        AssertTemperature(recovered, "nozzle-0", 160, 90);
+        AssertTemperature(recovered, "nozzle-1", null, null);
+        Assert.Equal(new PrinterRelation("ams-1", "feeds", "nozzle-0"),
+            Assert.Single(recovered.Relations, relation => relation.Kind == "feeds"));
+    }
+
+    [Theory]
+    [InlineData("""{"info":null}""")]
+    [InlineData("""{"info":[]}""")]
+    [InlineData("null")]
+    public void Malformed_chamber_info_invalidates_only_chamber_readings(string ctc)
+    {
+        var reports = CompleteTemperatures();
+        Merge(reports, $$$"""{"print":{"msg":1,"device":{"ctc":{{{ctc}}},"bed_temp":44} }}""");
+        var invalid = reports.Observe([Section]);
+        AssertTemperature(invalid, "chamber", null, null);
+        AssertTemperature(invalid, "bed", 44, 0);
+        AssertTemperature(invalid, "nozzle-0", 220, 220);
+        Assert.Equal("partial", Coverage(invalid));
+
+        Merge(reports, """{"print":{"msg":1,"device":{"ctc":{"info":{"temp":31}}}}}""");
+        var recovered = reports.Observe([Section]);
+        AssertTemperature(recovered, "chamber", 31, 0);
+        Assert.Equal("complete", Coverage(recovered));
+    }
+
     [Fact]
     public void An_explicitly_removed_nozzle_needs_a_fresh_binding_and_temperature_after_reinstallation()
     {
@@ -265,6 +341,16 @@ public sealed class BambuTemperatureTests
 
         Assert.Contains(Section, reports.Observe([]).AvailableSections, StringComparer.Ordinal);
         Assert.Equal("partial", Coverage(reports.Observe([Section])));
+    }
+
+    private static BambuReports CompleteTemperatures()
+    {
+        var reports = new BambuReports();
+        Merge(reports, BambuComponentsTests.DualAms);
+        Merge(reports, """{"print":{"msg":1,"device":{"bed_temp":43,"ctc":{"info":{"temp":2621470}}}}}""");
+        Merge(reports, """{"print":{"msg":1,"device":{"extruder":{},"nozzle":{},"ctc":{}}}}""");
+        Assert.Equal("complete", Coverage(reports.Observe([Section])));
+        return reports;
     }
 
     private static string Coverage(PrinterObservation observation) =>

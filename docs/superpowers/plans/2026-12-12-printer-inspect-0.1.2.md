@@ -100,5 +100,5 @@
 - [x] 运行 `dotnet test tests/Faber.Tests` 与 `python -B -m unittest discover -s tests/release -v`，要求全通过。
 - [x] 运行 `python -B scripts/publish_bundle.py --rid win-x64 --verify`，确认原生 CLI、.NET tool 和新 SDK 第三方测试插件通过。记录未运行的平台。
 - [x] 在 README 写明新默认输出与插件重编译，标记模拟和真机证据，检查本地链接与锚点，运行 `git diff --check`，通过后提交 `📝 Document 0.1.2 inspection and migration`。
-- [ ] 由主会话按计划复核整个分支。
+- [x] 由主会话按计划复核整个分支。
 - [ ] 按[系列验收](../../versions/0.1.x-printer-routes.md#x2d-只读验收待执行)完成 X2D 面板对照。

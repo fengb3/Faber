@@ -162,11 +162,18 @@ internal sealed class BambuAirduct
             ReadModes(list);
     }
 
+    private void InvalidateFanSpeeds()
+    {
+        foreach (int id in fans.Keys.ToArray())
+            fans[id] = null;
+        completeParts = false;
+    }
+
     private void MergeParts(JsonElement parts, bool full)
     {
         if (parts.ValueKind != JsonValueKind.Array)
         {
-            completeParts = false;
+            InvalidateFanSpeeds();
             return;
         }
 
