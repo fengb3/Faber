@@ -18,7 +18,7 @@
 
 ### 0.1.2 · 机器状态与设备报错
 
-已通过自动化验证和 X2D 实机九项只读查询，面板对照待完成。`inspect` 默认只列当前设备的 section，用 `--section` 单查。拓竹驱动结合离线机型表与设备报告读取部件状态、打印错误和告警。Moonraker 已适配新版 SDK。[查询范围与验收](docs/versions/0.1.x-printer-routes.md#v012)
+已通过自动化验证和 [X2D 只读验收](docs/versions/0.1.x-printer-routes.md#x2d-只读验收)。九项单查成功，与 Bambu Studio 和 OrcaSlicer 设备页的可比读数一致。`inspect` 默认只列当前设备的 section，用 `--section` 单查。拓竹驱动结合离线机型表与设备报告读取部件状态、打印错误和告警。Moonraker 已适配新版 SDK。[查询范围与验收](docs/versions/0.1.x-printer-routes.md#v012)
 
 ### 0.1.3 · 相机与持续监看
 
