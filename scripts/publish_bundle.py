@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,6 +59,19 @@ def publish_test_drivers(rid, feed, version, temp):
     return temp / "stream", temp / "legacy"
 
 
+def cleanup_publish_directory(directory):
+    # Windows can briefly keep the executable locked after the smoke process exits.
+    for delay in (0.1, 0.2, 0.4, 0.8):
+        try:
+            directory.cleanup()
+            return
+        except PermissionError as error:
+            if getattr(error, "winerror", None) != 32:
+                raise
+            time.sleep(delay)
+    directory.cleanup()
+
+
 def build(rid, output, verify):
     if rid != current_rid():
         raise SystemExit(f"Native AOT release for {rid} must run on that platform (current {current_rid()}).")
@@ -71,8 +85,9 @@ def build(rid, output, verify):
     if os.environ.get("FaberStrictBuild", "").lower() == "true":
         intermediates /= "strict"
     common = ("-c", "Release", "--artifacts-path", intermediates, "-o", feed)
-    with tempfile.TemporaryDirectory(prefix="faber-publish-") as tmp:
-        temp = Path(tmp)
+    directory = tempfile.TemporaryDirectory(prefix="faber-publish-")
+    try:
+        temp = Path(directory.name)
         publish = temp / "bundle"
         # The SDK packs the content of PublishDir. Archive exactly that native installation.
         run("dotnet", "pack", CLI, *common, "-r", rid, f"-p:PublishDir={publish}{os.sep}",
@@ -110,6 +125,8 @@ def build(rid, output, verify):
             run(sys.executable, "-B", smoke, launcher)
             fixtures = publish_test_drivers(rid, feed, version, temp)
             run(sys.executable, "-B", ROOT / "tests/plugins/third_party_smoke.py", unpacked / exe, *fixtures)
+    finally:
+        cleanup_publish_directory(directory)
 
 
 if __name__ == "__main__":
