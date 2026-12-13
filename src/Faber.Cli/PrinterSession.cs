@@ -11,6 +11,8 @@ internal sealed class BoundPrinter(IServiceProvider provider, PrinterDriverRegis
 {
     private readonly string key = PrinterDrivers.Key(registration.Id, registration.Via);
     public IPrinterDriver Driver => registration.Driver;
+    public IPrinterControlDriver? Control => provider.GetKeyedService<IPrinterControlDriver>(key);
+    public CurrentPrinter Current => provider.GetRequiredService<CurrentPrinter>();
     public IPrinterWatchDriver? Watch => provider.GetKeyedService<IPrinterWatchDriver>(key);
     public IPrinterCameraDriver? Camera => provider.GetKeyedService<IPrinterCameraDriver>(key);
     public bool HasCameraStream => provider.GetRequiredService<IServiceProviderIsKeyedService>()

@@ -274,6 +274,8 @@ public sealed class CliTests : IDisposable
     [InlineData("printer camera live")]
     [InlineData("printer camera snapshot")]
     [InlineData("printer watch")]
+    [InlineData("printer set")]
+    [InlineData("printer invoke")]
     [InlineData("printer status")]
     [InlineData("printer info")]
     [InlineData("printer inspect")]
@@ -312,6 +314,8 @@ public sealed class CliTests : IDisposable
 
     [Theory]
     [InlineData("printer register bambu --host localhost")]
+    [InlineData("printer set")]
+    [InlineData("printer invoke")]
     [InlineData("printer camera live")]
     [InlineData("printer camera snapshot")]
     [InlineData("printer watch")]

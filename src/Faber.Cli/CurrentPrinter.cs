@@ -55,8 +55,12 @@ internal sealed class CurrentPrinter(PrinterRegistry registry, PrinterDrivers dr
 
     internal string SafeError(string message)
     {
+        return ContainsCredential(message) ? "打印机查询失败。驱动错误中含有认证数据，已省略。" : message;
+    }
+
+    internal bool ContainsCredential(string message)
+    {
         lock (gate)
-            return issuedCredentials.Any(s => message.Contains(s, StringComparison.Ordinal))
-                ? "打印机查询失败。驱动错误中含有认证数据，已省略。" : message;
+            return issuedCredentials.Any(s => message.Contains(s, StringComparison.Ordinal));
     }
 }

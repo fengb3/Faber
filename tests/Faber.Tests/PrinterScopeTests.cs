@@ -77,6 +77,7 @@ public sealed class PrinterScopeTests : IDisposable
         await services.GetRequiredService<PrinterSession>().RunAsync(printer, (target, _) =>
         {
             Assert.Null(target.Camera);
+            Assert.Null(target.Control);
             Assert.Null(target.CameraStream);
             Assert.Null(target.Watch);
             return Task.FromResult(0);

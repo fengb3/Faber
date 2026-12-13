@@ -6,7 +6,7 @@ using SuperCli.Attributes;
 
 namespace Faber;
 
-/// <summary>管理打印机的本机登记，读取局域网打印状态。</summary>
+/// <summary>管理打印机登记，查询状态并控制支持的部件。</summary>
 [Command("printer")]
 internal partial class PrinterCommands(PrinterRegistry registry, IOutputFormatter output,
     PrinterSession session, Func<TextWriter>? openWatchOutput = null)
@@ -85,6 +85,38 @@ internal partial class PrinterCommands(PrinterRegistry registry, IOutputFormatte
             var observation = await Read(printer, [section], cancellationToken);
             ObservationOutput.Inspect(observation, output);
         }
+    }
+
+    /// <summary>设置一个部件属性。先用 inspect --section 查看可写属性、取值和当前限制。</summary>
+    /// <param name="printername">已登记的打印机别名。</param>
+    /// <param name="target">部件的完整实体 ID。</param>
+    /// <param name="property">可写属性名。</param>
+    /// <param name="value">要设置的值，按驱动公布的单位填写。</param>
+    /// <example>printer set --printerName home --target fans/left --property speedPercent --value 30</example>
+    [Command("set"), CommandFilter<PrinterControlFilter>]
+    public Task<int> Set(string printername, string target, string property, string value, CancellationToken cancellationToken) =>
+        ControlAsync(printername, new("set", target, property, value), cancellationToken);
+
+    /// <summary>执行一次部件动作。先用 inspect --section 核对参数与方向，结果未知时请勿直接重试。</summary>
+    /// <param name="printername">已登记的打印机别名。</param>
+    /// <param name="target">部件的完整实体 ID。</param>
+    /// <param name="action">动作名。</param>
+    /// <param name="arg">一个参数，格式为 参数名=值。点动前请在机旁确认剩余行程。</param>
+    /// <example>printer invoke --printerName home --target motion/y --action jog --arg deltaMm=-10</example>
+    [Command("invoke"), CommandFilter<PrinterControlFilter>]
+    public Task<int> Invoke(string printername, string target, string action, string arg, CancellationToken cancellationToken)
+    {
+        var parts = arg.Split('=');
+        if (parts.Length != 2 || parts.Any(string.IsNullOrWhiteSpace))
+            throw new CommandExitException(1, "请用 --arg 参数名=值 指定一个动作参数。");
+        return ControlAsync(printername, new("invoke", target, action, parts[1], parts[0]), cancellationToken);
+    }
+
+    private async Task<int> ControlAsync(string printerName, PrinterControlRequest request, CancellationToken token)
+    {
+        var printer = registry.Get(printerName);
+        var result = await session.RunAsync(printer, (bound, ct) => PrinterControl.ExecuteAsync(bound, request, ct), token);
+        return PrinterControl.Write(printer.Name, request, result, output.Format == "markdown");
     }
 
     /// <summary>持续显示打印状态、温度和设备告警的变化。按 Ctrl+C 结束。</summary>
