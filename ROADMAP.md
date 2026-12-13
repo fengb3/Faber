@@ -32,7 +32,7 @@
 
 ## 0.2.x · 常驻服务与 API
 
-已形成接口提案，小版本待拆分。范围包括本机授权、HTTP 只读查询、WebSocket 订阅和事件恢复。[常驻服务与接口提案](docs/versions/0.2.x-serve-api.md)
+已形成接口提案，小版本待拆分。范围包括本机授权、HTTP 只读查询、[相机 URL](docs/versions/0.2.x-serve-api.md#camera-urls)、WebSocket 订阅和事件恢复。[常驻服务与接口提案](docs/versions/0.2.x-serve-api.md)
 
 <a id="v03"></a>
 
