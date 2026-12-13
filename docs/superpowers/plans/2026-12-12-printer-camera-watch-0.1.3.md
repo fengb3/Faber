@@ -8,7 +8,7 @@
 
 **技术栈**　.NET SDK 10.0.405 或后续 10.0 版本、Native AOT、SuperCli 0.2.2、MQTTnet 5.2.0.1603、System.Text.Json 源生成、xUnit、Python 3。
 
-**设计依据**　[0.1.3 设计提案](../specs/2026-12-12-printer-camera-watch-0.1.3-design.md)与[系列验收](../../versions/0.1.x-printer-routes.md#v013)。2026-12-13 复审后实施。已完成的工作按验收证据勾选，现场核对和合并单独跟踪。
+**设计依据**　[0.1.3 设计提案](../specs/2026-12-12-printer-camera-watch-0.1.3-design.md)与[系列验收](../../versions/0.1.x-printer-routes.md#v013)。2026-12-13 复审后实施。X2D 现场核对已完成，合并状态见 [PR #6](https://github.com/fengb3/Faber/pull/6)。
 
 ## 全局约束
 
@@ -88,6 +88,8 @@ $env:FaberStrictBuild = 'true'
 python -B scripts/publish_bundle.py --rid win-x64 --verify
 ```
 
-- [ ] 核对 `ffmpeg -version` 和 `ffplay -version`，用合成 H.264 片段验证工具实际解码与窗口退出。使用原生测试包按[系列计划](../../versions/0.1.x-printer-routes.md#v013)对照 X2D。先核对 `inspect` 清单和 `--section cameras` 中的镜头 ID。现场由操作者通过面板切换舱灯，记录两张新帧和实况变化。正常打印中核对进度或温度，回放告警出现、解除与断连。未执行项保持待验。
+- [x] 核对 `ffmpeg -version` 和 `ffplay -version`，用合成 H.264 片段验证工具实际解码与窗口退出。使用原生测试包按[系列计划](../../versions/0.1.x-printer-routes.md#v013)对照 X2D。先核对 `inspect` 清单和 `--section cameras` 中的镜头 ID。现场由操作者通过面板切换舱灯，记录两张新帧和实况变化。正常打印中核对进度或温度，回放告警出现、解除与断连。未执行项保持待验。
 - [x] 更新 `README.md`、`src/Faber.Sdk/README.md`、`src/Faber.Drivers.Bambu/hardware-reports.md`、`ROADMAP.md`、`docs/versions/0.1.x-printer-routes.md`。区分实现、回环与现场结论。核对本地链接和锚点，运行 `git diff --check`，提交 `📝 Document Faber 0.1.3 setup and acceptance results`。
-- [ ] 审查整个分支，修复后重跑相关验证。PR 补充脱敏输出和实际验收结果，完成开发后去掉 WIP 并转为可评审。确认本地验收完成、评审问题已处理及最终提交的 Code quality 通过，再经 PR 合并。不要执行发布。
+- [x] 审查整个分支，修复后重跑相关验证。PR 补充脱敏输出和实际验收结果，完成开发后去掉 WIP 并转为可评审。
+
+合并条件保持不变。确认本地验收完成、评审问题已处理及最终提交的 Code quality 通过，再经 [PR #6](https://github.com/fengb3/Faber/pull/6) 合并。不要执行发布。

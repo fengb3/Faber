@@ -50,9 +50,10 @@ python -B scripts/import_bambu_models.py "path/to/BambuStudio/resources/printers
 
 ## 0.1.3 X2D 相机与监看
 
-2026-12-13，Windows x64 原生测试包 `f0f0eda`，一台 X2D。固件版本未在面板核对。以下是本次连接的结果，其他机型和固件需单独核实。
+2026-12-13，Windows x64 原生测试包 `f0f0eda` 和 `c0cec70`，一台 X2D。固件版本未在面板核对。以下是本次连接的结果，其他机型和固件需单独核实。
 
 - 默认发现包含 `cameras`。单查识别出当前源 `cameras/default`，清单为 `partial`，无可核对的数字 ID。实测截图为 1920 × 1080，该尺寸来自 JPEG 文件，单查中的 `resolution` 仍为 `null`。
 - 设备的 MQTT 和 RTSPS 端口出示相同叶证书，序列号匹配。RTSPS 仅出示叶证书，单用内置根无法构建完整链。驱动从本次已验证的 MQTT 连接复制中间证书到 `ExtraStore`，根信任仍限定为内置拓竹根，继续校验序列号。回环另测了错误根和错误序列号。
 - 本机取流使用 TCP 322、TLS、RTSP Digest 和 H.264 交错传输。设备的 `Content-Base` 省略了 RTSPS 标准端口，驱动保持已登记主机和原 TLS 连接。旧式挑战未声明算法时省略响应中的算法字段，兼容[只解析带引号参数的 live555 实现](https://github.com/rgaufman/live555/blob/master/liveMedia/RTSPServer.cpp#L1003-L1055)。保活和 RTCP 接收报告参考[公开客户端实现](https://github.com/ClusterM/open-bamboo-networking/blob/master/stubs/rtsp_client.cpp#L1-L22)，未在真机上单独禁用保活做对比。
-- 实况关闭、编号冲突、切换镜头和断连由回环模拟。打印过程中真机持续上报两条 HMS。解除、重复与再次出现用模拟报告核对。详见[版本验收记录](../../docs/versions/0.1.x-printer-routes.md#v013)。
+- 操作者用机身面板打开舱灯后，`c0cec70` 读到 `lights/chamber_light` 从 `off` 变为 `on`，截图和实况都变亮了。面板核对使用 `watch` 的 `nozzle-0`、`nozzle-1` 和 `bed` 温度。两个喷嘴均为 18 °C 时，热床为 17 °C。
+- 实况关闭、编号冲突和切换镜头由回环模拟。真机出现过一次媒体连接中断和一次状态连接中断，重试及并行复测成功。打印过程中真机持续上报两条 HMS。解除、重复与再次出现用模拟报告核对。详见[版本验收记录](../../docs/versions/0.1.x-printer-routes.md#v013)。
