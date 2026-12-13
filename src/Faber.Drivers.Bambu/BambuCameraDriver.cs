@@ -174,7 +174,9 @@ internal sealed class BambuCameraDriver(ICurrentPrinter current, int mqttPort, i
                 continue;
             timeout.CancelAfter(Timeout.InfiniteTimeSpan);
             token.ThrowIfCancellationRequested();
+            session.SetConsumerPaused(true);
             yield return frame;
+            session.SetConsumerPaused(false);
             timeout.CancelAfter(FrameTimeout);
         }
         token.ThrowIfCancellationRequested();

@@ -165,6 +165,35 @@ public sealed class BambuCameraSessionTests
     }
 
     [Theory]
+    [InlineData("raw-keepalive", true)]
+    [InlineData("raw-skipped-keepalive", false)]
+    public async Task PausedConsumerStillChecksEveryShortKeepAliveReply(string scenario, bool allReplied)
+    {
+        await using var broker = await BrokerPrinter.StartAsync(RtspPrinter.Serial, RtspPrinter.Code);
+        await using var rtsp = new RtspPrinter(scenario);
+        using var limit = new CancellationTokenSource(Limit);
+        var clock = new RtspClock();
+        await using var stream = Stream(broker, rtsp, clock);
+        var first = await StartLiveAsync(stream, broker, rtsp, limit.Token);
+
+        // The negotiated six-second session needs two probes during a seven-second write.
+        clock.Advance(TimeSpan.FromSeconds(3));
+        await rtsp.KeepAlive.Task.WaitAsync(limit.Token);
+        clock.Advance(TimeSpan.FromSeconds(4));
+        await rtsp.SecondKeepAlive.Task.WaitAsync(limit.Token);
+
+        var next = stream.NextAsync(null, limit.Token);
+        if (allReplied)
+        {
+            var second = CameraFrameValidation.Decode(await next, first.CameraId, false);
+            Assert.Equal<byte>([0, 0, 0, 1, 0x41, 2], second);
+        }
+        else
+            Assert.Contains("CSeq", (await Assert.ThrowsAsync<IOException>(() => next)).Message);
+        Assert.Equal(1, rtsp.AuthenticatedDescribeCount);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task SwitchWhileConsumerPausedIsTerminal(bool disconnect)

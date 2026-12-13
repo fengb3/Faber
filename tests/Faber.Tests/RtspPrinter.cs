@@ -37,6 +37,7 @@ internal sealed class RtspPrinter : IAsyncDisposable
     public TaskCompletionSource ConfirmPlay { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource Disconnect { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource KeepAlive { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource SecondKeepAlive { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource Teardown { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public RtspPrinter(string scenario = "", X509Certificate2? issuer = null)
@@ -184,7 +185,7 @@ internal sealed class RtspPrinter : IAsyncDisposable
                 var channels = scenario == "bad-channels" ? "4-4" : "4-5";
                 var timeout = scenario switch
                 {
-                    "keepalive" or "missed-keepalive" => 6,
+                    "keepalive" or "missed-keepalive" or "raw-keepalive" or "raw-skipped-keepalive" => 6,
                     "rtcp" => 8,
                     _ => 60,
                 };
@@ -197,12 +198,7 @@ internal sealed class RtspPrinter : IAsyncDisposable
                 break;
             case "GET_PARAMETER":
                 Assert.Equal("test-session", headers["Session"]);
-                KeepAlive.TrySetResult();
-                if (scenario == "missed-keepalive")
-                    return;
-                await SendAsync(stream, reply + session + "Content-Length: 2\r\n\r\nok", token);
-                if (scenario != "rtcp")
-                    await PacketAsync(stream, 4, SecondPacket, token);
+                await ReplyToKeepAliveAsync(stream, reply + session, token);
                 break;
             case "TEARDOWN":
                 Assert.Equal("test-session", headers["Session"]);
@@ -212,6 +208,18 @@ internal sealed class RtspPrinter : IAsyncDisposable
                 Assert.Fail("Unexpected RTSP method.");
                 break;
         }
+    }
+
+    private async Task ReplyToKeepAliveAsync(SslStream stream, string reply, CancellationToken token)
+    {
+        bool first = KeepAlive.TrySetResult();
+        if (!first)
+            SecondKeepAlive.TrySetResult();
+        if (scenario == "missed-keepalive" || (first && scenario == "raw-skipped-keepalive"))
+            return;
+        await SendAsync(stream, reply + "Content-Length: 2\r\n\r\nok", token);
+        if (scenario != "rtcp" && !(first && scenario == "raw-keepalive"))
+            await PacketAsync(stream, 4, SecondPacket, token);
     }
 
     private string Describe(string reply, string sequence)
@@ -253,11 +261,11 @@ internal sealed class RtspPrinter : IAsyncDisposable
             for (var i = 0; i < 129; i++)
                 await PacketAsync(stream, 4, data, token);
         }
-        if (scenario is "raw" or "auth" or "legacy" or "no-params" or "rejected-play")
+        if (scenario is "raw" or "raw-keepalive" or "raw-skipped-keepalive" or "auth" or "legacy" or "no-params" or "rejected-play")
         {
             await PacketAsync(stream, 5, [128, 200, 0, 0], token);
             // A first IDR slice starts with first_mb_in_slice = 0.
-            await PacketAsync(stream, 4, scenario == "raw" ? [.. FirstPacket[..^1], 0x88] : FirstPacket, token);
+            await PacketAsync(stream, 4, scenario.StartsWith("raw", StringComparison.Ordinal) ? [.. FirstPacket[..^1], 0x88] : FirstPacket, token);
             EarlyPacket.SetResult();
             if (scenario != "rejected-play")
                 await ConfirmPlay.Task.WaitAsync(token);

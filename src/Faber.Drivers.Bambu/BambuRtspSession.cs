@@ -25,7 +25,10 @@ internal sealed class BambuRtspSession : IAsyncDisposable
     private RtspDigest? digest;
     private string? session;
     private int sequence;
-    private int pendingKeepAlive;
+    private readonly Lock probeGate = new();
+    private readonly Queue<int> pendingProbes = new();
+    private bool consumerPaused;
+    private bool pausedAtLastProbe;
     private int disposed;
     private byte rtp;
     private byte rtcp;
@@ -217,14 +220,35 @@ internal sealed class BambuRtspSession : IAsyncDisposable
         }
     }
 
+    internal void SetConsumerPaused(bool paused)
+    {
+        lock (probeGate) consumerPaused = paused;
+    }
+
+    private bool BeginKeepAlive(int limit)
+    {
+        lock (probeGate)
+        {
+            // Replies share the video connection. Give a resumed reader one probe interval
+            // to process the backlog, without buffering frames or forgetting missing replies.
+            if (pendingProbes.Count >= limit || (pendingProbes.Count > 0 && !consumerPaused && !pausedAtLastProbe))
+                return false;
+            pendingProbes.Enqueue(sequence + 1);
+            pausedAtLastProbe = consumerPaused;
+            return true;
+        }
+    }
+
     private void AcceptKeepAlive(RtspResponse response)
     {
-        var expected = Volatile.Read(ref pendingKeepAlive);
-        if (expected == 0)
-            throw new InvalidDataException("打印机相机返回了意外的保活响应。");
-        response.CheckSequence(expected);
-        response.CheckStatus("GET_PARAMETER", session);
-        Volatile.Write(ref pendingKeepAlive, 0);
+        lock (probeGate)
+        {
+            if (!pendingProbes.TryPeek(out var expected))
+                throw new InvalidDataException("打印机相机返回了意外的保活响应。");
+            response.CheckSequence(expected);
+            response.CheckStatus("GET_PARAMETER", session);
+            pendingProbes.Dequeue();
+        }
     }
 
     private static Task<bool> NextTickAsync(PeriodicTimer timer, CancellationToken token) =>
@@ -232,6 +256,8 @@ internal sealed class BambuRtspSession : IAsyncDisposable
 
     private async Task KeepAliveAsync(TimeSpan interval, CancellationToken token)
     {
+        // At most one outstanding probe plus those due over a single 20-second output wait.
+        int probeLimit = 1 + (int)Math.Ceiling(Timeout / interval);
         using var timer = new PeriodicTimer(interval, clock);
         // Some printers stop sending RTP without RTCP feedback even with a live RTSP session.
         using var feedback = new PeriodicTimer(TimeSpan.FromSeconds(2), clock);
@@ -251,7 +277,7 @@ internal sealed class BambuRtspSession : IAsyncDisposable
                     report = NextTickAsync(feedback, token);
                     continue;
                 }
-                if (Interlocked.CompareExchange(ref pendingKeepAlive, sequence + 1, 0) != 0)
+                if (!BeginKeepAlive(probeLimit))
                     break;
                 await WriteAsync("GET_PARAMETER", source, "Content-Length: 0\r\n", token);
                 ping = NextTickAsync(timer, token);

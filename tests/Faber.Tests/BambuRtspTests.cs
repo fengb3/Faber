@@ -174,6 +174,26 @@ public sealed class BambuRtspTests
     }
 
     [Fact]
+    public async Task Resumed_reader_still_detects_an_unresponsive_peer()
+    {
+        using var deadline = new CancellationTokenSource(Limit);
+        await using var server = new RtspPrinter("missed-keepalive");
+        var clock = new RtspClock();
+        await using var session = await OpenAsync(server, deadline.Token, clock);
+        session.SetConsumerPaused(true);
+        clock.Advance(TimeSpan.FromSeconds(3));
+        await server.KeepAlive.Task.WaitAsync(deadline.Token);
+
+        session.SetConsumerPaused(false);
+        var read = session.ReadRtpAsync(deadline.Token);
+        clock.Advance(TimeSpan.FromSeconds(3));
+        await server.SecondKeepAlive.Task.WaitAsync(deadline.Token);
+        clock.Advance(TimeSpan.FromSeconds(3));
+        var error = await Assert.ThrowsAsync<IOException>(() => read);
+        Assert.Contains("断开", error.Message);
+    }
+
+    [Fact]
     public async Task Disposing_twice_ends_the_pending_read_and_sends_one_teardown()
     {
         using var deadline = new CancellationTokenSource(Limit);
