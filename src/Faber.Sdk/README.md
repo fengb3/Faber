@@ -35,6 +35,29 @@ PrinterObservation observation = snapshot.Build();
 
 `PrinterObservation` 增加发现字段后，服务指纹已更新。为 0.1.2 宿主重新发布各 RID 的原生库和清单，并整体替换旧插件。
 
+## 0.1.5 可选控制服务
+
+只读驱动继续实现 `IPrinterDriver`。支持控制的插件在同一清单以相同的 `driver/via` 键导出 `IPrinterControlDriver`。若 `AcmeDriver` 同时实现这两个接口，可在基础服务注册后增加以下导出。
+
+```csharp
+services.ExportScoped<IPrinterControlDriver>(
+    sp => sp.GetRequiredService<AcmeDriver>(), key: "acme/lan");
+```
+
+在单查结果的目标实体上附加一份 `FaberComponents.Controls`，声明属性和动作。示例中的 `fan` 是已创建的 `SnapshotBuilder.Node`。
+
+```csharp
+fan.Add(FaberComponents.Controls, new PrinterControls(
+    Properties: [new("speedPercent", "integer", true, Unit: "%", Minimum: 0, Maximum: 100, Step: 10)],
+    Actions: []));
+```
+
+使用 `Values` 指定离散的允许值，动作通过 `Argument` 声明一个参数名。操作暂时锁定时保留描述，将 `Available` 设为 `false`，用 `Reason` 说明限制。位移方向等机型相关语义写在 `Description` 中。
+
+`ExecuteAsync` 接收一次 `PrinterControlRequest`。`Target` 为完整实体 ID，`Name` 为属性或动作名。`Operation` 为 `set` 时 `Argument` 为空，为 `invoke` 时传入参数名。`Value` 保留输入字符串。驱动必须用当前设备的新报告检查同一组约束，精确匹配目标并校验参数，每次最多下发一次控制指令。
+
+返回 `PrinterControlResult`，用 `Source` 标明 `driver`、`transport` 或 `printer`，用 `Message` 解释结果。发送前失败返回 `notSent`。只有关联到本次请求的设备回执能返回 `accepted` 或 `rejected`，两者的来源均为 `printer`。发出后证据不足返回 `unknown`。用 `Command` 和 `Fields` 保留命令及脱敏后的原始回码和原因。接受后可用新观测填充 `Readback`，无法判断是否匹配时 `Matches` 为 `null`。读取失败时仍须保留已取得的回执。
+
 ## 持续监看与镜头发现
 
 从 0.1.3 起，可在导出 `IPrinterDriver` 的同一清单用相同键导出 `IPrinterWatchDriver`，在同一作用域串行返回初始观测和后续变化，范围为 `status`、`temperatures`、`errors`。未实现持续监看时，宿主轮询 `ReadAsync`，一次请求这三个范围，未支持的范围要逐项标为 `unsupported`。

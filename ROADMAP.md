@@ -30,7 +30,7 @@
 
 ### 0.1.5 · 部件设置与一次性动作
 
-待实现。设置部件属性并执行空闲点动，结合设备回执、状态读回和现场画面核对。[控制范围与验收](docs/versions/0.1.x-printer-routes.md#v015)
+已实现 `inspect` 控制能力发现、`set` 部件设置和 `invoke` 空闲点动。已用回环 MQTT 验证操作锁定、回执关联和读回。X2D 的 LAN 控制权限、设备回执与实际动作待现场验收。[控制范围与验收](docs/versions/0.1.x-printer-routes.md#v015)
 
 <a id="v02"></a>
 
