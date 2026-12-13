@@ -8,8 +8,8 @@ using Faber.Sdk;
 namespace Faber.Drivers.Bambu;
 
 internal sealed class BambuCameraDriver(ICurrentPrinter current, int mqttPort, int mediaPort,
-    X509Certificate2Collection roots, Func<bool, CameraMedia> resolve, TimeProvider? clock = null)
-    : IPrinterCameraDriver, IPrinterCameraStreamDriver, IAsyncDisposable
+    X509Certificate2Collection roots, TimeProvider? clock = null)
+    : IPrinterCameraStreamDriver, IAsyncDisposable
 {
     private static readonly TimeSpan FrameTimeout = TimeSpan.FromSeconds(20);
 
@@ -24,7 +24,7 @@ internal sealed class BambuCameraDriver(ICurrentPrinter current, int mqttPort, i
     private bool disposed;
 
     internal BambuCameraDriver(ICurrentPrinter current) : this(current, 8883, BambuRtspSession.DefaultPort,
-        BambuLanReader.TrustedRoots, live => live ? CameraMedia.ForLive() : CameraMedia.ForSnapshot())
+        BambuLanReader.TrustedRoots)
     {
     }
 
@@ -59,7 +59,7 @@ internal sealed class BambuCameraDriver(ICurrentPrinter current, int mqttPort, i
         if (capture is null)
         {
             streaming = live;
-            capture = RunAsync(cameraId, live, ServeAsync, stop.Token);
+            capture = RunAsync(cameraId, live, stop.Token);
         }
 
         var response = new TaskCompletionSource<CameraStreamFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -82,7 +82,7 @@ internal sealed class BambuCameraDriver(ICurrentPrinter current, int mqttPort, i
         return frame;
     }
 
-    private async Task<bool> ServeAsync(BambuCameraSession source, string id,
+    private async Task ServeAsync(BambuCameraSession source, string id,
         IAsyncEnumerable<VideoFrame> frames, CancellationToken token)
     {
         await using var stream = frames.GetAsyncEnumerator(token);
@@ -98,7 +98,6 @@ internal sealed class BambuCameraDriver(ICurrentPrinter current, int mqttPort, i
             source.Deliver(response, result, token);
         }
         while (streaming);
-        return true;
     }
 
     public async ValueTask DisposeAsync()
@@ -119,28 +118,7 @@ internal sealed class BambuCameraDriver(ICurrentPrinter current, int mqttPort, i
         stop.Dispose();
     }
 
-    Task<CameraSnapshot> IPrinterCameraDriver.SnapshotAsync(string? cameraId, CancellationToken token) =>
-        RunAsync(cameraId, false, async (_, id, frames, ct) =>
-        {
-            var media = resolve(false);
-            await using var stream = frames.GetAsyncEnumerator(ct);
-            if (!await stream.MoveNextAsync())
-                throw new IOException("未收到相机关键帧。");
-            var frame = stream.Current;
-            var jpeg = await media.DecodeAsync(frame, ct);
-            return new CameraSnapshot(id, frame.ReceivedAt.ToString("O", CultureInfo.InvariantCulture),
-                Convert.ToBase64String(jpeg));
-        }, token);
-
-    public Task LiveAsync(string? cameraId, CancellationToken token) =>
-        RunAsync(cameraId, true, async (_, _, frames, ct) =>
-        {
-            await resolve(true).PlayAsync(frames, ct);
-            return 0;
-        }, token);
-
-    private async Task<T> RunAsync<T>(string? cameraId, bool live,
-        Func<BambuCameraSession, string, IAsyncEnumerable<VideoFrame>, CancellationToken, Task<T>> action, CancellationToken token)
+    private async Task RunAsync(string? cameraId, bool live, CancellationToken token)
     {
         var (host, deviceId, accessCode) = BambuLanDriver.Bind(current, token);
         var name = current.GetTarget(BambuLanDriver.DriverKey).Name;
@@ -149,8 +127,8 @@ internal sealed class BambuCameraDriver(ICurrentPrinter current, int mqttPort, i
         {
             var options = BambuLanReader.CreateOptions(host, deviceId, accessCode, mqttPort, roots, intermediates);
             var source = new BambuCameraSession(deviceId, name, live);
-            return await source.RunAsync(options, cameraId,
-                (id, ct) => action(source, id, FramesAsync(host, deviceId, accessCode, intermediates, ct), ct), token);
+            await source.RunAsync(options, cameraId,
+                (id, ct) => ServeAsync(source, id, FramesAsync(host, deviceId, accessCode, intermediates, ct), ct), token);
         }
         finally
         {

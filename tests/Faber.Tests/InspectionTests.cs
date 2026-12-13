@@ -110,7 +110,36 @@ public sealed class InspectionTests : IDisposable
         var camera = component.Payload.Deserialize(ComponentJson.Default.PrinterCamera)!;
         Assert.False(camera.Snapshot);
         Assert.False(camera.Live);
-        Assert.Contains("已关闭", camera.Reason);
+        Assert.Equal("局域网实况已关闭。", camera.Reason);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OnlyStreamDriversCanAdvertiseAnEnabledCamera(bool withStream)
+    {
+        var driver = new InspectionDriver("partial", hasCamera: true, enabled: true, withStream: withStream);
+        string output = await Inspect(driver, "--section", "cameras");
+        var details = JsonSerializer.Deserialize(output, ObservationJson.Default.Inspection)!;
+        Assert.Equal(new SectionResult("cameras", "partial"), Assert.Single(details.Sections));
+        var lens = Assert.Single(details.Entities, entity => entity.Id == "cameras/4");
+        var payload = Assert.Single(lens.Components).Payload;
+        Assert.Equal(withStream, payload.GetProperty("snapshot").GetBoolean());
+        Assert.False(payload.GetProperty("live").GetBoolean());
+        Assert.Equal(7, payload.GetProperty("extension")[0].GetInt32());
+        string? reason = payload.GetProperty("reason").GetString();
+        Assert.Contains("实况已关闭", reason);
+        if (withStream)
+            Assert.DoesNotContain("更新驱动", reason);
+        else
+            Assert.Contains("更新驱动", reason);
+
+        var second = Assert.Single(details.Entities, entity => entity.Id == "cameras/5");
+        var secondPayload = Assert.Single(second.Components).Payload;
+        Assert.Equal(withStream, secondPayload.GetProperty("live").GetBoolean());
+        Assert.False(secondPayload.TryGetProperty("snapshot", out _));
+        if (!withStream)
+            Assert.Contains("更新驱动", secondPayload.GetProperty("reason").GetString());
     }
 
     public void Dispose() => home.Delete(recursive: true);
@@ -131,6 +160,8 @@ public sealed class InspectionTests : IDisposable
             builder.Services.AddSingleton(registry);
             builder.Services.AddSingleton(new DriverCatalog(new HashSet<string>(StringComparer.Ordinal) { key }));
             builder.Services.AddKeyedSingleton<IPrinterDriver>(key, driver);
+            if (driver.WithStream)
+                builder.Services.AddKeyedSingleton<IPrinterCameraStreamDriver>(key, driver);
             await using var app = PrinterApplication.Build(builder);
             Console.SetOut(output);
             Assert.Equal(0, await app.RunAsync(["printer", "inspect", "--printerName", "bench", .. options]));
@@ -143,8 +174,12 @@ public sealed class InspectionTests : IDisposable
         }
     }
 
-    private sealed class InspectionDriver(string? cameraCoverage = null, bool hasCamera = false) : IPrinterDriver
+    private sealed class InspectionDriver(string? cameraCoverage = null, bool hasCamera = false,
+        bool enabled = false, bool withStream = false) : IPrinterDriver, IPrinterCameraStreamDriver
     {
+        public bool WithStream => withStream;
+        public Task<CameraStreamFrame> SnapshotAsync(string? cameraId, CancellationToken token) => throw new NotSupportedException();
+        public Task<CameraStreamFrame> NextAsync(string? cameraId, CancellationToken token) => throw new NotSupportedException();
         public List<PrinterReadRequest> Requests { get; } = [];
         public CredentialInput? CredentialInput => null;
         public ConnectionCheck CheckConnection(PrinterConnection connection) => new(null, null);
@@ -161,7 +196,15 @@ public sealed class InspectionTests : IDisposable
                 else if (request.Sections is ["cameras"])
                 {
                     snapshot.SetCoverage("cameras", cameraCoverage);
-                    if (hasCamera)
+                    if (enabled)
+                    {
+                        using var lens = JsonDocument.Parse(
+                            """{"snapshot":true,"live":false,"reason":"实况已关闭","extension":[7]}""");
+                        snapshot.Root.AddChild("cameras/4").Add("faber.camera", 1, lens.RootElement, SnapshotTestJson.Default.JsonElement);
+                        using var second = JsonDocument.Parse("""{"live":true}""");
+                        snapshot.Root.AddChild("cameras/5").Add("faber.camera", 1, second.RootElement, SnapshotTestJson.Default.JsonElement);
+                    }
+                    else if (hasCamera)
                         snapshot.Root.AddChild("cameras/4", FaberComponents.Camera,
                             new PrinterCamera(null, null, true, false, false, false, "局域网实况已关闭。"));
                 }

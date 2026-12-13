@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Faber.Drivers.Bambu;
 using Faber.Sdk;
 
@@ -6,7 +5,7 @@ namespace Faber.Tests;
 
 public sealed class BambuCameraSessionTests
 {
-    private const string Active = """{"print":{"msg":0,"ipcam":{"support_liveview_cams":[4,5],"current_liveview":4,"liveview":{"local":"rtsps"}}}}""";
+    internal const string Active = """{"print":{"msg":0,"ipcam":{"support_liveview_cams":[4,5],"current_liveview":4,"liveview":{"local":"rtsps"}}}}""";
     private static readonly byte[] Key = [0, 0, 0, 1, 0x67, 1, 2, 0, 0, 0, 1, 0x68, 3, 4, 0, 0, 0, 1, 0x65, 0x88];
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(15);
 
@@ -16,12 +15,12 @@ public sealed class BambuCameraSessionTests
     [InlineData(false, """{"print":{"msg":0,"gcode_state":"IDLE"}}""", null, "无法确认")]
     [InlineData(true, Active, "cameras/5", "先在打印机")]
     [InlineData(false, Active, "cameras/6", "未找到")]
-    public async Task DeniedOperationNeverResolvesMedia(bool live, string report, string? id, string reason)
+    public async Task DeniedOperationNeverConnectsToMedia(bool live, string report, string? id, string reason)
     {
         await using var broker = await BrokerPrinter.StartAsync(RtspPrinter.Serial, RtspPrinter.Code);
         using var limit = new CancellationTokenSource(Limit);
         await using var driver = new BambuCameraDriver(
-            new Current(), broker.Port, 0, [broker.Root], _ => throw new InvalidOperationException());
+            new Current(), broker.Port, 0, [broker.Root]);
         Task operation = live ? driver.NextAsync(id, limit.Token) : driver.SnapshotAsync(id, limit.Token);
         await broker.Request.Task.WaitAsync(limit.Token);
         await broker.ReportAsync(report, limit.Token);
@@ -29,34 +28,6 @@ public sealed class BambuCameraSessionTests
         Assert.Contains(reason, error.Message);
         Assert.Equal(1, broker.ConnectCount);
         Assert.Equal(1, broker.RequestCount);
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task UsesOneAuthenticatedSubscriptionAndOneStream(bool live)
-    {
-        await using var broker = await BrokerPrinter.StartAsync(RtspPrinter.Serial, RtspPrinter.Code);
-        await using var rtsp = new RtspPrinter("auth");
-        using var limit = new CancellationTokenSource(Limit);
-        await using var driver = new BambuCameraDriver(new Current(), broker.Port, rtsp.Port, [broker.Root, rtsp.Root], Media);
-        var snapshot = live ? null : ((IPrinterCameraDriver)driver).SnapshotAsync(null, limit.Token);
-        Task action = snapshot ?? driver.LiveAsync("cameras/4", limit.Token);
-        await broker.Request.Task.WaitAsync(limit.Token);
-        await broker.ReportAsync(Active, limit.Token);
-        await rtsp.EarlyPacket.Task.WaitAsync(limit.Token);
-        await broker.ReportAsync("""{"print":{"msg":1,"mc_percent":50}}""", limit.Token);
-        rtsp.ConfirmPlay.SetResult();
-        await action;
-        if (snapshot is not null)
-        {
-            var result = await snapshot;
-            Assert.Equal("cameras/4", result.CameraId);
-            Assert.Equal("/9j/4AAB/9k=", result.JpegBase64);
-        }
-        Assert.Equal(1, broker.ConnectCount);
-        Assert.Equal(1, broker.RequestCount);
-        Assert.Equal(1, rtsp.AuthenticatedDescribeCount);
     }
 
     [Theory]
@@ -135,7 +106,7 @@ public sealed class BambuCameraSessionTests
         using var different = BrokerPrinter.CreateRoot();
         using var limit = new CancellationTokenSource(Limit);
         await using var driver = new BambuCameraDriver(
-            new Current(), broker.Port, 0, [wrongCode ? broker.Root : different], Media);
+            new Current(), broker.Port, 0, [wrongCode ? broker.Root : different]);
         var error = await Assert.ThrowsAsync<IOException>(() => driver.SnapshotAsync(null, limit.Token));
         Assert.Contains(wrongCode ? "访问码" : "证书", error.Message);
         Assert.DoesNotContain(RtspPrinter.Code, error.ToString());
@@ -305,7 +276,7 @@ public sealed class BambuCameraSessionTests
     public async Task PreCancelledReadNeverBindsThePrinter()
     {
         var current = new Current();
-        await using var stream = new BambuCameraDriver(current, 0, 0, [], _ => throw new InvalidOperationException());
+        await using var stream = new BambuCameraDriver(current, 0, 0, []);
         using var call = new CancellationTokenSource();
         await call.CancelAsync();
         var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => stream.NextAsync(null, call.Token));
@@ -313,8 +284,8 @@ public sealed class BambuCameraSessionTests
         Assert.False(current.CredentialRead);
     }
 
-    private static BambuCameraDriver Stream(BrokerPrinter broker, RtspPrinter rtsp, TimeProvider? clock = null) =>
-        new(new Current(), broker.Port, rtsp.Port, [broker.Root, rtsp.Root], _ => throw new InvalidOperationException(), clock);
+    internal static BambuCameraDriver Stream(BrokerPrinter broker, RtspPrinter rtsp, TimeProvider? clock = null) =>
+        new(new Current(), broker.Port, rtsp.Port, [broker.Root, rtsp.Root], clock);
 
     private static async Task<CameraStreamFrame> StartLiveAsync(
         BambuCameraDriver stream, BrokerPrinter broker, RtspPrinter rtsp, CancellationToken token)
@@ -325,17 +296,6 @@ public sealed class BambuCameraSessionTests
         rtsp.ConfirmPlay.SetResult();
         return await first;
     }
-
-    private static CameraMedia Media(bool live) => new(info =>
-    {
-        info.FileName = OperatingSystem.IsWindows() ? "python" : "python3";
-        info.ArgumentList.Clear();
-        info.ArgumentList.Add("-I");
-        info.ArgumentList.Add("-c");
-        info.ArgumentList.Add(live ? "import sys;sys.stdin.buffer.read(1)" :
-            "import sys;sys.stdin.buffer.read();sys.stdout.buffer.write(bytes.fromhex('ffd8ffe00001ffd9'))");
-        return Process.Start(info)!;
-    });
 
     private sealed class Current : ICurrentPrinter
     {

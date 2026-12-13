@@ -1,8 +1,8 @@
 # Faber CLI
 
-Faber CLI 可以在本机登记 3D 打印机，通过局域网查询部件、持续监看打印状态，并在支持的设备上截图和观看实况。每个平台的安装包均附带拓竹 LAN 和 Klipper / Moonraker 两个驱动，也可以安装第三方驱动。
+Faber CLI 可以在本机登记 3D 打印机，通过局域网查询部件、持续监看打印状态，并从支持的相机获取单帧或连续的 H.264 数据。每个平台的安装包均附带拓竹 LAN 和 Klipper / Moonraker 两个驱动，也可以安装第三方驱动。
 
-本分支的目标版本为 **0.1.4**。[相机原始数据输出](docs/versions/0.1.x-printer-routes.md#v014)尚待实现。下方相机命令仍按 0.1.3 的实际行为说明。
+本分支的目标版本为 **0.1.4**。相机命令改为输出原始数据。升级前请查看[管道示例和迁移说明](#相机)。验收进度见 [0.1.4 版本计划](docs/versions/0.1.x-printer-routes.md#v014)。
 
 ## 从源码运行
 
@@ -56,26 +56,50 @@ faber printer inspect --printerName home --section errors
 
 ### 相机
 
-先用 `inspect` 查看当前设备能提供哪些信息。已确认有相机时，`availableSections` 中会出现 `cameras`。用 `--section cameras` 查询镜头 ID、是否为当前源、能否截图或播放以及限制原因。
+**从 0.1.3 升级时**，请从 `snapshot` 命令中删除 `--save before.jpg`，改用重定向或管道。脚本也要停止读取 JPEG 保存回执。`live` 不再自动打开播放器。两条命令均无需安装媒体工具，已有登记和凭据可继续使用。旧相机插件仍可提供查询，取流需更新到支持原始数据的驱动。
 
-```powershell
-faber printer inspect --printerName home --section cameras
-faber printer camera snapshot --printerName home --save before.jpg
-faber printer camera live --printerName home
+`snapshot` 向标准输出写入一个新采集的 H.264 Annex B 访问单元，包含 SPS、PPS 和完整的 IDR 关键帧。`live` 从同样的关键帧开始，连续输出同一镜头的数据。每帧最多 8 MiB。单帧写入超过 20 秒时命令会停止并报错。数据中没有音频、容器、时间戳或 JSON。修改文件扩展名无法将它转为 JPEG。
+
+在 Bash 等保留原始字节的 shell 中，可直接保存单帧。需要 JPEG 或播放时，再单独安装并接入自己选择的工具。下例使用已登记的打印机别名 `home`。
+
+```sh
+faber printer camera snapshot --printerName home > frame.h264
+faber printer camera snapshot --printerName home | ffmpeg -n -f h264 -i pipe:0 -frames:v 1 photo.jpg
+faber printer camera live --printerName home | ffplay -f h264 -i pipe:0
 ```
 
-`printer camera` 始终提供离线帮助。可直接执行上面的两个操作，驱动会重新检查本次连接的能力。省略 `--camera` 时由驱动选择镜头，也可传入查询结果中的完整 ID，例如 `--camera cameras/default`。ID 区分大小写。拓竹只读取当前实况源，切换镜头需在设备上完成。
+在 Windows 上使用 PowerShell 时，可用 `cmd /d /c` 执行整条命令。特别是播放器或解码器会提前退出时，建议让两个进程直接连接，避免 PowerShell 转送数据时报告断管。
+
+```powershell
+cmd /d /c 'faber printer camera snapshot --printerName home > frame.h264'
+cmd /d /c 'faber printer camera live --printerName home | ffplay -f h264 -i pipe:0'
+```
+
+请用新文件名。即使命令失败，shell 的 `>` 也可能已创建或清空文件。两条命令拒绝直接向终端写入二进制数据，也不接受 `--output`。中文诊断写到标准错误，请勿将它合并到媒体管道。自动化脚本应分别检查发送端和接收端的退出状态，接收端负责解码并确认画面有效。
+
+| Faber 退出码 | 含义 |
+|---|---|
+| 0 | 单帧已完整写出，或实况至少写完首帧后接收端关闭了管道。 |
+| 1 | 取流失败、来源变化、首帧写完前断管或写入出错。写入中断时应丢弃不完整的输出。 |
+| 130 | 用户按 Ctrl+C 取消。 |
+
+#### 选择镜头
+
+`printer camera` 可离线查看帮助。直接执行相机操作时，驱动会重新检查设备和权限。也可以先查询镜头 ID、当前源、可用操作和限制原因。
+
+```sh
+faber printer inspect --printerName home --section cameras --output json
+faber printer camera snapshot --printerName home --camera cameras/4 > lens4.h264
+```
+
+省略 `--camera` 时由驱动选择镜头。指定时请使用查询结果中的完整 ID，区分大小写。拓竹只读取当前实况源。请在设备上开启局域网实况、选择镜头，并确保本机能访问 TCP 8883 和 322。驱动验证设备身份，通过 RTSPS 读取视频。来源切换、实况关闭或连接中断时会停止取流，需重新查询后再试。`watch` 可独立运行。
 
 | 查询结果 | 如何处理 |
 |---|---|
-| `complete` 且只有打印机根实体 | 已确认没有相机。该设备不能执行截图和实况。 |
+| `complete` 且只有打印机根实体 | 已确认没有相机。默认发现会省略 `cameras`。 |
 | `unsupported` | 驱动未提供相机查询。随包的 Moonraker 驱动也未提供媒体操作。 |
 | `partial` | 信息不足以确认完整清单。按已返回镜头的 `snapshot`、`live` 和 `reason` 判断可执行的操作。 |
-| 镜头可见但操作受限 | 检查当前源、设备实况开关和权限。失败时命令输出中文原因，返回 1。 |
-
-在拓竹打印机上启用局域网实况，并确保本机能访问 TCP 8883 和 322。当前支持 RTSPS 的 H.264 视频。截图需要本机的 `ffmpeg`，实况需要 `ffplay` 和图形桌面。请将所需工具所在的可信绝对目录加入 PATH，用 `ffmpeg -version` 或 `ffplay -version` 检查。工具单独安装。驱动验证设备身份，仅将视频通过标准输入交给媒体进程。
-
-截图只新建 `.jpg` 或 `.jpeg` 文件，成功后返回 `cameraId`、`observedAt` 和 `save`。实况窗口按 q 或关窗正常退出。来源切换、实况关闭或连接中断时，拓竹驱动会停止本次操作。重新查询后再试。
+| 镜头可见但操作受限 | 根据 `reason` 检查当前源、设备实况开关、权限和驱动版本。 |
 
 ### 持续监看
 
@@ -103,9 +127,9 @@ faber printer watch --printerName home --output markdown
 | `printer status --printerName home` | 认证并读取当前状态 |
 | `printer status` | 逐台查询登记，返回各自的状态或错误。任一台失败时，仍输出其他设备的结果，并返回非零退出码 |
 | `printer inspect --printerName home [--section toolheads]` | 列出当前设备可查的范围。使用 `--section` 查看一个范围的详情 |
-| `printer camera` | 显示截图、实况和查询镜头的帮助 |
-| `printer camera snapshot --printerName home --save before.jpg [--camera <镜头ID>]` | 保存新截图 |
-| `printer camera live --printerName home [--camera <镜头ID>]` | 前台播放所选镜头 |
+| `printer camera` | 显示单帧、实况和查询镜头的帮助 |
+| `printer camera snapshot --printerName home [--camera <镜头ID>]` | 向标准输出写入一个 H.264 关键帧 |
+| `printer camera live --printerName home [--camera <镜头ID>]` | 向标准输出连续写入所选镜头的 H.264 数据 |
 | `printer watch --printerName home` | 持续监看进度、温度和告警 |
 | `bambu ams list --printerName home` | 读取拓竹打印机报告的 AMS 和槽位 |
 | `moonraker server-info --printerName klipper` | 读取 Moonraker 版本和 Klipper 连接状态 |

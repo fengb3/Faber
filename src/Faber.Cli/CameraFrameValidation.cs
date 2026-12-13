@@ -28,7 +28,7 @@ internal static class CameraFrameValidation
         return bytes;
     }
 
-    private static bool IsCameraId(string? id)
+    internal static bool IsCameraId(string? id)
     {
         const string prefix = "cameras/";
         if (id is null || !id.StartsWith(prefix, StringComparison.Ordinal) || id.Length == prefix.Length)
