@@ -14,7 +14,7 @@
 
 ## 全局约束
 
-- 目标版本固定为 0.1.4。0.1.3 的命令和验收是迁移基线。部件控制顺延至 0.1.5。相机 URL 留给 0.2.x 的 `faber serve`。
+- 目标版本固定为 0.1.4。0.1.3 的命令和验收是迁移基线。部件控制顺延至 0.1.5。相机 URL 当时留给 0.2.x 的 `faber serve`，现随服务[延后排期](../../versions/unscheduled.md#serve-api)。
 - 保留 `--printerName`、可选 `--camera`、镜头发现和独立 `watch`。不新增 `camera list`、HTTP 监听或媒体程序依赖。保留身份、权限和来源检查。示例、错误和日志不得暴露凭据、原始地址或认证报文。
 - 每个访问单元最多 8 MiB，握手到首帧、后续等待完整帧、单帧写入各限 20 秒。只输出 H.264 Annex B 原始字节。中文诊断走 stderr。退出码按[设计约定](../specs/2026-12-13-camera-raw-output-design.md#输出与退出)。
 - 每项先观察针对性的失败，修复后复跑。CLI 测试用临时 `FABER_HOME`、假凭据和回环设备。命令均从仓库根目录运行。只提交本项列出的文件，逐次同步到草稿 PR。测试需要原生插件，只有静态构建关闭插件发布。
@@ -142,7 +142,7 @@ assert not marker.exists()
 
 ## Task 6 · 发布前验证与 X2D 验收
 
-**文件**　记录到 `docs/versions/0.1.x-printer-routes.md` 的 `v014`、`src/Faber.Drivers.Bambu/hardware-reports.md`、`ROADMAP.md` 和本计划。同步 `docs/versions/0.2.x-serve-api.md` 对取帧能力的引用。无需重新执行 0.1.3 的自动播放流程。
+**文件**　记录到 `docs/versions/0.1.x-printer-routes.md` 的 `v014`、`src/Faber.Drivers.Bambu/hardware-reports.md`、`ROADMAP.md` 和本计划。同步[常驻服务提案](../../proposals/serve-api.md#camera-urls)对取帧能力的引用。无需重新执行 0.1.3 的自动播放流程。
 
 - [x] 运行 `dotnet build Faber.slnx -c Release -warnaserror -p:FaberBuildPlugins=false -p:FaberStrictBuild=true`，确认零警告零错误。再启用原生插件运行 `dotnet test tests/Faber.Tests -c Release` 和 `python -B -m unittest discover -s tests/release -q`，全部通过。
 - [x] 用独立解码器检查已知有效单帧只能还原一幅图像，连续流能播放。另用结构完整、内容损坏的样本区分组帧成功与外部解码失败。
