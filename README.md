@@ -78,6 +78,8 @@ faber printer inspect --printerName home --section fans
 
 默认返回 JSON。正常收到 `accepted` 回执时写标准输出，退出码为 0。检查 `readback.actual`、`matches` 和 `observedAt` 核对新报告。温度比较的是目标值，风扇比较的是百分比档位。首次读回可能仍是旧值或调速中的中间值。拓竹驱动会在同一连接等后续更新，风扇最多再等 10 秒，其他设置最多 2 秒，总时限 20 秒。读回仍未匹配时，先用 `inspect` 复查。
 
+**温度目标匹配不代表已经到温。** 用 `printer inspect --printerName home --section temperatures` 对照 `targetCelsius` 和 `celsius`。目标设为 0 表示关闭加热，喷嘴仍可能短暂升温。[X2D 高温实测](docs/versions/0.1.x-printer-routes.md#v015-thermal)中，两只喷嘴先后达到 150°C，舱温设为 60°C 后实际最高读到 37°C。
+
 `notSent`（驱动未发送）、`rejected`（打印机拒绝）和 `unknown`（执行结果未知）写标准错误，退出码为 1。可用 `source`、`command` 和 `fields` 核对来源、命令和原始回码。取消等待或驱动清理失败时也会向标准错误报告已知结果，退出码分别为 130 或 1。**结果未知或等待中断时，请先核对设备，避免重复执行。** 只读驱动（包括随包的 Moonraker）不下发控制指令。
 
 ### 相机
