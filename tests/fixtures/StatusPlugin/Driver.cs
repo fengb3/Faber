@@ -15,13 +15,14 @@ internal static partial class PluginServices
         services.ExportScoped<IPrinterCameraDriver>(sp => sp.GetRequiredService<StatusDriver>(), key: "fixture/lan");
 #if !LEGACY_CAMERA_ONLY
         services.ExportScoped<IPrinterCameraStreamDriver>(sp => sp.GetRequiredService<StatusDriver>(), key: "fixture/lan");
+        services.ExportScoped<IPrinterControlDriver>(sp => sp.GetRequiredService<StatusDriver>(), key: "fixture/lan");
 #endif
         services.ExportScoped<IPrinterWatchDriver>(sp => sp.GetRequiredService<StatusDriver>(), key: "fixture/lan");
     }
 }
 
 internal sealed class StatusDriver(ICurrentPrinter current) :
-    IPrinterDriver, IPrinterCameraDriver, IPrinterCameraStreamDriver, IPrinterWatchDriver, IDisposable
+    IPrinterDriver, IPrinterCameraDriver, IPrinterCameraStreamDriver, IPrinterWatchDriver, IPrinterControlDriver, IDisposable
 {
     private const string CurrentCamera = "cameras/4";
     private const string OtherCamera = "cameras/5";
@@ -39,6 +40,22 @@ internal sealed class StatusDriver(ICurrentPrinter current) :
 
     public CredentialInput? CredentialInput => new("FABER_FIXTURE_KEY", "测试凭据", "测试凭据不能为空。", null);
     public ConnectionCheck CheckConnection(PrinterConnection connection) => new(null, null);
+
+    public Task<PrinterControlResult> ExecuteAsync(PrinterControlRequest request, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var target = current.GetTarget("fixture/lan");
+        return Task.FromResult((target.Connection.Host, request) switch
+        {
+            ("first.local", ("set", "printer", "level", "2", null)) =>
+                new PrinterControlResult("accepted", "printer", "设备已接受。", "set_level",
+                    Readback: new("2", true, DateTimeOffset.UtcNow.ToString("O"))),
+            ("second.local", ("invoke", "printer", "pulse", "1", "count")) =>
+                new("rejected", "printer", "打印机拒绝。", "pulse",
+                    [new("errno", "-42"), new("reason", current.ReadCredential("fixture/lan")!)]),
+            _ => new("notSent", "driver", "驱动未发送。测试设备或参数不匹配。"),
+        });
+    }
 
     public Task<PrinterObservation> ReadAsync(PrinterReadRequest request, CancellationToken cancellationToken)
     {
@@ -85,6 +102,11 @@ internal sealed class StatusDriver(ICurrentPrinter current) :
             else if (section == "fixture.channel")
             {
                 snapshot.Root.Add("fixture.vendor", 17, new Temperature(33.5), ComponentJson.Default.Temperature);
+#if !LEGACY_CAMERA_ONLY
+                snapshot.Root.Add(FaberComponents.Controls, new PrinterControls(
+                    [new("level", "integer", true, Minimum: 0, Maximum: 3, Step: 1)],
+                    [new("pulse", "integer", true, Values: ["1"], Argument: "count")]));
+#endif
             }
             else
             {
