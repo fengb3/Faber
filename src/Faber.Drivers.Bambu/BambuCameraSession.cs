@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using Faber.Sdk;
 using MQTTnet;
 
 namespace Faber.Drivers.Bambu;
@@ -52,6 +53,16 @@ internal sealed class BambuCameraSession(string deviceId, string printerName, bo
         finally
         {
             lock (gate) finished = true;
+        }
+    }
+
+    internal void Deliver(TaskCompletionSource<CameraStreamFrame> response, CameraStreamFrame frame, CancellationToken token)
+    {
+        lock (gate)
+        {
+            token.ThrowIfCancellationRequested();
+            reports.Cameras.Select(frame.CameraId, live, printerName);
+            response.SetResult(frame);
         }
     }
 

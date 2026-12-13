@@ -100,6 +100,21 @@ public sealed class H264FramesTests
     }
 
     [Fact]
+    public void RecoveryAfterMissingPacketWaitsForAnEntireNewIdrPicture()
+    {
+        var frames = new H264Frames(96, ParameterSets);
+        Assert.NotNull(frames.Push(Packet(1, [0x65, 0x88], timestamp: 1), Received));
+        Assert.Null(frames.Push(Packet(3, [0x65, 0x40], timestamp: 2), Received));
+        Assert.Null(frames.Push(Packet(4, [0x41, 0x80], timestamp: 3), Received));
+        Assert.Null(frames.Push(Packet(5, [0x65, 0x88], false, 4), Received));
+        var recovered = frames.Push(Packet(6, [0x65, 0x40], timestamp: 4), Received.AddSeconds(1));
+        Assert.NotNull(recovered);
+        Assert.True(recovered.IsKeyFrame);
+        Assert.Equal(Received.AddSeconds(1), recovered.ReceivedAt);
+        Assert.Equal<byte>([.. Prefix, 0, 0, 0, 1, 0x65, 0x88, 0, 0, 0, 1, 0x65, 0x40], recovered.Data);
+    }
+
+    [Fact]
     public void NeverJoinsSlicesFromDifferentRtpTimestamps()
     {
         var frames = new H264Frames(96, ParameterSets);

@@ -272,17 +272,35 @@ internal sealed class BambuRtspSession : IAsyncDisposable
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0)
             return;
-        await stopped.CancelAsync();
-        await keepAlive;
-        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(1));
         try
         {
+            await stopped.CancelAsync();
+            await keepAlive;
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(1));
             if (session != null)
                 await WriteAsync("TEARDOWN", source, "", limit.Token);
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException)
         {
             // The device may have closed the connection already.
+        }
+        finally
+        {
+            await CloseTransportAsync();
+        }
+    }
+
+    private async Task CloseTransportAsync()
+    {
+        try
+        {
+            // TEARDOWN ends the RTSP session. Also notify the TLS peer even after a cancelled read.
+            if (stream is { IsAuthenticated: true })
+                await stream.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(1), CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or OperationCanceledException or TimeoutException)
+        {
+            // A disconnected or unresponsive peer may not finish TLS shutdown.
         }
         finally
         {
