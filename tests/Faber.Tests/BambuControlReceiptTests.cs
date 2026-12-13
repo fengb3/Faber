@@ -49,6 +49,56 @@ public sealed class BambuControlReceiptTests
     }
 
     [Fact]
+    public void Recognizes_the_X2D_fan_reply_without_a_result_and_keeps_its_fields()
+    {
+        var receipt = FanReceipt(""" "errno":0,"reason":"" """);
+        Assert.NotNull(receipt);
+        Assert.Equal("accepted", receipt.Outcome);
+        Assert.NotNull(receipt.Fields);
+        Assert.Equal([new ControlField("errno", "0"), new ControlField("reason", "")], receipt.Fields);
+    }
+
+    [Theory]
+    [InlineData(""" "errno":0 """)]
+    [InlineData(""" "errno":0,"reason":"not available" """)]
+    [InlineData(""" "errno":0,"reason":"","result":"pending" """)]
+    [InlineData(""" "errno":0,"reason":"","result":null """)]
+    [InlineData(""" "errno":0,"reason":"","error":"denied" """)]
+    [InlineData(""" "errno":0,"reason":"","err_code":-4 """)]
+    [InlineData(""" "errno":0,"reason":"","err_msg":"unavailable" """)]
+    public void Does_not_accept_incomplete_or_conflicting_fan_receipts(string fields) =>
+        Assert.NotEqual("accepted", FanReceipt(fields)?.Outcome, StringComparer.Ordinal);
+
+    [Theory]
+    [InlineData(10, 30)]
+    [InlineData(2, 0)]
+    public void Does_not_accept_fan_acknowledgments_for_another_fan_or_setting(int index, int speed) =>
+        Assert.Equal("unknown", FanReceipt(""" "errno":0,"reason":"" """, index, speed)?.Outcome);
+
+    [Theory]
+    [InlineData("xyz_ctrl")]
+    [InlineData("set_bed_temp")]
+    [InlineData("set_nozzle_temp")]
+    [InlineData("set_airduct")]
+    [InlineData("set_ctt")]
+    public void Fan_success_evidence_does_not_apply_to_other_commands(string command)
+    {
+        var receipt = Parse($$$"""
+            {"print":{"command":"{{{command}}}","sequence_id":"123","errno":0,"reason":"","is_from_mqtt":true}}
+            """, Command with { Command = command });
+        Assert.Equal("unknown", receipt?.Outcome);
+    }
+
+    private static PrinterControlResult? FanReceipt(string fields, int index = 2, int speed = 30)
+    {
+        var command = BambuControlCommands.Create(new("set", "fans/left", "speedPercent", "30"), "123", new BambuReports("20P"));
+        return Parse($$$"""
+            {"print":{"command":"set_fan","sequence_id":"123","is_from_mqtt":true,
+            "fan_index":{{{index}}},"speed":{{{speed}}},{{{fields}}}}}
+            """, command);
+    }
+
+    [Fact]
     public void Keeps_device_text_and_code_field_names_but_never_returns_access_codes()
     {
         var result = Parse("""

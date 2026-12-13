@@ -28,7 +28,7 @@ internal static class BambuControlReceipt
                 return null;
 
             var fields = ReadFields(reply, accessCode);
-            return Outcome(reply) switch
+            return Outcome(reply, command) switch
             {
                 "rejected" => new("rejected", "printer", "打印机拒绝。", command.Command, fields),
                 "accepted" => new("accepted", "printer", "设备已接受。", command.Command, fields),
@@ -62,7 +62,7 @@ internal static class BambuControlReceipt
         return fields.ToArray();
     }
 
-    private static string Outcome(JsonElement reply)
+    private static string Outcome(JsonElement reply, BambuControlCommand command)
     {
         string? result = reply.TryGetProperty("result", out var field) ? field.ToString() : null;
         if (string.Equals(result, "fail", StringComparison.OrdinalIgnoreCase)
@@ -70,15 +70,30 @@ internal static class BambuControlReceipt
             || string.Equals(result, "rejected", StringComparison.OrdinalIgnoreCase))
             return "rejected";
 
-        // In particular set_ctt can reject with just errno. Keep numeric codes scoped
-        // to their command and never infer acceptance from a zero code or an echo.
+        // A zero code alone is insufficient. The X2D set_fan response omits result.
         bool success = string.Equals(result, "success", StringComparison.OrdinalIgnoreCase);
         return HasError(reply) switch
         {
             true when !success => "rejected",
             false when success => "accepted",
+            false when IsFanAcknowledgement(reply, command) => "accepted",
             _ => "unknown",
         };
+    }
+
+    private static bool IsFanAcknowledgement(JsonElement reply, BambuControlCommand command)
+    {
+        if (command is not { Group: "print", Command: "set_fan" }
+            || !reply.TryGetProperty("errno", out var code) || code.ValueKind != JsonValueKind.Number || code.GetRawText() != "0"
+            || !reply.TryGetProperty("reason", out var reason) || reason.ValueKind != JsonValueKind.String || !reason.ValueEquals("")
+            || !reply.TryGetProperty("is_from_mqtt", out var mqtt) || mqtt.ValueKind != JsonValueKind.True
+            || Details.Any(name => name is not ("errno" or "reason") && reply.TryGetProperty(name, out _)))
+            return false;
+
+        using var request = JsonDocument.Parse(command.Payload);
+        var sent = request.RootElement.GetProperty("print");
+        return reply.TryGetProperty("fan_index", out var index) && JsonElement.DeepEquals(index, sent.GetProperty("fan_index"))
+            && reply.TryGetProperty("speed", out var speed) && JsonElement.DeepEquals(speed, sent.GetProperty("speed"));
     }
 
     private static bool? HasError(JsonElement reply)
