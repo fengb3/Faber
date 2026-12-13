@@ -26,7 +26,7 @@
 
 ### 0.1.4 · 相机原始数据输出
 
-待实现。`snapshot` 输出单个关键帧，`live` 输出连续 H.264 流。由调用方选择保存或播放工具。[命令迁移与验收](docs/versions/0.1.x-printer-routes.md#v014)
+已实现。`snapshot` 输出单个关键帧，`live` 输出连续 H.264 流。X2D 实测已验证外部解码和 `watch` 并行监看。舱灯和面板对照待完成，实况曾间歇断连。[命令迁移与验收](docs/versions/0.1.x-printer-routes.md#v014)
 
 ### 0.1.5 · 部件设置与一次性动作
 
