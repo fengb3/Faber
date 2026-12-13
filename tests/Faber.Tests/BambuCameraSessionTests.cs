@@ -178,9 +178,9 @@ public sealed class BambuCameraSessionTests
 
         // The negotiated six-second session needs two probes during a seven-second write.
         clock.Advance(TimeSpan.FromSeconds(3));
-        await rtsp.KeepAlive.Task.WaitAsync(limit.Token);
+        await rtsp.WaitForKeepAliveAsync(limit.Token);
         clock.Advance(TimeSpan.FromSeconds(4));
-        await rtsp.SecondKeepAlive.Task.WaitAsync(limit.Token);
+        await rtsp.WaitForKeepAliveAsync(limit.Token);
 
         var next = stream.NextAsync(null, limit.Token);
         if (allReplied)
@@ -190,6 +190,32 @@ public sealed class BambuCameraSessionTests
         }
         else
             Assert.Contains("CSeq", (await Assert.ThrowsAsync<IOException>(() => next)).Message);
+        Assert.Equal(1, rtsp.AuthenticatedDescribeCount);
+    }
+
+    [Fact]
+    public async Task RepeatedPausesPreserveMediaAheadOfKeepAliveReplies()
+    {
+        await using var broker = await BrokerPrinter.StartAsync(RtspPrinter.Serial, RtspPrinter.Code);
+        await using var rtsp = new RtspPrinter("raw-backlog");
+        using var limit = new CancellationTokenSource(Limit);
+        var clock = new RtspClock();
+        await using var stream = Stream(broker, rtsp, clock);
+        var first = await StartLiveAsync(stream, broker, rtsp, limit.Token);
+
+        // Frames 2 through 4 precede all nine responses. Frame 5 follows the last one.
+        for (byte frame = 2; frame <= 4; frame++)
+        {
+            for (int ping = 0; ping < 3; ping++)
+            {
+                clock.Advance(TimeSpan.FromSeconds(3));
+                await rtsp.WaitForKeepAliveAsync(limit.Token);
+            }
+            var next = await stream.NextAsync(null, limit.Token);
+            Assert.Equal<byte>([0, 0, 0, 1, 0x41, frame], CameraFrameValidation.Decode(next, first.CameraId, false));
+        }
+        var last = await stream.NextAsync(null, limit.Token);
+        Assert.Equal<byte>([0, 0, 0, 1, 0x41, 5], CameraFrameValidation.Decode(last, first.CameraId, false));
         Assert.Equal(1, rtsp.AuthenticatedDescribeCount);
     }
 

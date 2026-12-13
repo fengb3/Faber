@@ -22,6 +22,8 @@ internal sealed class RtspPrinter : IAsyncDisposable
     private readonly X509Certificate2 certificate;
     private readonly CancellationTokenSource stop = new();
     private readonly Task serve;
+    private readonly SemaphoreSlim probes = new(0);
+    private int probeCount;
     private int nonceCount;
     private uint? receiver;
     private uint reportCount;
@@ -36,8 +38,7 @@ internal sealed class RtspPrinter : IAsyncDisposable
     public TaskCompletionSource EarlyPacket { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource ConfirmPlay { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource Disconnect { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    public TaskCompletionSource KeepAlive { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    public TaskCompletionSource SecondKeepAlive { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public Task WaitForKeepAliveAsync(CancellationToken token) => probes.WaitAsync(token);
     public TaskCompletionSource Teardown { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public RtspPrinter(string scenario = "", X509Certificate2? issuer = null)
@@ -185,7 +186,7 @@ internal sealed class RtspPrinter : IAsyncDisposable
                 var channels = scenario == "bad-channels" ? "4-4" : "4-5";
                 var timeout = scenario switch
                 {
-                    "keepalive" or "missed-keepalive" or "raw-keepalive" or "raw-skipped-keepalive" => 6,
+                    "keepalive" or "missed-keepalive" or "raw-keepalive" or "raw-skipped-keepalive" or "raw-backlog" => 6,
                     "rtcp" => 8,
                     _ => 60,
                 };
@@ -212,14 +213,30 @@ internal sealed class RtspPrinter : IAsyncDisposable
 
     private async Task ReplyToKeepAliveAsync(SslStream stream, string reply, CancellationToken token)
     {
-        bool first = KeepAlive.TrySetResult();
-        if (!first)
-            SecondKeepAlive.TrySetResult();
+        bool first = ++probeCount == 1;
+        probes.Release();
         if (scenario == "missed-keepalive" || (first && scenario == "raw-skipped-keepalive"))
             return;
+        if (first && scenario == "raw-backlog")
+        {
+            for (byte frame = 2; frame <= 4; frame++)
+                await SendDeltaAsync(stream, frame, token);
+        }
         await SendAsync(stream, reply + "Content-Length: 2\r\n\r\nok", token);
-        if (scenario != "rtcp" && !(first && scenario == "raw-keepalive"))
+        if (scenario == "raw-backlog")
+        {
+            if (probeCount == 9)
+                await SendDeltaAsync(stream, 5, token);
+        }
+        else if (scenario != "rtcp" && !(first && scenario == "raw-keepalive"))
             await PacketAsync(stream, 4, SecondPacket, token);
+    }
+
+    private static Task SendDeltaAsync(SslStream stream, byte frame, CancellationToken token)
+    {
+        var packet = (byte[])SecondPacket.Clone();
+        packet[3] = packet[7] = packet[^1] = frame;
+        return PacketAsync(stream, 4, packet, token);
     }
 
     private string Describe(string reply, string sequence)
@@ -261,7 +278,7 @@ internal sealed class RtspPrinter : IAsyncDisposable
             for (var i = 0; i < 129; i++)
                 await PacketAsync(stream, 4, data, token);
         }
-        if (scenario is "raw" or "raw-keepalive" or "raw-skipped-keepalive" or "auth" or "legacy" or "no-params" or "rejected-play")
+        if (scenario is "raw" or "raw-keepalive" or "raw-skipped-keepalive" or "raw-backlog" or "auth" or "legacy" or "no-params" or "rejected-play")
         {
             await PacketAsync(stream, 5, [128, 200, 0, 0], token);
             // A first IDR slice starts with first_mb_in_slice = 0.
@@ -332,6 +349,7 @@ internal sealed class RtspPrinter : IAsyncDisposable
         }
         finally
         {
+            probes.Dispose();
             stop.Dispose();
             certificate.Dispose();
             Root.Dispose();
