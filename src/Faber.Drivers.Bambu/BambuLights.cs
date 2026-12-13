@@ -10,6 +10,7 @@ internal sealed class BambuLights
     private bool completeList;
 
     public bool HasEvidence => completeList || modes.Count > 0;
+    internal IReadOnlyDictionary<string, string?> Modes => modes;
 
     public string Coverage => completeList && modes.Values.All(mode => mode is not null) ? "complete" : "partial";
 

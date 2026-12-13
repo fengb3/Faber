@@ -10,6 +10,7 @@ internal sealed class BambuAirduct
     private static readonly int[] X2dFans = [1, 2, 3, 10];
 
     private readonly SortedDictionary<int, int?> fans = [];
+    private readonly Dictionary<int, (int Minimum, int Maximum)?> fanRanges = [];
     private readonly HashSet<int> nonFans = [];
     private bool completeParts;
     private int? modeId;
@@ -21,6 +22,10 @@ internal sealed class BambuAirduct
     private bool? supportsTemperatureEdit;
 
     public bool HasFans => fans.Count > 0;
+    internal string? CurrentMode => ModeName(modeId);
+    internal string[] ControlModes() => modes?.Keys.Where(id => id is 0 or 1).Select(id => ModeName(id)!).ToArray() ?? [];
+    internal bool HasValidParts => completeParts;
+    internal (int Minimum, int Maximum)? FanRange(int partId) => fanRanges.GetValueOrDefault(partId, (0, 100));
 
     public string ChamberCoverage => completeModes && modeId is int current && modes?.ContainsKey(current) == true
         ? "complete" : "partial";
@@ -55,6 +60,7 @@ internal sealed class BambuAirduct
         if (full || airduct.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Object))
         {
             fans.Clear();
+            fanRanges.Clear();
             nonFans.Clear();
             completeParts = false;
             modeId = null;
@@ -71,7 +77,10 @@ internal sealed class BambuAirduct
         SnapshotBuilder.Node? chamberNode = null)
     {
         if (sections.Contains("fans", StringComparer.Ordinal))
-            AddFans(builder, model);
+        {
+            foreach (var (target, fan) in ReadFans(model))
+                builder.Root.AddChild(target).Add("bambu.fan", 1, fan, BambuAirductJson.Default.BambuFan);
+        }
 
         if (!sections.Contains("chamber", StringComparer.Ordinal) || (chamberNode is null && !HasChamberEvidence(model)))
             return;
@@ -117,6 +126,17 @@ internal sealed class BambuAirduct
 
         int percent = (int)(packed & 0xff);
         return percent <= 100 ? percent : null;
+    }
+
+    private static (int Minimum, int Maximum)? ParseFanRange(JsonElement field)
+    {
+        if (field.ValueKind != JsonValueKind.Number || !field.TryGetUInt32(out uint packed))
+            return null;
+        // Studio packs the start and end of the range into the low and
+        // high 16 bits. Offer only whole 10% steps inside that interval.
+        int minimum = ((int)(packed & 0xffff) + 9) / 10 * 10;
+        int maximum = (int)(packed >> 16) / 10 * 10;
+        return minimum <= maximum && packed >> 16 <= 100 ? (minimum, maximum) : null;
     }
 
     private static bool? MergeBoolean(JsonElement print, string name, bool full, bool? previous)
@@ -193,10 +213,17 @@ internal sealed class BambuAirduct
             int id = (encoded >> 4) & 0xff;
             completeParts &= seen.Add(encoded & 0xfff) && partType is 0 or 1;
             if (partType == 0)
-                fans[id] = part.TryGetProperty("state", out var state) ? FanSpeed(state) : fans.GetValueOrDefault(id);
+                MergeFan(part, id);
             else
                 nonFans.Add(id);
         }
+    }
+
+    private void MergeFan(JsonElement part, int id)
+    {
+        fans[id] = part.TryGetProperty("state", out var state) ? FanSpeed(state) : fans.GetValueOrDefault(id);
+        if (part.TryGetProperty("range", out var range))
+            fanRanges[id] = ParseFanRange(range);
     }
 
     private void ReadModes(JsonElement list)
@@ -222,7 +249,7 @@ internal sealed class BambuAirduct
         }
     }
 
-    private void AddFans(SnapshotBuilder builder, BambuModel? model)
+    internal IEnumerable<(string Target, BambuFan Fan)> ReadFans(BambuModel? model)
     {
         var controls = modeId is int current ? modes?.GetValueOrDefault(current) : null;
         foreach (var (id, speed) in fans)
@@ -235,9 +262,8 @@ internal sealed class BambuAirduct
                 false => controls?.Manual?.Contains(id),
                 null => null,
             };
-            builder.Root.AddChild(FanId(model, id, position)).Add("bambu.fan", 1, new BambuFan(
-                id, position?.ToString().ToLowerInvariant(), Purpose(model, id), speed, "%", manual, forcedOff),
-                BambuAirductJson.Default.BambuFan);
+            yield return (FanId(model, id, position), new BambuFan(
+                id, position?.ToString().ToLowerInvariant(), Purpose(model, id), speed, "%", manual, forcedOff));
         }
     }
 

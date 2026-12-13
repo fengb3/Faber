@@ -24,11 +24,12 @@ internal sealed class BambuMotion
         AddAxis(builder, "motion/z", 4);
     }
 
+    // Studio treats an explicitly reported zero as all axes homed.
+    internal bool? Homed(uint mask) => homeFlag is uint flag ? flag == 0 || (flag & mask) != 0 : null;
+
     private void AddAxis(SnapshotBuilder builder, string id, uint mask)
     {
-        // Studio treats an explicitly reported zero as all axes homed.
-        bool? homed = homeFlag is uint flag ? flag == 0 || (flag & mask) != 0 : null;
-        builder.Root.AddChild(id).Add("bambu.axis", 1, new BambuAxis(null, "mm", homed),
+        builder.Root.AddChild(id).Add("bambu.axis", 1, new BambuAxis(null, "mm", Homed(mask)),
             BambuMotionJson.Default.BambuAxis);
     }
 }

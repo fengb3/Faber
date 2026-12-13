@@ -29,6 +29,8 @@ internal sealed class BrokerPrinter : IAsyncDisposable
     public bool ReceivedConnect => ConnectCount > 0;
     public TaskCompletionSource<string> Subscription { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource<MqttApplicationMessage> Request { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource<MqttApplicationMessage> SecondRequest { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource<MqttApplicationMessage> ThirdRequest { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private BrokerPrinter(string serial, string accessCode)
     {
@@ -63,8 +65,14 @@ internal sealed class BrokerPrinter : IAsyncDisposable
         {
             if (publish.ApplicationMessage.Topic == $"device/{serial}/request")
             {
-                Interlocked.Increment(ref requestCount);
-                Request.TrySetResult(publish.ApplicationMessage);
+                var request = Interlocked.Increment(ref requestCount) switch
+                {
+                    1 => Request,
+                    2 => SecondRequest,
+                    3 => ThirdRequest,
+                    _ => null,
+                };
+                request?.TrySetResult(publish.ApplicationMessage);
             }
             return Task.CompletedTask;
         };
