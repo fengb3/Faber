@@ -81,7 +81,7 @@ internal static class CameraFrameValidation
             throw InvalidFrame();
 
         // The Exp-Golomb code for first_mb_in_slice == 0 is a single one bit.
-        bool hasFirstMacroblock = (slice[1] & 0x80) != 0;
+        int firstSliceCount = slice[1] >> 7;
         while (!data.IsEmpty)
         {
             var nal = ReadNal(ref data);
@@ -91,12 +91,14 @@ internal static class CameraFrameValidation
             if (type is 10 or 11)
             {
                 ValidateEnd(type, data);
-                return;
+                break;
             }
-            if (type != sliceType || (hasFirstMacroblock && (nal[1] & 0x80) != 0))
+            if (type != sliceType)
                 throw InvalidFrame();
-            hasFirstMacroblock |= (nal[1] & 0x80) != 0;
+            firstSliceCount += nal[1] >> 7;
         }
+        if (firstSliceCount > 1 || (key && firstSliceCount == 0))
+            throw InvalidFrame();
     }
 
     private static void ValidateEnd(int type, ReadOnlySpan<byte> data)

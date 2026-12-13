@@ -8,8 +8,10 @@ public sealed class CameraFrameValidationTests
     private const string Parameters = "0000000167010000016802";
     private const string Key = Parameters + "0000016588";
 
-    [Fact]
-    public void PreservesMultiSliceIdr()
+    [Theory]
+    [InlineData(0x88, 0x40)]
+    [InlineData(0x40, 0x88)]
+    public void PreservesMultiSliceIdr(byte firstSlice, byte secondSlice)
     {
         byte[] bytes =
         [
@@ -17,8 +19,8 @@ public sealed class CameraFrameValidationTests
             0, 0, 1, 0x67, 1, 0, 0, 3, 1,
             0, 0, 0, 1, 0x68, 2,
             0, 0, 1, 0x06, 0xff, 0x80,
-            0, 0, 1, 0x65, 0x88, 0xff,
-            0, 0, 0, 1, 0x65, 0x40, 0x80, 0, 0,
+            0, 0, 1, 0x65, firstSlice, 0xff,
+            0, 0, 0, 1, 0x65, secondSlice, 0x80, 0, 0,
         ];
         var frame = Frame(bytes);
         Assert.Equal(bytes, CameraFrameValidation.Decode(frame, "cameras/4", true));
@@ -26,8 +28,18 @@ public sealed class CameraFrameValidationTests
     }
 
     [Theory]
+    [InlineData(Parameters + "000001654080", true)]
+    [InlineData(Parameters + "0000016540800000010A80", true)]
+    [InlineData("0000016540800000010B80", false)]
+    public void RejectsIdrMissingFirstMacroblock(string hex, bool first)
+    {
+        var frame = Frame(Convert.FromHexString(hex));
+        Assert.Throws<IOException>(() => CameraFrameValidation.Decode(frame, "cameras/4", first));
+    }
+
+    [Theory]
     [InlineData("0000014102", false)]
-    [InlineData("000000016501", true)]
+    [InlineData("000000016588", true)]
     [InlineData("00000168020000014180", false)]
     [InlineData("000001428000000143800000014480", false)]
     [InlineData("00000165880000010A800000010B80", true)]
@@ -53,11 +65,11 @@ public sealed class CameraFrameValidationTests
     [InlineData(Parameters + "0000010588")]
     [InlineData(Parameters + "00000171800000016588")]
     [InlineData(Key + "0000010A800000016540")]
-    [InlineData("0000016501")]
-    [InlineData("00000167010000016501")]
-    [InlineData("00000168020000016501")]
-    [InlineData("000001680200000167010000016501")]
-    [InlineData("0000016501" + Parameters)]
+    [InlineData("0000016588")]
+    [InlineData("00000167010000016588")]
+    [InlineData("00000168020000016588")]
+    [InlineData("000001680200000167010000016588")]
+    [InlineData("0000016588" + Parameters)]
     [InlineData(Parameters)]
     [InlineData(Parameters + "0000014102")]
     [InlineData(Parameters + "0000014102", false)]
