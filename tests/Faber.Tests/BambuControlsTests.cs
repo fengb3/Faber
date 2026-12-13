@@ -288,6 +288,19 @@ public sealed class BambuControlsTests
     }
 
     [Fact]
+    public void Signed_homing_flags_only_unlock_axes_with_their_own_bit_set()
+    {
+        var reports = Reports();
+        Merge(reports, """{"print":{"msg":1,"home_flag":-1066969699}}""");
+        var request = new PrinterControlRequest("invoke", "motion/x", "jog", "1", "deltaMm");
+        Assert.Null(BambuControls.Validate(reports, request));
+        Assert.NotNull(BambuControls.Validate(reports, request with { Target = "motion/y" }));
+        Assert.Null(BambuControls.Validate(reports, request with { Target = "motion/z" }));
+        Merge(reports, """{"print":{"msg":1,"home_flag":-1066969697,"gcode_state":"RUNNING"}}""");
+        Assert.NotNull(BambuControls.Validate(reports, request));
+    }
+
+    [Fact]
     public void Jog_checks_the_selected_axis_homing_hardware_flags_and_signed_steps()
     {
         var reports = Reports();
