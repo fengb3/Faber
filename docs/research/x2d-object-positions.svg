@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 464 452" width="464" height="452" role="img" aria-labelledby="title desc">
+  <title id="title">X2D 第 1 盘的对象位置</title>
+  <desc id="desc">按切片俯视坐标表示，横轴向右，纵轴向上，单位为毫米。左侧方形件 444 和右侧圆形件 480 的中心相距约 74 毫米。</desc>
+  <rect width="464" height="452" rx="16" fill="#f5f7fa"/>
+  <rect x="52" y="22" width="384" height="384" rx="5" fill="#fff" stroke="#8093a8" stroke-width="1.5"/>
+  <g fill="none" stroke="#dae3eb" stroke-width="1">
+    <path d="M100 22V406M148 22V406M196 22V406M292 22V406M340 22V406M388 22V406"/>
+    <path d="M52 70H436M52 118H436M52 166H436M52 262H436M52 310H436M52 358H436"/>
+    <path d="M244 22V406M52 214H436" stroke="#b2c2d1" stroke-dasharray="4 3"/>
+  </g>
+  <g fill="#4a6077" font-family="Helvetica, Arial, sans-serif" font-size="13">
+    <g>
+      <text x="48.40" y="429">0</text>
+      <text x="140.80" y="429">64</text>
+      <text x="233.20" y="429">128</text>
+      <text x="329.20" y="429">192</text>
+      <text x="425.20" y="429">256</text>
+    </g>
+    <g>
+      <text x="32.80" y="410">0</text>
+      <text x="25.60" y="314">64</text>
+      <text x="18.40" y="218">128</text>
+      <text x="18.40" y="122">192</text>
+      <text x="18.40" y="26">256</text>
+    </g>
+    <text x="67" y="45">Y</text>
+    <path d="M85 47V33M81 37L85 33L89 37M401 388H418M414 384L418 388L414 392" fill="none" stroke="#4a6077" stroke-width="1.5"/>
+    <text x="387" y="392">X</text>
+    <text x="67" y="391">mm</text>
+  </g>
+  <g stroke="#596f85" fill="none">
+    <path d="M190.38 181V157M301.21 181V157M190.38 166H301.21"/>
+    <path d="M196.38 163L190.38 166L196.38 169M295.21 163L301.21 166L295.21 169" stroke-width="1.5"/>
+  </g>
+  <g font-family="Helvetica, Arial, sans-serif">
+    <rect x="205" y="131" width="81" height="25" rx="5" fill="white"/>
+    <text x="219.80" y="149" font-size="15" fill="#243c53">~74 mm</text>
+    <rect x="171.18" y="193.74" width="38.4" height="38.4" fill="#006e69"/>
+    <circle cx="301.21" cy="212.37" r="19.2" fill="#a64117"/>
+    <g fill="white" font-size="16" font-weight="bold">
+      <text x="176.88" y="218.4">444</text>
+      <text x="287.71" y="217.8">480</text>
+    </g>
+  </g>
+</svg>

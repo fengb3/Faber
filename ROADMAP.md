@@ -34,9 +34,13 @@
 
 <a id="v02"></a>
 
-## 0.2.x · 常驻服务与 API
+## 0.2.x · 单机打印任务
 
-已形成接口提案，小版本待拆分。范围包括本机授权、HTTP 只读查询、[相机 URL](docs/versions/0.2.x-serve-api.md#camera-urls)、WebSocket 订阅和事件恢复。[常驻服务与接口提案](docs/versions/0.2.x-serve-api.md)
+优先让用户在本机 CLI 上把任务发到指定打印机并控制打印过程。[系列规划](docs/versions/0.2.x-print-jobs.md) · [常驻服务与 API 延后，版本待定](docs/versions/unscheduled.md#serve-api)
+
+### 0.2.0 · 发送、暂停、继续、终止与跳过打印件
+
+规划中。`job send` 可只把文件传到一台打印机的存储，或从本地切片文件发起打印。暂停、继续、终止和跳件直接操作所选打印机的当前任务，无需传任务编号。通过 `printer status` 和 `watch` 核对打印状态。[命令提案与验收标准](docs/versions/0.2.x-print-jobs.md#v020) · [X2D 发送与开打](docs/research/2026-12-13-bambu-job-send.md) · [任务编号与控制](docs/research/2026-12-13-bambu-job-identity.md)
 
 <a id="v03"></a>
 
