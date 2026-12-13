@@ -60,15 +60,18 @@ public sealed class BambuControlDriverTests
     [InlineData("""{"print":{"msg":1,"gcode_state":"RUNNING","gcode_state":"IDLE"}}""", "transport")]
     [InlineData("""{"print":{"msg":1,"home_flag":1,"home_flag":7}}""", "transport")]
     [InlineData("""{"print":{"msg":"unexpected","gcode_state":"IDLE"}}""", "transport")]
+    [InlineData("""{"print":{"command":"push_status","msg":0,"fun":"4000000000"}}""", "transport")]
+    [InlineData("""{"print":{"msg":0}}""", "transport")]
+    [InlineData("""{"print":{"command":"push_status","ipcam":{"ipcam_dev":"1"}}}""", "transport")]
     [InlineData("""{"print":{"msg":1,"gcode_state":"RUNNING"}}""", "driver")]
     [InlineData("""{"print":{"msg":1,"home_flag":3}}""", "driver")]
-    public async Task Deltas_between_the_full_report_and_dispatch_can_lock_a_jog(string delta, string source)
+    public async Task Updates_between_the_full_report_and_dispatch_can_lock_a_jog(string update, string source)
     {
         var session = new BambuControlSession(DeviceId, AccessCode);
         using var client = new MqttClientFactory().CreateMqttClient();
         session.Receive(new ReadOnlySequence<byte>(Encoding.UTF8.GetBytes(Idle)));
         Assert.True(session.Ready.IsCompletedSuccessfully);
-        session.Receive(new ReadOnlySequence<byte>(Encoding.UTF8.GetBytes(delta)));
+        session.Receive(new ReadOnlySequence<byte>(Encoding.UTF8.GetBytes(update)));
         var result = await session.SendAsync(client, Jog, CancellationToken.None);
 
         Assert.Equal("notSent", result.Outcome);

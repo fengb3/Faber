@@ -240,6 +240,21 @@ public sealed class BambuControlsTests
     }
 
     [Fact]
+    public void Duplicate_light_nodes_neither_authorize_nor_confirm_a_change_until_the_next_clear_reading()
+    {
+        var reports = Reports();
+        var request = new PrinterControlRequest("set", "lights/chamber_light", "mode", "on");
+        Merge(reports, """
+            {"print":{"msg":1,"lights_report":[{"node":"chamber_light","mode":"off"},{"node":"chamber_light","mode":"on"}]}}
+            """);
+        Assert.NotNull(BambuControls.Validate(reports, request));
+        Assert.Null(BambuControls.Readback(reports, request).Matches);
+        Merge(reports, """{"print":{"msg":1,"lights_report":[{"node":"chamber_light","mode":"on"}]}}""");
+        Assert.Null(BambuControls.Validate(reports, request));
+        Assert.True(BambuControls.Readback(reports, request).Matches);
+    }
+
+    [Fact]
     public void A_fresh_mode_reading_without_a_mode_list_can_confirm_the_value_but_cannot_authorize_a_switch()
     {
         var reports = Reports();

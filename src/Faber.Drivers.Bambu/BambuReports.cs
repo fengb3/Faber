@@ -60,10 +60,15 @@ internal sealed class BambuReports
             if (strict && command.ValueKind == JsonValueKind.Undefined && BambuControlReceipt.HasReceiptFields(print))
                 return false;
 
-            // A control preflight must not fall back to stale state after an ambiguous update.
-            if (strict && print.TryGetProperty("msg", out _) && ReadInt(print, "msg", null) is not (0 or 1))
-                throw new JsonException("无法识别状态报告类型。");
-            return MergePrint(print, command, receivedAt, allowCameraOnly);
+            bool full = IsFullReport(print, command, strict);
+            if (strict && full)
+            {
+                // An empty, metadata-only or camera-only replacement must not carry
+                // forward the previous report's idle, homing or other preconditions.
+                HasFullReport = false;
+                hasFullReadings = false;
+            }
+            return MergePrint(print, full, receivedAt, allowCameraOnly);
         }
         catch (JsonException) when (!strict)
         {
@@ -72,7 +77,18 @@ internal sealed class BambuReports
         }
     }
 
-    private bool MergePrint(JsonElement print, JsonElement command, DateTimeOffset receivedAt, bool allowCameraOnly)
+    private static bool IsFullReport(JsonElement print, JsonElement command, bool strict)
+    {
+        // Legacy push_status messages omit msg. An explicit unknown kind cannot establish a full baseline.
+        if (!print.TryGetProperty("msg", out _))
+            return command.ValueKind == JsonValueKind.String;
+        var kind = ReadInt(print, "msg", null);
+        if (strict && kind is not (0 or 1))
+            throw new JsonException("无法识别状态报告类型。");
+        return kind == 0;
+    }
+
+    private bool MergePrint(JsonElement print, bool full, DateTimeOffset receivedAt, bool allowCameraOnly)
     {
         // Model metadata belongs to the connection and may arrive without any live fields.
         bool modelChanged = MergeModel(print);
@@ -82,9 +98,6 @@ internal sealed class BambuReports
         if (!hasReadings && !hasCamera)
             return modelChanged || hasFunctions;
 
-        // Legacy push_status messages omit msg. An explicit unknown kind cannot establish a full baseline.
-        var kind = ReadInt(print, "msg", null);
-        var full = kind == 0 || (command.ValueKind == JsonValueKind.String && !print.TryGetProperty("msg", out _));
         // A malformed camera update still revokes the current source. Only valid camera
         // objects can satisfy discovery or a camera-only query without other readings.
         bool validReport = hasReadings || camera.ValueKind == JsonValueKind.Object;

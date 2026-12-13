@@ -40,6 +40,12 @@ internal sealed class BambuLights
         }
 
         completeList |= full;
+        MergeRows(list);
+    }
+
+    private void MergeRows(JsonElement list)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var row in list.EnumerateArray())
         {
             if (row.ValueKind != JsonValueKind.Object || !row.TryGetProperty("node", out var field)
@@ -49,7 +55,9 @@ internal sealed class BambuLights
                 continue;
             }
 
-            if (row.TryGetProperty("mode", out var mode))
+            if (!seen.Add(node))
+                modes[node] = null;
+            else if (row.TryGetProperty("mode", out var mode))
                 modes[node] = ReadString(mode);
             else
                 modes.TryAdd(node, null);
