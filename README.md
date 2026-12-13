@@ -217,4 +217,4 @@ services.ExportScoped<IPrinterDriver>(
 
 ## 后续版本
 
-各版本的规划与进度见[项目路线图](ROADMAP.md)。0.1.x 的拟议命令和 X2D 验收步骤见[打印机路由](docs/versions/0.1.x-printer-routes.md)。
+各版本的规划与进度见[项目路线图](ROADMAP.md)。开发和实机验收中发现的异常、能力限制与复测记录见[已知问题与待验证事项](docs/known-issues.md)。0.1.x 的命令和 X2D 验收步骤见[打印机路由](docs/versions/0.1.x-printer-routes.md)。
