@@ -189,6 +189,34 @@ public sealed class BambuControlDriverTests
     }
 
     [Fact]
+    public async Task A_fan_can_pass_through_intermediate_speeds_before_reaching_its_setting()
+    {
+        const string baseline = """
+            {"print":{"command":"push_status","msg":0,"gcode_state":"FINISH","device":{"airduct":{
+            "modeCur":0,"modeList":[{"modeId":0,"ctrl":[32]}],"parts":[{"id":32,"state":0}]}}}}
+            """;
+        await using var broker = await BrokerPrinter.StartAsync(DeviceId, AccessCode);
+        using var deadline = new CancellationTokenSource(Limit);
+        var token = deadline.Token;
+        var operation = Driver(broker).ExecuteAsync(new("set", "fans/left", "speedPercent", "30"), token);
+        var id = await WaitForControlAsync(broker, operation, "print", "set_fan", token, baseline);
+        await broker.ReportAsync($$$"""
+            {"print":{"command":"set_fan","sequence_id":"{{{id}}}","is_from_mqtt":true,
+            "fan_index":2,"speed":30,"errno":0,"reason":""}}
+            """, token);
+        AssertPushAll(await broker.ThirdRequest.Task.WaitAsync(token));
+        await broker.ReportAsync(baseline, token);
+        await broker.ReportAsync("""{"print":{"msg":1,"device":{"airduct":{"parts":[{"id":32,"state":40}]}}}}""", token);
+        await Task.Delay(TimeSpan.FromSeconds(3), token);
+        await broker.ReportAsync("""{"print":{"msg":1,"device":{"airduct":{"parts":[{"id":32,"state":30}]}}}}""", token);
+        var result = await operation.WaitAsync(TimeSpan.FromSeconds(2), token);
+        Assert.Equal("accepted", result.Outcome);
+        Assert.Equal("30", result.Readback?.Actual);
+        Assert.True(result.Readback?.Matches);
+        Assert.Equal(3, broker.RequestCount);
+    }
+
+    [Fact]
     public async Task Losing_readback_keeps_the_receipt_but_discards_the_old_value()
     {
         await using var broker = await BrokerPrinter.StartInterruptibleAsync(DeviceId, AccessCode);
@@ -258,11 +286,11 @@ public sealed class BambuControlDriverTests
         new(new Current(), broker.Port, [broker.Root], timeout);
 
     private static async Task<string> WaitForControlAsync(BrokerPrinter broker, Task<PrinterControlResult> operation,
-        string group, string command, CancellationToken token)
+        string group, string command, CancellationToken token, string baseline = Idle)
     {
         AssertPushAll(await broker.Request.Task.WaitAsync(token));
         Assert.Equal($"device/{DeviceId}/report", await broker.Subscription.Task.WaitAsync(token));
-        await broker.ReportAsync(Idle, token);
+        await broker.ReportAsync(baseline, token);
         if (await Task.WhenAny(broker.SecondRequest.Task, operation).WaitAsync(token) == operation)
             Assert.Fail((await operation).Message);
         var request = await broker.SecondRequest.Task.WaitAsync(token);

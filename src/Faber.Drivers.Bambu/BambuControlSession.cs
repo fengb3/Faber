@@ -136,8 +136,10 @@ internal sealed class BambuControlSession(string deviceId, string accessCode)
             {
                 await BambuLanReader.RequestFullReportAsync(client, deviceId, token);
                 await readback.Task.WaitAsync(token);
-                // X2D can report the old value first. Reuse this subscription without sending again.
-                await readbackFinished.Task.WaitAsync(TimeSpan.FromSeconds(2), token);
+                // X2D can report the old setting first. Fans also report intermediate
+                // speeds for several seconds. Wait for updates without sending again.
+                var settleTime = TimeSpan.FromSeconds(command.Command == "set_fan" ? 10 : 2);
+                await readbackFinished.Task.WaitAsync(settleTime, token);
             }
         }
         catch (Exception)
