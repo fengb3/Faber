@@ -13,16 +13,22 @@ internal static partial class PluginServices
         services.AddScoped<StatusDriver>();
         services.ExportScoped<IPrinterDriver>(sp => sp.GetRequiredService<StatusDriver>(), key: "fixture/lan");
         services.ExportScoped<IPrinterCameraDriver>(sp => sp.GetRequiredService<StatusDriver>(), key: "fixture/lan");
+#if !LEGACY_CAMERA_ONLY
+        services.ExportScoped<IPrinterCameraStreamDriver>(sp => sp.GetRequiredService<StatusDriver>(), key: "fixture/lan");
+#endif
         services.ExportScoped<IPrinterWatchDriver>(sp => sp.GetRequiredService<StatusDriver>(), key: "fixture/lan");
     }
 }
 
-internal sealed class StatusDriver(ICurrentPrinter current) : IPrinterDriver, IPrinterCameraDriver, IPrinterWatchDriver, IDisposable
+internal sealed class StatusDriver(ICurrentPrinter current) :
+    IPrinterDriver, IPrinterCameraDriver, IPrinterCameraStreamDriver, IPrinterWatchDriver, IDisposable
 {
     private const string CurrentCamera = "cameras/4";
     private const string OtherCamera = "cameras/5";
     private bool failCleanup;
     private int progress;
+    private string? liveCamera;
+    private int frames;
 
     [SuppressMessage("Design", "S3877", Justification = "The smoke test verifies that the host isolates a third-party driver's disposal failure.")]
     public void Dispose()
@@ -90,7 +96,7 @@ internal sealed class StatusDriver(ICurrentPrinter current) : IPrinterDriver, IP
         return snapshot.Build();
     }
 
-    public Task<CameraSnapshot> SnapshotAsync(string? cameraId, CancellationToken token)
+    Task<CameraSnapshot> IPrinterCameraDriver.SnapshotAsync(string? cameraId, CancellationToken token)
     {
         string selected = SelectCamera(cameraId, false, token);
         return Task.FromResult(new CameraSnapshot(selected, DateTimeOffset.UtcNow.ToString("O"), "/9j/4AAB/9k="));
@@ -100,6 +106,26 @@ internal sealed class StatusDriver(ICurrentPrinter current) : IPrinterDriver, IP
     {
         SelectCamera(cameraId, true, token);
         return Task.CompletedTask;
+    }
+
+    public Task<CameraStreamFrame> SnapshotAsync(string? cameraId, CancellationToken token) =>
+        Frame(SelectCamera(cameraId, false, token), key: true);
+
+    private Task<CameraStreamFrame> Frame(string selected, bool key)
+    {
+        // Structural Annex B samples. The lens and frame numbers make routing and ordering observable.
+        byte lens = selected == CurrentCamera ? (byte)4 : (byte)5;
+        byte[] bytes = key
+            ? [0, 0, 0, 1, 0x67, 0x64, 0xff, 0, 0, 1, 0x68, 0xce, 0, 0, 1, 0x65, 0x88, 0, 0xff, lens]
+            : [0, 0, 1, 0x41, 0x80, (byte)frames, 0xfe];
+        if (key && current.GetTarget("fixture/lan").Connection.Host == "large.local")
+        {
+            int prefix = bytes.Length;
+            Array.Resize(ref bytes, 8 * 1024 * 1024);
+            bytes.AsSpan(prefix).Fill(0xff);
+        }
+        return Task.FromResult(new CameraStreamFrame(selected, DateTimeOffset.UtcNow.ToString("O"),
+            "h264-annex-b", key, Convert.ToBase64String(bytes)));
     }
 
     private static PrinterCamera? Camera(PrinterTarget target) => target.Connection.Host switch
@@ -126,6 +152,15 @@ internal sealed class StatusDriver(ICurrentPrinter current) : IPrinterDriver, IP
                 ? $"打印机 {target.Name} 的{camera.Reason}"
                 : $"镜头 {cameraId} {camera.Reason}");
         return cameraId;
+    }
+
+    public Task<CameraStreamFrame> NextAsync(string? cameraId, CancellationToken token)
+    {
+        string selected = SelectCamera(cameraId, true, token);
+        if (liveCamera is not null && cameraId != liveCamera)
+            throw new IOException("实况镜头未固定。");
+        liveCamera = selected;
+        return Frame(selected, key: frames++ == 0);
     }
 
     public Task<PrinterObservation> NextAsync(CancellationToken token)

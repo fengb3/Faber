@@ -4,6 +4,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <PublishAot>true</PublishAot>
+    <DefineConstants Condition="'$(LegacyCameraOnly)' == 'true'">$(DefineConstants);LEGACY_CAMERA_ONLY</DefineConstants>
     <SuperCliInstallSkill>false</SuperCliInstallSkill>
     <FaberSdkPackageVersion Condition="'$(FaberSdkPackageVersion)' == '' and !Exists('../../../src/Faber.Sdk/Faber.Sdk.csproj')">0.1.4</FaberSdkPackageVersion>
   </PropertyGroup>
