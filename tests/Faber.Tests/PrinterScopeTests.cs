@@ -77,10 +77,49 @@ public sealed class PrinterScopeTests : IDisposable
         await services.GetRequiredService<PrinterSession>().RunAsync(printer, (target, _) =>
         {
             Assert.Null(target.Camera);
+            Assert.Null(target.Control);
             Assert.Null(target.CameraStream);
             Assert.Null(target.Watch);
             return Task.FromResult(0);
         }, CancellationToken.None);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TeardownAfterAControlReceiptNeverSuggestsRepeatingTheAction(bool cancel)
+    {
+        using var cancellation = new CancellationTokenSource();
+        await using var app = Build(() =>
+        {
+            if (cancel) cancellation.Cancel();
+            throw new InvalidOperationException(Diagnostic);
+        }, configure: services => services.AddKeyedSingleton<IPrinterControlDriver>("moonraker/lan", new AcceptedAction()));
+        await using var scope = app.CreateAsyncScope();
+        var command = scope.ServiceProvider.GetRequiredService<PrinterCommands>();
+        using var error = new StringWriter();
+        var previous = Console.Error;
+        try
+        {
+            Console.SetError(error);
+            int exit = await command.Invoke("first", "motion/z", "jog", "deltaMm=1", cancellation.Token);
+            Assert.Equal(cancel ? 130 : 1, exit);
+        }
+        finally
+        {
+            Console.SetError(previous);
+        }
+        using var json = JsonDocument.Parse(error.ToString());
+        Assert.Equal("accepted", json.RootElement.GetProperty("outcome").GetString());
+        Assert.Equal("xyz_ctrl", json.RootElement.GetProperty("command").GetString());
+        Assert.DoesNotContain("稍后重试", error.ToString());
+        Assert.DoesNotContain(Diagnostic, error.ToString());
+    }
+
+    private sealed class AcceptedAction : IPrinterControlDriver
+    {
+        public Task<PrinterControlResult> ExecuteAsync(PrinterControlRequest request, CancellationToken cancellationToken) =>
+            Task.FromResult(new PrinterControlResult("accepted", "printer", "设备已接受。", "xyz_ctrl"));
     }
 
     [Fact]

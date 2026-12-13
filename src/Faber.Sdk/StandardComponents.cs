@@ -14,6 +14,8 @@ public static class FaberComponents
     public static readonly ComponentDefinition<PrintStatus> PrintStatus = new("faber.print-status", 1, ComponentJson.Default.PrintStatus);
     /// <summary>A camera including its current access conditions.</summary>
     public static readonly ComponentDefinition<PrinterCamera> Camera = new("faber.camera", 1, ComponentJson.Default.PrinterCamera);
+    /// <summary>Writable properties and one-shot actions on this entity.</summary>
+    public static readonly ComponentDefinition<PrinterControls> Controls = new("faber.controls", 1, ComponentJson.Default.PrinterControls);
     /// <summary>A print head.</summary>
     public static readonly ComponentDefinition<Marker> Toolhead = new("faber.toolhead", 1, ComponentJson.Default.Marker);
     /// <summary>A nozzle.</summary>
@@ -71,6 +73,7 @@ public sealed record PrintStatus(
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(Marker))]
 [JsonSerializable(typeof(PrinterCamera))]
+[JsonSerializable(typeof(PrinterControls))]
 [JsonSerializable(typeof(PrintStatus))]
 [JsonSerializable(typeof(Temperature))]
 [JsonSerializable(typeof(FilamentSlot))]

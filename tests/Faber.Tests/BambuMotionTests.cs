@@ -15,6 +15,9 @@ public sealed class BambuMotionTests
     [InlineData("0", true, true, true)]
     [InlineData("2147483653", true, false, true)]
     [InlineData("2147483648", false, false, false)]
+    [InlineData("-1066969697", true, true, true)]
+    [InlineData("-1066969699", true, false, true)]
+    [InlineData("-2147483648", false, false, false)]
     [InlineData("4294967295", true, true, true)]
     public void Interprets_axis_bits_and_explicit_zero_without_inventing_positions(
         string flag, bool xHomed, bool yHomed, bool zHomed)
@@ -72,6 +75,7 @@ public sealed class BambuMotionTests
     [Theory]
     [InlineData("null")]
     [InlineData("-1")]
+    [InlineData("-2147483649")]
     [InlineData("4294967296")]
     [InlineData("1.5")]
     [InlineData("\"5\"")]

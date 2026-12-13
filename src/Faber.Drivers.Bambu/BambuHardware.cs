@@ -21,6 +21,7 @@ internal sealed class BambuHardware
     {
         public int? Nozzle;
         public BambuTemperature Temperature;
+        public bool NozzleUnavailable;
     }
 
     private readonly SortedDictionary<int, Unit> units = [];
@@ -30,6 +31,7 @@ internal sealed class BambuHardware
     private ulong? occupiedMask;
     private int? nozzleMask;
     private bool fullUnits, fullNozzles, seenAms, seenNozzles, seenExtruderTemperature;
+    private bool invalidExtruderList;
     private BambuTemperature? bed;
     private BambuTemperature? chamber;
 
@@ -39,6 +41,14 @@ internal sealed class BambuHardware
         Enumerable.Range(0, 16).All(i => (nozzleMask.Value & 1 << i) == 0 || nozzles.Contains(i)), seenNozzles);
 
     public bool HasChamberTemperature => chamber.HasValue;
+    internal BambuTemperature? Chamber => chamber;
+    internal BambuTemperature? Bed => bed;
+
+    // An omitted limit leaves the driver limits in force. An explicitly
+    // malformed range (null) must not silently enable those wider limits.
+    internal (int Minimum, int Maximum)? BedRange { get; private set; } = (0, int.MaxValue);
+    internal (int Minimum, int Maximum)? NozzleRange { get; private set; } = (0, int.MaxValue);
+    internal (int Minimum, int Maximum)? ChamberRange { get; private set; } = (0, int.MaxValue);
 
     public bool HasTemperatureEvidence =>
         bed.HasValue || HasChamberTemperature || seenExtruderTemperature || MountedNozzles().Any();
@@ -59,6 +69,9 @@ internal sealed class BambuHardware
     {
         if (TryObject(print, "ams", out var ams))
             MergeAms(ams, full);
+        BedRange = ReadRange(print, "bed_temp_range", BedRange);
+        NozzleRange = ReadRange(print, "nozzle_temp_range", NozzleRange);
+        ChamberRange = ReadRange(print, "support_chamber_temp_edit_range", ChamberRange);
         bed = MergeLegacyTemperature(print, "bed_temper", "bed_target_temper", bed);
         chamber = MergeLegacyTemperature(print, "chamber_temper", "ctt", chamber);
         if (!TryObject(print, "device", out var device))
@@ -76,6 +89,19 @@ internal sealed class BambuHardware
         }
 
         MergeToolheads(device, full);
+    }
+
+    private static (int Minimum, int Maximum)? ReadRange(JsonElement print, string name, (int, int)? previous)
+    {
+        if (!print.TryGetProperty(name, out var range))
+            return previous;
+        if (range.ValueKind != JsonValueKind.Array || range.GetArrayLength() != 2
+            || range[0].ValueKind != JsonValueKind.Number || !range[0].TryGetInt32(out int minimum)
+            || range[1].ValueKind != JsonValueKind.Number || !range[1].TryGetInt32(out int maximum)
+            || minimum > maximum || maximum < 0)
+            return null;
+
+        return (Math.Max(0, minimum), maximum);
     }
 
     private void MergeToolheads(JsonElement device, bool full)
@@ -147,16 +173,22 @@ internal sealed class BambuHardware
 
     private void MergeExtruders(JsonElement tools)
     {
+        var seen = new HashSet<int>();
         foreach (var item in tools.EnumerateArray())
         {
-            if (Id(item) is not int id)
+            if (Id(item) is not int id || !seen.Add(id))
+            {
+                invalidExtruderList = true;
                 continue;
+            }
             if (!extruders.TryGetValue(id, out var tool))
                 extruders[id] = tool = new();
             int? nozzle = ReadNumber(item, "hnow", tool.Nozzle);
             if (nozzle != tool.Nozzle)
                 tool.Temperature = default;
             tool.Nozzle = nozzle;
+            if (item.TryGetProperty("info", out var info))
+                tool.NozzleUnavailable = !HotendDetected(info);
 
             if (item.TryGetProperty("temp", out var temperature))
             {
@@ -165,6 +197,11 @@ internal sealed class BambuHardware
             }
         }
     }
+
+    private static bool HotendDetected(JsonElement info) =>
+        info.ValueKind == JsonValueKind.Number && info.TryGetUInt32(out uint flags) && (flags & 8) != 0;
+
+    internal bool NozzleUnavailable(int id) => BoundExtruder(id)?.Value.NozzleUnavailable == true;
 
     private void MergeAms(JsonElement ams, bool full)
     {
@@ -277,22 +314,42 @@ internal sealed class BambuHardware
 
     // Studio's nozzle ID high nibble marks rack nozzles. Only enumerate
     // explicitly present head-mounted nozzles. Rack topology is not mapped.
-    private IEnumerable<int> MountedNozzles() =>
+    internal IEnumerable<int> MountedNozzles() =>
         nozzles.Where(id => id < 16 && nozzleMask is >= 0 && (nozzleMask & 1 << id) != 0);
 
-    private BambuTemperature NozzleTemperature(int id)
+    internal int? GetExtruderIndex(string target)
     {
-        Extruder? bound = null;
-        foreach (var tool in extruders.Values)
+        if (invalidExtruderList || ToolheadCoverage != "complete")
+            return null;
+
+        foreach (int id in MountedNozzles())
         {
-            if (tool.Nozzle != id)
+            if (target != $"nozzle-{id}" || BoundExtruder(id) is not { } binding)
+                continue;
+
+            // X2D addresses its two extruders directly. Never reinterpret a
+            // rack nozzle address or an unknown tool as an extruder index.
+            return binding.Key is 0 or 1 && !binding.Value.NozzleUnavailable ? binding.Key : null;
+        }
+
+        return null;
+    }
+
+    internal BambuTemperature NozzleTemperature(int id) => BoundExtruder(id)?.Value.Temperature ?? default;
+
+    private KeyValuePair<int, Extruder>? BoundExtruder(int id)
+    {
+        KeyValuePair<int, Extruder>? bound = null;
+        foreach (var tool in extruders)
+        {
+            if (tool.Value.Nozzle != id)
                 continue;
             if (bound is not null)
-                return default;
+                return null;
             bound = tool;
         }
 
-        return bound?.Temperature ?? default;
+        return bound;
     }
 
     private static void AddTemperature(SnapshotBuilder.Node node, BambuTemperature value) =>

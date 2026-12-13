@@ -274,6 +274,8 @@ public sealed class CliTests : IDisposable
     [InlineData("printer camera live")]
     [InlineData("printer camera snapshot")]
     [InlineData("printer watch")]
+    [InlineData("printer set")]
+    [InlineData("printer invoke")]
     [InlineData("printer status")]
     [InlineData("printer info")]
     [InlineData("printer inspect")]
@@ -312,6 +314,8 @@ public sealed class CliTests : IDisposable
 
     [Theory]
     [InlineData("printer register bambu --host localhost")]
+    [InlineData("printer set")]
+    [InlineData("printer invoke")]
     [InlineData("printer camera live")]
     [InlineData("printer camera snapshot")]
     [InlineData("printer watch")]
@@ -411,6 +415,32 @@ public sealed class CliTests : IDisposable
     {
         var result = await Run("camera", "list");
         Assert.NotEqual(0, result.Code);
+    }
+
+    [Theory]
+    [InlineData("set", "--property speedPercent --value 30")]
+    [InlineData("invoke", "--action jog --arg deltaMm=-10")]
+    public async Task ReadOnlyDriverRefusesControlWithoutConnecting(string command, string options)
+    {
+        await Success("register", "moonraker", "--printerName", "desk", "--host", "127.0.0.1:1");
+        var result = await Run([command, "--printerName", "desk", "--target", "fixture", .. options.Split(' ')]);
+        Assert.Equal(1, result.Code);
+        Assert.Empty(result.Output);
+        using var json = JsonDocument.Parse(result.Error);
+        Assert.Equal("notSent", json.RootElement.GetProperty("outcome").GetString());
+        Assert.Contains("不支持", json.RootElement.GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public async Task NativeBambuControlReportsMissingSerialBeforeConnecting()
+    {
+        await Success("register", "bambu", "--printerName", "desk", "--host", "localhost");
+        var result = await Run("set", "--printerName", "desk", "--target", "bed", "--property", "targetCelsius", "--value", "0");
+        Assert.Equal(1, result.Code);
+        Assert.Empty(result.Output);
+        using var json = JsonDocument.Parse(result.Error);
+        Assert.Equal("notSent", json.RootElement.GetProperty("outcome").GetString());
+        Assert.Contains("--device-id", json.RootElement.GetProperty("message").GetString());
     }
 
     private async Task<JsonElement> Success(params string[] args)

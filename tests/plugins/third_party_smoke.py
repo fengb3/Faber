@@ -185,6 +185,7 @@ def verify(cli: Path, fixture: Path, legacy=False):
         services = {s["contractId"] for s in manifest["exports"] if s["key"] == "fixture/lan"}
         assert "Faber.Sdk::Faber.Sdk.IPrinterCameraDriver" in services
         assert ("Faber.Sdk::Faber.Sdk.IPrinterCameraStreamDriver" in services) == (not legacy)
+        assert ("Faber.Sdk::Faber.Sdk.IPrinterControlDriver" in services) == (not legacy)
         assert "fixture" in run("printer", "register", "--help").stdout
         for name, host in [("beta", "second.local"), ("alpha", "first.local")]:
             data("printer", "register", "fixture",
@@ -241,8 +242,27 @@ def verify(cli: Path, fixture: Path, legacy=False):
         details = data(*inspect, "--section", "fixture.channel")
         assert set(details) == {"observedAt", "sections", "entities", "relations"}
         assert details["sections"] == [{"section": "fixture.channel", "coverage": "complete"}]
-        assert details["entities"][0]["components"] == [
-            {"type": "fixture.vendor", "schemaVersion": 17, "payload": {"celsius": 33.5}}]
+        vendor, *controls = details["entities"][0]["components"]
+        assert vendor == {"type": "fixture.vendor", "schemaVersion": 17, "payload": {"celsius": 33.5}}
+        setting = ("printer", "set", "--printerName", "alpha", "--target", "printer",
+                   "--property", "level", "--value", "2")
+        if legacy:
+            assert not controls
+            assert json.loads(run(*setting, code=1).stderr)["outcome"] == "notSent"
+        else:
+            control, = controls
+            assert control["type"] == "faber.controls" and control["schemaVersion"] == 1
+            assert control["payload"]["properties"][0]["maximum"] == 3
+            assert control["payload"]["actions"][0]["argument"] == "count"
+            accepted = data(*setting)
+            assert accepted["outcome"] == "accepted" and accepted["readback"]["matches"] is True
+            assert accepted["readback"]["actual"] == "2"
+            denied = run("printer", "invoke", "--printerName", "beta", "--target", "printer",
+                         "--action", "pulse", "--arg", "count=1", code=1)
+            assert not denied.stdout and env["FABER_FIXTURE_KEY"] not in denied.stderr
+            result = json.loads(denied.stderr)
+            assert result["outcome"] == "rejected" and result["command"] == "pulse"
+            assert result["fields"][0] == {"name": "errno", "value": "-42"}
         cameras = data(*inspect, "--section", "cameras")
         assert cameras["sections"] == [{"section": "cameras", "coverage": "complete"}]
         assert cameras["relations"] == [{"from": "printer", "kind": "contains", "to": f"cameras/{n}"}

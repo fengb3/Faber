@@ -4,7 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using SuperCli;
 using SuperCli.Exceptions;
 
-[assembly: CliDescription("登记本机的 3D 打印机，通过驱动查询状态和部件。")]
+[assembly: CliDescription("登记本机的 3D 打印机，查询状态并控制支持的部件。")]
 
 try
 {

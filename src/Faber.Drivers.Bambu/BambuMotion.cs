@@ -12,8 +12,15 @@ internal sealed class BambuMotion
 
     public void Merge(JsonElement print)
     {
-        if (print.TryGetProperty("home_flag", out var field))
-            homeFlag = field.ValueKind == JsonValueKind.Number && field.TryGetUInt32(out uint flag) ? flag : null;
+        if (!print.TryGetProperty("home_flag", out var field))
+            return;
+
+        // X2D can serialize the 32-bit bitmask as a signed integer. Keep treating
+        // -1 as unknown so an ambiguous reading cannot unlock all three axes.
+        homeFlag = field.ValueKind == JsonValueKind.Number && field.TryGetInt64(out long flag)
+            && flag is >= int.MinValue and <= uint.MaxValue and not -1
+            ? unchecked((uint)flag)
+            : null;
     }
 
     public void AddEntities(SnapshotBuilder builder, string? state)
@@ -24,11 +31,12 @@ internal sealed class BambuMotion
         AddAxis(builder, "motion/z", 4);
     }
 
+    // Studio treats an explicitly reported zero as all axes homed.
+    internal bool? Homed(uint mask) => homeFlag is uint flag ? flag == 0 || (flag & mask) != 0 : null;
+
     private void AddAxis(SnapshotBuilder builder, string id, uint mask)
     {
-        // Studio treats an explicitly reported zero as all axes homed.
-        bool? homed = homeFlag is uint flag ? flag == 0 || (flag & mask) != 0 : null;
-        builder.Root.AddChild(id).Add("bambu.axis", 1, new BambuAxis(null, "mm", homed),
+        builder.Root.AddChild(id).Add("bambu.axis", 1, new BambuAxis(null, "mm", Homed(mask)),
             BambuMotionJson.Default.BambuAxis);
     }
 }

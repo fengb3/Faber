@@ -13,6 +13,7 @@ internal sealed class BambuReports
         "mc_remaining_time", "nozzle_temper", "bed_temper", "bed_target_temper", "chamber_temper", "ctt",
         "ams", "lights_report", "home_flag", "print_error", "mc_print_error_code", "hms",
         "support_chamber", "support_chamber_temp_display", "support_chamber_temp_edit",
+        "bed_temp_range", "nozzle_temp_range", "support_chamber_temp_edit_range",
     ];
 
     private static readonly string[] DeviceFields = ["nozzle", "extruder", "bed_temp", "ctc", "airduct"];
@@ -24,6 +25,8 @@ internal sealed class BambuReports
     private BambuHardware hardware = new();
     private BambuMotion motion = new();
     private BambuModel? model;
+    private ulong functions;
+    private bool hasFullReadings;
     private string? subtaskName;
     private string? gcodeFile;
 
@@ -36,12 +39,15 @@ internal sealed class BambuReports
     internal BambuCameraState Cameras { get; } = new();
     public PrinterSnapshot? Latest { get; private set; }
     public bool HasFullReport { get; private set; }
+    internal bool SupportsAxisControl => (functions & (1UL << 38)) != 0;
+    internal bool SupportsBedControl => (functions & (1UL << 39)) != 0;
+    internal int? GetExtruderIndex(string target) => hardware.GetExtruderIndex(target);
 
-    public bool Merge(ReadOnlySequence<byte> payload, DateTimeOffset receivedAt, bool allowCameraOnly = true)
+    public bool Merge(ReadOnlySequence<byte> payload, DateTimeOffset receivedAt, bool allowCameraOnly = true, bool strict = false)
     {
         try
         {
-            using var document = JsonDocument.Parse(payload);
+            using var document = JsonDocument.Parse(payload, new JsonDocumentOptions { AllowDuplicateProperties = !strict });
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("print", out var print)
                 || print.ValueKind != JsonValueKind.Object)
@@ -51,27 +57,48 @@ internal sealed class BambuReports
                 && (command.ValueKind != JsonValueKind.String || !command.ValueEquals("push_status")))
                 return false;
 
-            return MergePrint(print, command, receivedAt, allowCameraOnly);
+            // Some command replies omit the command name. Never treat them as control observations.
+            if (strict && command.ValueKind == JsonValueKind.Undefined && BambuControlReceipt.HasReceiptFields(print))
+                return false;
+
+            bool full = IsFullReport(print, command, strict);
+            if (strict && full)
+            {
+                // An empty, metadata-only or camera-only replacement must not carry
+                // forward the previous report's idle, homing or other preconditions.
+                HasFullReport = false;
+                hasFullReadings = false;
+            }
+            return MergePrint(print, full, receivedAt, allowCameraOnly);
         }
-        catch (JsonException)
+        catch (JsonException) when (!strict)
         {
             // Wait for the next report if a payload is incomplete or malformed.
             return false;
         }
     }
 
-    private bool MergePrint(JsonElement print, JsonElement command, DateTimeOffset receivedAt, bool allowCameraOnly)
+    private static bool IsFullReport(JsonElement print, JsonElement command, bool strict)
+    {
+        // Legacy push_status messages omit msg. An explicit unknown kind cannot establish a full baseline.
+        if (!print.TryGetProperty("msg", out _))
+            return command.ValueKind == JsonValueKind.String;
+        var kind = ReadInt(print, "msg", null);
+        if (strict && kind is not (0 or 1))
+            throw new JsonException("无法识别状态报告类型。");
+        return kind == 0;
+    }
+
+    private bool MergePrint(JsonElement print, bool full, DateTimeOffset receivedAt, bool allowCameraOnly)
     {
         // Model metadata belongs to the connection and may arrive without any live fields.
         bool modelChanged = MergeModel(print);
+        bool hasFunctions = MergeFunctions(print);
         bool hasReadings = HasReportData(print);
         bool hasCamera = print.TryGetProperty("ipcam", out var camera);
         if (!hasReadings && !hasCamera)
-            return modelChanged;
+            return modelChanged || hasFunctions;
 
-        // Legacy push_status messages omit msg. An explicit unknown kind cannot establish a full baseline.
-        var kind = ReadInt(print, "msg", null);
-        var full = kind == 0 || (command.ValueKind == JsonValueKind.String && !print.TryGetProperty("msg", out _));
         // A malformed camera update still revokes the current source. Only valid camera
         // objects can satisfy discovery or a camera-only query without other readings.
         bool validReport = hasReadings || camera.ValueKind == JsonValueKind.Object;
@@ -90,6 +117,9 @@ internal sealed class BambuReports
             return true;
         }
 
+        hasFullReadings |= full;
+        if (full && !hasFunctions)
+            functions = 0;
         MergeReadings(print, full, receivedAt);
         return true;
     }
@@ -120,6 +150,7 @@ internal sealed class BambuReports
             errors.AddEntities(builder);
         if (sections.Contains("cameras", StringComparer.Ordinal))
             Cameras.AddEntities(builder);
+        GetControls(sections)?.Attach(builder);
 
         foreach (string section in sections.Distinct(StringComparer.Ordinal))
             builder.SetCoverage(section, section switch
@@ -137,6 +168,43 @@ internal sealed class BambuReports
                 _ => "unsupported",
             });
         return builder.Build();
+    }
+
+    // Use only the current connection's printer baseline. A camera-only pushall
+    // or a status delta does not establish a complete preflight.
+    internal BambuControls? GetControls(string[] sections)
+    {
+        if (model is not { Id: "N6" } || !hasFullReadings)
+            return null;
+
+        var controls = new BambuControls(Latest?.State);
+        bool temperatures = sections.Contains("temperatures", StringComparer.Ordinal);
+        bool chamber = sections.Contains("chamber", StringComparer.Ordinal);
+        if (temperatures)
+            controls.AddTemperatures(hardware);
+        if (chamber || (temperatures && hardware.HasChamberTemperature))
+            controls.AddChamber(airduct, model, hardware, chamber);
+        if (sections.Contains("fans", StringComparer.Ordinal))
+            controls.AddFans(airduct, model);
+        if (sections.Contains("lights", StringComparer.Ordinal))
+            controls.AddLights(lights);
+        if (sections.Contains("motion", StringComparer.Ordinal))
+            controls.AddMotion(motion, SupportsAxisControl);
+        return controls;
+    }
+
+    private bool MergeFunctions(JsonElement print)
+    {
+        if (!print.TryGetProperty("fun", out var field))
+            return false;
+        functions = 0;
+        if (field.ValueKind != JsonValueKind.String)
+            return true;
+        var hex = field.GetString().AsSpan();
+        if (hex.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            hex = hex[2..];
+        _ = ulong.TryParse(hex, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out functions);
+        return true;
     }
 
     private void MergeReadings(JsonElement print, bool full, DateTimeOffset receivedAt)

@@ -150,6 +150,10 @@ def smoke(cli, home, bundle):
     run("printer", "register", "bambu", "--host", "localhost",
         "--printerName", "other")
     assert "--device-id" in run("printer", "status", "--printerName", "other", code=1)
+    for printer, diagnostic in (("desk", "不支持"), ("other", "--device-id")):
+        failure = json.loads(run("printer", "set", "--printerName", printer, "--target", "bed",
+                                 "--property", "targetCelsius", "--value", "0", code=1))
+        assert failure["outcome"] == "notSent" and diagnostic in failure["message"], failure
     assert "--device-id" in run("bambu", "ams", "list", "--printerName", "other", code=1)
     mismatch = run("bambu", "ams", "list", "--printerName", "desk", "--output", "markdown", code=1)
     assert "moonraker/lan" in mismatch and "bambu/lan" in mismatch, mismatch

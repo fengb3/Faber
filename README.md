@@ -2,7 +2,7 @@
 
 Faber CLI 可以在本机登记 3D 打印机，通过局域网查询部件、持续监看打印状态，并从支持的相机获取单帧或连续的 H.264 数据。每个平台的安装包均附带拓竹 LAN 和 Klipper / Moonraker 两个驱动，也可以安装第三方驱动。
 
-本分支的目标版本为 **0.1.4**。相机命令改为输出原始数据。升级前请查看[管道示例和迁移说明](#相机)。验收进度见 [0.1.4 版本计划](docs/versions/0.1.x-printer-routes.md#v014)。
+**0.1.5** 新增[部件设置和一次性动作](#部件设置和一次性动作)，首个适配机型为拓竹 X2D。已在一台 X2D 上逐项核对温度目标、四路风扇档位、舱温模式和舱灯。点动已验证驱动拦截，实际位移待[机旁验收](docs/versions/0.1.x-printer-routes.md#v015-hardware)。
 
 ## 从源码运行
 
@@ -53,6 +53,34 @@ faber printer inspect --printerName home --section errors
 单查返回 `observedAt`、`sections`、`entities` 和 `relations`。`sections` 中的 `complete` 表示已取得所查范围的清单或摘要，`partial` 表示只确认了部分信息，`unsupported` 表示驱动无法提供该范围。用 `--section feeders` 查看供料器，拓竹用户也可运行 `faber bambu ams list --printerName home --output markdown`。Moonraker 支持 `status` 和 `toolheads`。
 
 拓竹新增 `temperatures`、`fans`、`chamber`、`lights`、`motion` 和 `errors`。`errors` 按来源列出设备上报的错误和 HMS 记录，查询失败仍通过命令的错误通道返回。HMS 的 `active` 表示设备仍在上报，可能包含面板不显示的内部项。已在一台 X2D 上读到完整清单并逐项查询，运动和报错数据仅部分可用。[查询范围、样本与验收](docs/versions/0.1.x-printer-routes.md#v012)
+
+### 部件设置和一次性动作
+
+从 0.1.4 升级后可继续使用已有登记和凭据。单查某个范围时，部件可能多出 `faber.controls` 组件。按组件类型读取 `payload.properties` 和 `payload.actions`，用所在实体的完整 `id` 指定目标。请先检查 `available`、限制原因 `reason`、单位、范围、步长和允许值。打印机状态可能变化，驱动会在发送前重新检查。
+
+下面以当前允许手调的左风扇为例。第二条命令会实际请求调速，请在确认目标和允许值后执行。
+
+```powershell
+faber printer inspect --printerName home --section fans
+faber printer set --printerName home --target fans/left --property speedPercent --value 30
+faber printer inspect --printerName home --section fans
+```
+
+| 单查范围 | 可用操作 |
+|---|---|
+| `temperatures` | 用 `targetCelsius` 设置热床或已确认绑定的单个喷嘴的目标温度。 |
+| `chamber` | 空闲时用 `mode` 切换 `heating` 或 `cooling`。加热模式下按允许值设置 `targetCelsius`。 |
+| `fans` | 用 `speedPercent` 调整当前可手调的风扇。切换舱温模式后重新查询。 |
+| `lights` | 对可控舱灯用 `mode` 设置 `on` 或 `off`。 |
+| `motion` | 用动作 `jog` 和参数 `deltaMm` 点动所选轴。方向与单次位移见动作说明。 |
+
+**点动前请在机旁核对方向和剩余行程。** 仅在设备声明支持点动、确认空闲且所选轴已归零时可用。驱动不会自动归零。若 `position` 未知，需现场确认实际位移。可先运行 `faber printer inspect --printerName home --section motion`，再参照[点动示例和验收步骤](docs/versions/0.1.x-printer-routes.md#v015-examples)。
+
+默认返回 JSON。正常收到 `accepted` 回执时写标准输出，退出码为 0。检查 `readback.actual`、`matches` 和 `observedAt` 核对新报告。温度比较的是目标值，风扇比较的是百分比档位。首次读回可能仍是旧值或调速中的中间值。拓竹驱动会在同一连接等后续更新，风扇最多再等 10 秒，其他设置最多 2 秒，总时限 20 秒。读回仍未匹配时，先用 `inspect` 复查。
+
+**温度目标匹配不代表已经到温。** 用 `printer inspect --printerName home --section temperatures` 对照 `targetCelsius` 和 `celsius`。目标设为 0 表示关闭加热，喷嘴仍可能短暂升温。[X2D 高温实测](docs/versions/0.1.x-printer-routes.md#v015-thermal)中，两只喷嘴先后达到 150°C，舱温设为 60°C 后实际最高读到 37°C。
+
+`notSent`（驱动未发送）、`rejected`（打印机拒绝）和 `unknown`（执行结果未知）写标准错误，退出码为 1。可用 `source`、`command` 和 `fields` 核对来源、命令和原始回码。取消等待或驱动清理失败时也会向标准错误报告已知结果，退出码分别为 130 或 1。**结果未知或等待中断时，请先核对设备，避免重复执行。** 只读驱动（包括随包的 Moonraker）不下发控制指令。
 
 ### 相机
 
@@ -127,6 +155,8 @@ faber printer watch --printerName home --output markdown
 | `printer status --printerName home` | 认证并读取当前状态 |
 | `printer status` | 逐台查询登记，返回各自的状态或错误。任一台失败时，仍输出其他设备的结果，并返回非零退出码 |
 | `printer inspect --printerName home [--section toolheads]` | 列出当前设备可查的范围。使用 `--section` 查看一个范围的详情 |
+| `printer set --printerName home --target <实体ID> --property <属性> --value <值>` | 设置一个部件属性并核对状态读回 |
+| `printer invoke --printerName home --target <实体ID> --action <动作> --arg <参数名=值>` | 请求执行一次动作，禁止自动重发 |
 | `printer camera` | 显示单帧、实况和查询镜头的帮助 |
 | `printer camera snapshot --printerName home [--camera <镜头ID>]` | 向标准输出写入一个 H.264 关键帧 |
 | `printer camera live --printerName home [--camera <镜头ID>]` | 向标准输出连续写入所选镜头的 H.264 数据 |
@@ -157,7 +187,7 @@ faber printer watch --printerName home --output markdown
 ```powershell
 dotnet test tests/Faber.Tests
 python -B scripts/publish_bundle.py --rid win-x64 --verify
-dotnet tool install Faber.Cli --version 0.1.4 --framework net10.0 --add-source ./artifacts/release/win-x64/packages --tool-path ./artifacts/tools
+dotnet tool install Faber.Cli --version 0.1.5 --framework net10.0 --add-source ./artifacts/release/win-x64/packages --tool-path ./artifacts/tools
 .\artifacts\tools\faber printer --help
 ```
 
@@ -173,7 +203,7 @@ dotnet tool install Faber.Cli --version 0.1.4 --framework net10.0 --add-source .
 
 ### 编写驱动
 
-插件项目面向 `net10.0`，设置 `PublishAot=true`，引用 `Faber.Sdk` 0.1.4 和 `SuperCli.PluginSdk` 0.2.2。实现 `IPrinterDriver` 后，在 `SuperCli.PluginServices.Configure` 中注册客户端。以下代码用 `AcmeDriver` 演示 `acme/lan` 的按设备作用域注册。
+插件项目面向 `net10.0`，设置 `PublishAot=true`，引用 `Faber.Sdk` 0.1.5 和 `SuperCli.PluginSdk` 0.2.2。实现 `IPrinterDriver` 后，在 `SuperCli.PluginServices.Configure` 中注册客户端。以下代码用 `AcmeDriver` 演示 `acme/lan` 的按设备作用域注册。
 
 ```csharp
 services.ImportService<ICurrentPrinter>();

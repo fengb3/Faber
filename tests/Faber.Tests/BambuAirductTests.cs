@@ -153,7 +153,8 @@ public sealed class BambuAirductTests
 
         var temperatures = reports.Observe(["temperatures"]);
         var chamber = Assert.Single(temperatures.Entities, entity => entity.Id == "chamber");
-        Assert.Equal("bambu.temperature", Assert.Single(chamber.Components).Type);
+        Assert.Equal(["bambu.temperature", "faber.controls"], chamber.Components.Select(component => component.Type),
+            StringComparer.Ordinal);
     }
 
     [Fact]
@@ -190,7 +191,9 @@ public sealed class BambuAirductTests
             """);
         var combined = reports.Observe(["temperatures", "chamber", "chamber"]);
         Assert.Equal(2, combined.Sections.Length);
-        Assert.Equal(2, Assert.Single(combined.Entities, entity => entity.Id == "chamber").Components.Length);
+        var chamber = Assert.Single(combined.Entities, entity => entity.Id == "chamber");
+        Assert.Equal(["bambu.temperature", "bambu.chamber", "faber.controls"],
+            chamber.Components.Select(component => component.Type), StringComparer.Ordinal);
         Assert.Single(combined.Relations, relation => relation == new PrinterRelation("printer", "contains", "chamber"));
         Assert.Equal(30, Payload(combined, "chamber", "bambu.temperature").GetProperty("celsius").GetDouble());
         Assert.Equal(1, Payload(combined, "chamber", "bambu.chamber").GetProperty("modeId").GetInt32());
