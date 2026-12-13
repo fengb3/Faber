@@ -76,6 +76,97 @@ public sealed class BambuControlsTests
     }
 
     [Fact]
+    public void Temperature_range_only_deltas_narrow_each_advertised_limit_and_the_preflight()
+    {
+        var reports = Reports();
+        Merge(reports, """{"print":{"msg":1,"bed_temp_range":[15,85],"nozzle_temp_range":[50,260]}}""");
+        Merge(reports, """{"print":{"msg":1,"gcode_state":"FINISH"}}""");
+        var observation = reports.Observe(["temperatures"]);
+        var bed = Assert.Single(Controls(observation, "bed").Properties);
+        Assert.Equal(15, bed.Minimum);
+        Assert.Equal(85, bed.Maximum);
+        Assert.NotNull(BambuControls.Validate(reports, new("set", "bed", "targetCelsius", "0")));
+        Assert.Null(BambuControls.Validate(reports, new("set", "bed", "targetCelsius", "85")));
+        Assert.NotNull(BambuControls.Validate(reports, new("set", "bed", "targetCelsius", "86")));
+        foreach (string target in new[] { "nozzle-0", "nozzle-1" })
+        {
+            var nozzle = Assert.Single(Controls(observation, target).Properties);
+            Assert.Equal(50, nozzle.Minimum);
+            Assert.Equal(260, nozzle.Maximum);
+            Assert.NotNull(BambuControls.Validate(reports, new("set", target, "targetCelsius", "49")));
+            Assert.Null(BambuControls.Validate(reports, new("set", target, "targetCelsius", "260")));
+            Assert.NotNull(BambuControls.Validate(reports, new("set", target, "targetCelsius", "261")));
+        }
+
+        Merge(reports, """{"print":{"msg":1,"bed_temp_range":[0,200],"nozzle_temp_range":[0,500]}}""");
+        observation = reports.Observe(["temperatures"]);
+        Assert.Equal(120, Assert.Single(Controls(observation, "bed").Properties).Maximum);
+        Assert.Equal(300, Assert.Single(Controls(observation, "nozzle-1").Properties).Maximum);
+    }
+
+    [Fact]
+    public void Only_advertised_chamber_setpoints_survive_intersection_with_device_limits()
+    {
+        var reports = Reports();
+        Merge(reports, """{"print":{"msg":1,"device":{"airduct":{"modeCur":1}}}}""");
+        Merge(reports, """{"print":{"msg":1,"support_chamber_temp_edit_range":[42,44]}}""");
+        var chamber = Controls(reports.Observe(["chamber"]), "chamber");
+        var target = chamber.Properties.Single(p => p.Name == "targetCelsius");
+        Assert.Equal(["42", "43", "44"], target.Values!);
+        Assert.NotNull(BambuControls.Validate(reports, new("set", "chamber", "targetCelsius", "0")));
+        Assert.Null(BambuControls.Validate(reports, new("set", "chamber", "targetCelsius", "42")));
+        Assert.NotNull(BambuControls.Validate(reports, new("set", "chamber", "targetCelsius", "45")));
+        Merge(reports, """{"print":{"msg":1,"support_chamber_temp_edit_range":[1,39]}}""");
+        Assert.False(Assert.Single(Controls(reports.Observe(["temperatures"]), "chamber").Properties).Available);
+    }
+
+    [Theory]
+    [InlineData("bed_temp_range", "bed", "null")]
+    [InlineData("bed_temp_range", "bed", "[20,10]")]
+    [InlineData("bed_temp_range", "bed", "[121,150]")]
+    [InlineData("nozzle_temp_range", "nozzle-0", "[0]")]
+    [InlineData("nozzle_temp_range", "nozzle-1", "[0,230.5]")]
+    [InlineData("nozzle_temp_range", "nozzle-1", "[0,210,250]")]
+    [InlineData("support_chamber_temp_edit_range", "chamber", "[0,\"65\"]")]
+    public void Invalid_or_disjoint_temperature_ranges_lock_the_affected_target_until_replaced(
+        string field, string target, string range)
+    {
+        var reports = Reports();
+        Merge(reports, """{"print":{"msg":1,"device":{"airduct":{"modeCur":1}}}}""");
+        Merge(reports, $$$"""{"print":{"msg":1,"{{{field}}}":{{{range}}}}}""");
+        var descriptor = Assert.Single(Controls(reports.Observe(["temperatures"]), target).Properties);
+        Assert.False(descriptor.Available);
+        var request = new PrinterControlRequest("set", target, "targetCelsius", "40");
+        Assert.Equal(descriptor.Reason, BambuControls.Validate(reports, request));
+        Merge(reports, $$$"""{"print":{"msg":1,"{{{field}}}":[0,60]}}""");
+        Assert.Null(BambuControls.Validate(reports, request));
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("7")]
+    [InlineData("-1")]
+    [InlineData("null")]
+    [InlineData("\"8\"")]
+    [InlineData("8.1")]
+    public void An_absent_hotend_or_bad_flag_blocks_only_the_bound_nozzle_until_explicit_recovery(string info)
+    {
+        var reports = Reports();
+        var request = new PrinterControlRequest("set", "nozzle-0", "targetCelsius", "210");
+        Merge(reports, $$$"""
+            {"print":{"msg":1,"device":{"extruder":{"info":[{"id":1,"info":{{{info}}} }]}} }}
+            """);
+        Merge(reports, """{"print":{"msg":1,"device":{"extruder":{"info":[{"id":1,"hnow":0,"temp":30}]}}}}""");
+        var descriptor = Assert.Single(Controls(reports.Observe(["temperatures"]), "nozzle-0").Properties);
+        Assert.False(descriptor.Available);
+        Assert.Contains("安装", descriptor.Reason, StringComparison.Ordinal);
+        Assert.Equal(descriptor.Reason, BambuControls.Validate(reports, request));
+        Assert.Null(BambuControls.Validate(reports, request with { Target = "nozzle-1" }));
+        Merge(reports, """{"print":{"msg":1,"device":{"extruder":{"info":[{"id":1,"info":10}]}}}}""");
+        Assert.Null(BambuControls.Validate(reports, request));
+    }
+
+    [Fact]
     public void A_camera_baseline_cannot_authorize_commands_from_a_delta()
     {
         var reports = new BambuReports("20P");

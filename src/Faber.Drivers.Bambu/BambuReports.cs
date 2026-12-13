@@ -13,6 +13,7 @@ internal sealed class BambuReports
         "mc_remaining_time", "nozzle_temper", "bed_temper", "bed_target_temper", "chamber_temper", "ctt",
         "ams", "lights_report", "home_flag", "print_error", "mc_print_error_code", "hms",
         "support_chamber", "support_chamber_temp_display", "support_chamber_temp_edit",
+        "bed_temp_range", "nozzle_temp_range", "support_chamber_temp_edit_range",
     ];
 
     private static readonly string[] DeviceFields = ["nozzle", "extruder", "bed_temp", "ctc", "airduct"];
@@ -182,7 +183,7 @@ internal sealed class BambuReports
         if (temperatures)
             controls.AddTemperatures(hardware);
         if (chamber || (temperatures && hardware.HasChamberTemperature))
-            controls.AddChamber(airduct, model, hardware.Chamber, chamber);
+            controls.AddChamber(airduct, model, hardware, chamber);
         if (sections.Contains("fans", StringComparer.Ordinal))
             controls.AddFans(airduct, model);
         if (sections.Contains("lights", StringComparer.Ordinal))

@@ -8,8 +8,7 @@ namespace Faber.Drivers.Bambu;
 internal sealed class BambuControls(string? state)
 {
     private static readonly string[] Sections = ["temperatures", "chamber", "fans", "lights", "motion"];
-    private static readonly string[] ChamberTargets =
-        ["0", .. Enumerable.Range(40, 26).Select(value => value.ToString(CultureInfo.InvariantCulture))];
+    private static readonly int[] ChamberTargets = [0, .. Enumerable.Range(40, 26)];
     private readonly List<Entry> entries = [];
 
     internal static string? Validate(BambuReports reports, PrinterControlRequest request)
@@ -60,16 +59,18 @@ internal sealed class BambuControls(string? state)
     internal void AddTemperatures(BambuHardware hardware)
     {
         if (hardware.Bed is { } bed)
-            AddTemperature("bed", bed, 120, null);
+            AddTemperature("bed", bed, 120, hardware.BedRange, null);
         foreach (int id in hardware.MountedNozzles())
         {
             string target = $"nozzle-{id}";
-            string? reason = hardware.GetExtruderIndex(target) is null ? "无法确认喷嘴与挤出机的唯一对应关系。" : null;
-            AddTemperature(target, reason is null ? hardware.NozzleTemperature(id) : default, 300, reason);
+            string? reason = hardware.NozzleUnavailable(id) ? "无法确认该挤出机已安装喷嘴。" : null;
+            if (hardware.GetExtruderIndex(target) is null)
+                reason ??= "无法确认喷嘴与挤出机的唯一对应关系。";
+            AddTemperature(target, reason is null ? hardware.NozzleTemperature(id) : default, 300, hardware.NozzleRange, reason);
         }
     }
 
-    internal void AddChamber(BambuAirduct airduct, BambuModel model, BambuTemperature? temperature, bool includeMode)
+    internal void AddChamber(BambuAirduct airduct, BambuModel model, BambuHardware hardware, bool includeMode)
     {
         var capabilities = airduct.ChamberCapabilities(model);
         if (capabilities.SupportsChamber != true)
@@ -84,7 +85,7 @@ internal sealed class BambuControls(string? state)
             entries.Add(new("chamber", new("mode", "enum", reason is null, reason, Values: modes), airduct.CurrentMode));
         }
 
-        if (temperature is not { } reading || capabilities.SupportsChamberTemperatureEdit != true)
+        if (hardware.Chamber is not { } reading || capabilities.SupportsChamberTemperatureEdit != true)
             return;
 
         // Below 40 °C the controller resets its target to zero. Higher targets
@@ -95,8 +96,13 @@ internal sealed class BambuControls(string? state)
         if (!reading.IsComplete)
             locked = "无法确认舱温读数。";
 
+        var targets = ChamberTargets
+            .Where(value => value >= hardware.ChamberRange?.Minimum && value <= hardware.ChamberRange?.Maximum)
+            .Select(value => value.ToString(CultureInfo.InvariantCulture)).ToArray();
+        if (targets.Length == 0)
+            locked = "设备上报的舱温范围无效或没有可用档位。";
         entries.Add(new("chamber", new("targetCelsius", "integer", locked is null, locked, "°C",
-            Values: ChamberTargets, Description: "0 关闭控温，40 至 65 设置加热目标。"), FormatTarget(reading)));
+            Values: targets, Description: "可选值中，0 关闭控温，其他值设置加热目标。"), FormatTarget(reading)));
     }
 
     internal void AddFans(BambuAirduct airduct, BambuModel model)
@@ -156,12 +162,17 @@ internal sealed class BambuControls(string? state)
         entries.SingleOrDefault(entry => entry.Target == request.Target && entry.Descriptor.Name == request.Name
             && request.Operation == (entry.Descriptor.Argument is null ? "set" : "invoke"));
 
-    private void AddTemperature(string target, BambuTemperature reading, int maximum, string? reason)
+    private void AddTemperature(string target, BambuTemperature reading, int maximum,
+        (int Minimum, int Maximum)? range, string? reason)
     {
         if (!reading.IsComplete)
             reason ??= "无法确认当前温度读数。";
-        entries.Add(new(target, new("targetCelsius", "integer", reason is null, reason, "°C", 0, maximum, 1),
-            FormatTarget(reading)));
+        range = range is { } limits && limits.Minimum <= maximum
+            ? (limits.Minimum, Math.Min(limits.Maximum, maximum)) : null;
+        if (range is null)
+            reason ??= "设备上报的温度范围无效或与机型限制不符。";
+        entries.Add(new(target, new("targetCelsius", "integer", reason is null, reason, "°C",
+            range?.Minimum, range?.Maximum, 1), FormatTarget(reading)));
     }
 
     private static string? FormatTarget(BambuTemperature reading) =>
