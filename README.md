@@ -1,6 +1,8 @@
 # Faber CLI
 
-Faber CLI 0.1.3 可以在本机登记 3D 打印机，通过局域网查询部件、持续监看打印状态，并在支持的设备上截图和观看实况。每个平台的安装包均附带拓竹 LAN 和 Klipper / Moonraker 两个驱动，也可以安装第三方驱动。
+Faber CLI 可以在本机登记 3D 打印机，通过局域网查询部件、持续监看打印状态，并在支持的设备上截图和观看实况。每个平台的安装包均附带拓竹 LAN 和 Klipper / Moonraker 两个驱动，也可以安装第三方驱动。
+
+本分支的目标版本为 **0.1.4**。[相机原始数据输出](docs/versions/0.1.x-printer-routes.md#v014)尚待实现。下方相机命令仍按 0.1.3 的实际行为说明。
 
 ## 从源码运行
 
@@ -86,7 +88,7 @@ faber printer watch --printerName home --output markdown
 
 拓竹在一条 MQTT 连接上接收报告，告警解除依据同一会话中后续的有效清单判断。只有单次查询接口的驱动会在每次读取结束 2 秒后再次查询。Moonraker 可提供状态和摘要温度，`temperatures` 与 `errors` 标为 `unsupported`。两次采样间的短暂变化可能被遗漏。
 
-## 0.1.3 可用命令
+## 当前可用命令
 
 | 命令 | 用途 |
 |---|---|
@@ -118,7 +120,7 @@ faber printer watch --printerName home --output markdown
 
 从 0.1.1 升级时，原先从默认 `printer inspect` 输出读取 `entities` 的脚本要加上 `--section toolheads` 或 `--section feeders`，按需分别查询。已有登记和凭据可继续使用。
 
-从 0.1.2 升级时，现有登记与凭据可继续使用。`inspect` 可能多出 `cameras`，脚本请按名称读取。已在 Windows x64 用 0.1.2 的 Moonraker 插件验证单查兼容性。其他第三方插件请按各自版本核对，增加可选服务时使用 0.1.3 SDK 重新构建。
+从 0.1.2 升级时，现有登记与凭据可继续使用。`inspect` 可能多出 `cameras`，脚本请按名称读取。已在 Windows x64 用 0.1.2 的 Moonraker 插件验证单查兼容性。其他第三方插件请按各自版本核对，增加可选服务时使用与宿主匹配的 SDK 重新构建。
 
 状态查询会验证拓竹的设备证书和机身序列号，并通过 MQTT 请求一份状态报告。证书来自 [Bambu Studio 的打印机 CA 集合](https://github.com/bambulab/BambuStudio/blob/master/resources/cert/printer.cer)。
 
@@ -131,7 +133,7 @@ faber printer watch --printerName home --output markdown
 ```powershell
 dotnet test tests/Faber.Tests
 python -B scripts/publish_bundle.py --rid win-x64 --verify
-dotnet tool install Faber.Cli --version 0.1.3 --framework net10.0 --add-source ./artifacts/release/win-x64/packages --tool-path ./artifacts/tools
+dotnet tool install Faber.Cli --version 0.1.4 --framework net10.0 --add-source ./artifacts/release/win-x64/packages --tool-path ./artifacts/tools
 .\artifacts\tools\faber printer --help
 ```
 
@@ -147,7 +149,7 @@ dotnet tool install Faber.Cli --version 0.1.3 --framework net10.0 --add-source .
 
 ### 编写驱动
 
-插件项目面向 `net10.0`，设置 `PublishAot=true`，引用 `Faber.Sdk` 0.1.3 和 `SuperCli.PluginSdk` 0.2.2。实现 `IPrinterDriver` 后，在 `SuperCli.PluginServices.Configure` 中注册客户端。以下代码用 `AcmeDriver` 演示 `acme/lan` 的按设备作用域注册。
+插件项目面向 `net10.0`，设置 `PublishAot=true`，引用 `Faber.Sdk` 0.1.4 和 `SuperCli.PluginSdk` 0.2.2。实现 `IPrinterDriver` 后，在 `SuperCli.PluginServices.Configure` 中注册客户端。以下代码用 `AcmeDriver` 演示 `acme/lan` 的按设备作用域注册。
 
 ```csharp
 services.ImportService<ICurrentPrinter>();
