@@ -1,6 +1,6 @@
 # Faber.Sdk
 
-Faber.Sdk 0.1.4 提供 Faber 打印机驱动的公共接口和组件类型。驱动插件同时引用 `SuperCli.PluginSdk` 0.2.2，按宿主的运行时标识（RID）发布为 Native AOT 原生库。
+Faber.Sdk 0.1.5 提供 Faber 打印机驱动的公共接口和组件类型。驱动插件同时引用 `SuperCli.PluginSdk` 0.2.2，按宿主的运行时标识（RID）发布为 Native AOT 原生库。
 
 实现 `IPrinterDriver`，通过 `CheckConnection` 离线校验登记参数，通过 `ReadAsync` 返回一次观测。在插件服务注册入口导入 `ICurrentPrinter`，将驱动以 `driver/via` 为 key 导出。品牌命令和驱动服务可以解析同一个 scoped 协议客户端。在实际查询时以该 key 调用 `GetTarget`，需要凭据时再调用 `ReadCredential`。
 

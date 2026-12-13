@@ -2,7 +2,7 @@
 
 Faber CLI 可以在本机登记 3D 打印机，通过局域网查询部件、持续监看打印状态，并从支持的相机获取单帧或连续的 H.264 数据。每个平台的安装包均附带拓竹 LAN 和 Klipper / Moonraker 两个驱动，也可以安装第三方驱动。
 
-本分支的目标版本为 **0.1.4**。相机命令改为输出原始数据。升级前请查看[管道示例和迁移说明](#相机)。验收进度见 [0.1.4 版本计划](docs/versions/0.1.x-printer-routes.md#v014)。
+本分支的目标版本为 **0.1.5**。部件设置和一次性动作正在开发中。范围与验收进度见 [0.1.5 版本计划](docs/versions/0.1.x-printer-routes.md#v015)。
 
 ## 从源码运行
 
@@ -157,7 +157,7 @@ faber printer watch --printerName home --output markdown
 ```powershell
 dotnet test tests/Faber.Tests
 python -B scripts/publish_bundle.py --rid win-x64 --verify
-dotnet tool install Faber.Cli --version 0.1.4 --framework net10.0 --add-source ./artifacts/release/win-x64/packages --tool-path ./artifacts/tools
+dotnet tool install Faber.Cli --version 0.1.5 --framework net10.0 --add-source ./artifacts/release/win-x64/packages --tool-path ./artifacts/tools
 .\artifacts\tools\faber printer --help
 ```
 
@@ -173,7 +173,7 @@ dotnet tool install Faber.Cli --version 0.1.4 --framework net10.0 --add-source .
 
 ### 编写驱动
 
-插件项目面向 `net10.0`，设置 `PublishAot=true`，引用 `Faber.Sdk` 0.1.4 和 `SuperCli.PluginSdk` 0.2.2。实现 `IPrinterDriver` 后，在 `SuperCli.PluginServices.Configure` 中注册客户端。以下代码用 `AcmeDriver` 演示 `acme/lan` 的按设备作用域注册。
+插件项目面向 `net10.0`，设置 `PublishAot=true`，引用 `Faber.Sdk` 0.1.5 和 `SuperCli.PluginSdk` 0.2.2。实现 `IPrinterDriver` 后，在 `SuperCli.PluginServices.Configure` 中注册客户端。以下代码用 `AcmeDriver` 演示 `acme/lan` 的按设备作用域注册。
 
 ```csharp
 services.ImportService<ICurrentPrinter>();
