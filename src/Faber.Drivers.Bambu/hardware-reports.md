@@ -70,11 +70,21 @@ python -B scripts/import_bambu_models.py "path/to/BambuStudio/resources/printers
 
 ## 0.1.5 X2D 控制请求
 
-[控制编码](BambuControlCommands.cs)依据与机型表相同修订的 Bambu Studio 源码和 [X2D 的 N6 配置](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/resources/printers/N6.json)。下表记录客户端行为和 Faber 的限制。可用的 LAN 授权、固件回执、读回精度和实际动作仍待真机核对。
+[控制编码](BambuControlCommands.cs)依据与机型表相同修订的 Bambu Studio 源码和 [X2D 的 N6 配置](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/resources/printers/N6.json)。下表记录客户端行为和 Faber 的限制。本次只在一台 X2D 上验证了设置请求，其他授权配置和点动回执尚未验证。
 
 [拓竹安全白皮书 §2.3.4](https://cdn1.bambulab.com/trust-center/file/bambulab-security-whitepaper-en.pdf#page=14)说明，启用授权控制时，打印机校验关键命令的签名。Faber 通过局域网 MQTT 直连，未使用 Studio 网络插件签名。即使能读取状态，固件仍可能拒绝控制。
 
 Studio 用[字符串或整数序号](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/DeviceCore/DevCtrlToken.cpp#L48-L72)关联回执。Faber 同时核对设备、命令组、命令及子命令。成功判定参考[社区记录的 `result` 和 `reason` 字段](https://github.com/Doridian/OpenBambuAPI/blob/main/mqtt.md#overview)，遇到错误码冲突或只收到请求回显时保留未知结果。
+
+### 2026-12-13 X2D 实机回执
+
+Windows x64 原生包 `92ac5b0` 经 LAN 发送设置，每次调用结束后另开 CLI 连接查询同一部件。对照[实机记录](../../docs/versions/0.1.x-printer-routes.md#v015-hardware)和如下协议差异，修正了直接回执判定、读回等待和归零标记解析。
+
+- `ledctrl` 收到 `result=success` 和空 `reason`。`set_bed_temp`、`set_nozzle_temp`、`set_airduct`、`set_ctt` 还收到 `errno=0`。收到成功回执时，紧随其后的完整报告仍可能是旧值。
+- `set_fan` 在设置与关闭时均无 `result`，实机返回数值 `errno=0`、空字符串 `reason`、`is_from_mqtt=true` 和对应的 `fan_index`、`speed`。首版将它判成 `unknown`。修复后仅在命令和序列号关联、以上字段匹配且无其他结果或错误字段时接受这种回执。其他命令不套用该规则。风扇百分比可能先高于或低于请求值，`matches` 只代表一次采样。
+- 本机 `print.home_flag` 为 `-1066969697`，32 位位模式为 `0xC067559F`。旧代码只读无符号整数，丢失了这项数据。Studio [按有符号整数读取](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/DeviceManager.cpp#L3330)，[分别判断低三位](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/DeviceCore/DevAxis.h#L16-L34)。Faber 兼容两种表示，沿用原有 `-1` 视为未知的限制。归零标记无法提供坐标或剩余行程。
+
+### X2D 命令与取值依据
 
 设备明确上报[热床与喷嘴温度范围](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/DeviceManager.cpp#L3099-L3115)或[舱温范围](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/DeviceCore/DevConfig.cpp#L38-L47)时，Faber 取设备范围与下表限制的交集。增量报告可以单独更新范围。无法解析或交集为空时，锁定对应温区。若挤出机上报的 [`info` 第 3 位](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/DeviceCore/DevExtruderSystem.cpp#L453-L456)为零或该字段无效，驱动拒绝修改对应喷嘴温度。[Studio 安装检查](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/StatusPanel.cpp#L5794-L5801)。
 

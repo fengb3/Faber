@@ -2,7 +2,7 @@
 
 Faber CLI 可以在本机登记 3D 打印机，通过局域网查询部件、持续监看打印状态，并从支持的相机获取单帧或连续的 H.264 数据。每个平台的安装包均附带拓竹 LAN 和 Klipper / Moonraker 两个驱动，也可以安装第三方驱动。
 
-本分支的目标版本为 **0.1.5**。新增[部件设置和一次性动作](#部件设置和一次性动作)，首个适配机型为拓竹 X2D。控制流程已用模拟报告和回环 MQTT 验证，真机授权、回执和实际动作待[现场验收](docs/versions/0.1.x-printer-routes.md#v015)。
+本分支的目标版本为 **0.1.5**。新增[部件设置和一次性动作](#部件设置和一次性动作)，首个适配机型为拓竹 X2D。已在一台 X2D 上逐项核对温度目标、四路风扇档位、舱温模式和舱灯。点动已验证驱动拦截，实际位移待[机旁验收](docs/versions/0.1.x-printer-routes.md#v015-hardware)。
 
 ## 从源码运行
 
@@ -76,7 +76,7 @@ faber printer inspect --printerName home --section fans
 
 **点动前请在机旁核对方向和剩余行程。** 仅在设备声明支持点动、确认空闲且所选轴已归零时可用。驱动不会自动归零。若 `position` 未知，需现场确认实际位移。可先运行 `faber printer inspect --printerName home --section motion`，再参照[点动示例和验收步骤](docs/versions/0.1.x-printer-routes.md#v015-examples)。
 
-默认返回 JSON。正常收到 `accepted` 回执时写标准输出，退出码为 0。检查 `readback.actual`、`matches` 和 `observedAt` 核对新报告。温度比较的是目标值。读回缺失或尚未匹配时，可再次运行 `inspect`。设备接受请求后仍需核对实际变化。
+默认返回 JSON。正常收到 `accepted` 回执时写标准输出，退出码为 0。检查 `readback.actual`、`matches` 和 `observedAt` 核对新报告。温度比较的是目标值，风扇比较的是百分比档位。首次读回可能仍是旧值或调速中的中间值。拓竹驱动会在同一连接等后续更新，风扇最多再等 10 秒，其他设置最多 2 秒，总时限 20 秒。读回仍未匹配时，先用 `inspect` 复查。
 
 `notSent`（驱动未发送）、`rejected`（打印机拒绝）和 `unknown`（执行结果未知）写标准错误，退出码为 1。可用 `source`、`command` 和 `fields` 核对来源、命令和原始回码。取消等待或驱动清理失败时也会向标准错误报告已知结果，退出码分别为 130 或 1。**结果未知或等待中断时，请先核对设备，避免重复执行。** 只读驱动（包括随包的 Moonraker）不下发控制指令。
 
