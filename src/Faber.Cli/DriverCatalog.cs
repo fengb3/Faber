@@ -8,6 +8,9 @@ internal sealed record DriverCatalog(IReadOnlySet<string> Keys)
     // SuperCli contract identity consists of the assembly name, public key token and metadata name.
     private const string DriverContract = "Faber.Sdk::Faber.Sdk.IPrinterDriver";
 
+    private const string WatchContract = "Faber.Sdk::Faber.Sdk.IPrinterWatchDriver";
+    private const string CameraContract = "Faber.Sdk::Faber.Sdk.IPrinterCameraDriver";
+
     internal static string? UserPlugins(string? home, string profile)
     {
         if (home is { Length: > 0 }) return Path.Combine(home, "plugins");
@@ -42,20 +45,39 @@ internal sealed record DriverCatalog(IReadOnlySet<string> Keys)
         using var file = File.OpenRead(path);
         using var doc = JsonDocument.Parse(file);
         var data = doc.RootElement;
-        foreach (var export in data.GetProperty("exports").EnumerateArray())
-        {
-            if (export.GetProperty("contractId").GetString() != DriverContract) continue;
-            string? key = export.TryGetProperty("key", out var field) ? field.GetString() : null;
-            if (key is null || key.Split('/') is not [{ Length: > 0 }, { Length: > 0 }]
-                || !string.Equals(key, key.ToLowerInvariant(), StringComparison.Ordinal) || key.Any(char.IsWhiteSpace))
-                throw new InvalidOperationException($"插件 {path} 需要小写的 driver/via 驱动标识。");
-            AddUnique(keys, key, path);
-        }
-
+        IndexExports(path, data.GetProperty("exports"), keys);
         foreach (var command in data.GetProperty("commands").EnumerateArray())
         {
             string name = string.Join(' ', command.GetProperty("path").EnumerateArray().Select(p => p.GetString()));
             AddUnique(commands, name, path);
+        }
+    }
+
+    internal static void IndexExports(string path, JsonElement exports, Dictionary<string, string> keys)
+    {
+        var localDrivers = new HashSet<string>(StringComparer.Ordinal);
+        var optional = new HashSet<(string Contract, string Key)>();
+        foreach (var export in exports.EnumerateArray())
+        {
+            var contract = export.GetProperty("contractId").GetString();
+            if (contract is not (DriverContract or WatchContract or CameraContract)) continue;
+            string? key = export.TryGetProperty("key", out var field) ? field.GetString() : null;
+            if (key is null || key.Split('/') is not [{ Length: > 0 }, { Length: > 0 }]
+                || !string.Equals(key, key.ToLowerInvariant(), StringComparison.Ordinal) || key.Any(char.IsWhiteSpace))
+                throw new InvalidOperationException($"插件 {path} 需要小写的 driver/via 驱动标识。");
+            if (contract == DriverContract)
+            {
+                AddUnique(keys, key, path);
+                localDrivers.Add(key);
+            }
+            else if (!optional.Add((contract, key)))
+                throw new InvalidOperationException($"插件 {path} 重复声明了 {key} 的可选服务。");
+        }
+
+        foreach (var (_, key) in optional)
+        {
+            if (!localDrivers.Contains(key))
+                throw new InvalidOperationException($"插件 {path} 的可选服务必须与驱动 {key} 一同导出。");
         }
     }
 

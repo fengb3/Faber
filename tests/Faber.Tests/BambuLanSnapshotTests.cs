@@ -34,6 +34,31 @@ public sealed class BambuLanSnapshotTests
     }
 
     [Fact]
+    public async Task Camera_only_reports_satisfy_camera_queries_but_do_not_supply_a_task_state()
+    {
+        const string serial = "01P00A000000001";
+        const string code = "testcode";
+        const string camera = """{"print":{"msg":0,"ipcam":{"rtsp_url":"disable"}}}""";
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        await using var printer = await BrokerPrinter.StartAsync(serial, code);
+        var read = BambuLanReader.ReadObservationAsync("127.0.0.1", serial, code, printer.Port, [printer.Root],
+            ["cameras"], deadline.Token, TimeSpan.FromSeconds(4));
+        await printer.Request.Task.WaitAsync(deadline.Token);
+        await printer.ReportAsync(camera, deadline.Token);
+        var observation = await read;
+        Assert.Equal(new SectionResult("cameras", "partial"), Assert.Single(observation.Sections));
+        Assert.Equal(new PrinterRelation("printer", "contains", "cameras/default"), Assert.Single(observation.Relations));
+
+        await using var second = await BrokerPrinter.StartAsync(serial, code);
+        var status = BambuLanReader.ReadObservationAsync("127.0.0.1", serial, code, second.Port, [second.Root],
+            ["status"], deadline.Token);
+        await second.Request.Task.WaitAsync(deadline.Token);
+        await second.ReportAsync(camera, deadline.Token);
+        await second.ReportAsync("""{"print":{"msg":0,"gcode_state":"IDLE"}}""", deadline.Token);
+        Assert.Equal(new SectionResult("status", "complete"), Assert.Single((await status).Sections));
+    }
+
+    [Fact]
     public async Task Does_not_lose_last_live_status_to_a_later_report_without_state()
     {
         const string serial = "01P00A000000001";

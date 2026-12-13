@@ -6,6 +6,22 @@ namespace Faber.Tests;
 
 public sealed class SnapshotBuilderTests
 {
+    [Fact]
+    public void CameraIsAContainedComponentWithUnknownReadiness()
+    {
+        var builder = new SnapshotBuilder("2026-12-13T00:00:00.0000000+00:00");
+        builder.Root.AddChild("cameras/4", FaberComponents.Camera,
+            new PrinterCamera(null, null, true, null, false, false, "待确认"));
+        var result = builder.Build();
+        Assert.Equal(new PrinterRelation("printer", "contains", "cameras/4"), Assert.Single(result.Relations));
+        var component = Assert.Single(result.Entities.Single(e => e.Id == "cameras/4").Components);
+        Assert.Equal("faber.camera", component.Type);
+        Assert.Equal(1, component.SchemaVersion);
+        using var payload = JsonDocument.Parse(component.PayloadJson);
+        Assert.Equal(JsonValueKind.Null, payload.RootElement.GetProperty("available").ValueKind);
+        Assert.False(payload.RootElement.GetProperty("live").GetBoolean());
+    }
+
     private const string ObservedAt = "2026-12-09T08:17:23.1234567+08:00";
 
     [Fact]

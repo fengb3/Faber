@@ -13,10 +13,15 @@ try
         Console.SetOut(new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true });
     if (Console.IsErrorRedirected)
         Console.SetError(new StreamWriter(Console.OpenStandardError()) { AutoFlush = true });
+    if (args is [var group, var action] && group.Equals("printer", StringComparison.OrdinalIgnoreCase)
+        && action.Equals("camera", StringComparison.OrdinalIgnoreCase))
+        args = [.. args, "--help"];
     if (args.Any(arg => arg is "--help" or "-h" or "-?"))
         Console.SetOut(new PrinterHelpWriter(Console.Out));
 
     var builder = CliApplication.CreateBuilder();
+    if (Console.IsOutputRedirected)
+        builder.Services.AddSingleton<Func<TextWriter>>(WatchOutput.Open);
     builder.Services.AddSingleton(DriverCatalog.Load(builder));
     builder.Services.AddScoped(sp => new PrinterRegistry(sp.GetRequiredService<PrinterDrivers>()));
     var app = PrinterApplication.Build(builder);

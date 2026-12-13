@@ -1,6 +1,6 @@
 # Faber CLI
 
-Faber CLI 0.1.2 可以在本机登记 3D 打印机，通过局域网单次读取状态和部件信息。每个平台的安装包均附带拓竹 LAN 和 Klipper / Moonraker 两个驱动，也可以安装第三方驱动。
+Faber CLI 0.1.3 可以在本机登记 3D 打印机，通过局域网查询部件、持续监看打印状态，并在支持的设备上截图和观看实况。每个平台的安装包均附带拓竹 LAN 和 Klipper / Moonraker 两个驱动，也可以安装第三方驱动。
 
 ## 从源码运行
 
@@ -52,7 +52,41 @@ faber printer inspect --printerName home --section errors
 
 拓竹新增 `temperatures`、`fans`、`chamber`、`lights`、`motion` 和 `errors`。`errors` 按来源列出设备上报的错误和 HMS 记录，查询失败仍通过命令的错误通道返回。HMS 的 `active` 表示设备仍在上报，可能包含面板不显示的内部项。已在一台 X2D 上读到完整清单并逐项查询，运动和报错数据仅部分可用。[查询范围、样本与验收](docs/versions/0.1.x-printer-routes.md#v012)
 
-## 0.1.2 可用命令
+### 相机
+
+先用 `inspect` 查看当前设备能提供哪些信息。已确认有相机时，`availableSections` 中会出现 `cameras`。用 `--section cameras` 查询镜头 ID、是否为当前源、能否截图或播放以及限制原因。
+
+```powershell
+faber printer inspect --printerName home --section cameras
+faber printer camera snapshot --printerName home --save before.jpg
+faber printer camera live --printerName home
+```
+
+`printer camera` 始终提供离线帮助。可直接执行上面的两个操作，驱动会重新检查本次连接的能力。省略 `--camera` 时由驱动选择镜头，也可传入查询结果中的完整 ID，例如 `--camera cameras/default`。ID 区分大小写。拓竹只读取当前实况源，切换镜头需在设备上完成。
+
+| 查询结果 | 如何处理 |
+|---|---|
+| `complete` 且只有打印机根实体 | 已确认没有相机。该设备不能执行截图和实况。 |
+| `unsupported` | 驱动未提供相机查询。随包的 Moonraker 驱动也未提供媒体操作。 |
+| `partial` | 信息不足以确认完整清单。按已返回镜头的 `snapshot`、`live` 和 `reason` 判断可执行的操作。 |
+| 镜头可见但操作受限 | 检查当前源、设备实况开关和权限。失败时命令输出中文原因，返回 1。 |
+
+在拓竹打印机上启用局域网实况，并确保本机能访问 TCP 8883 和 322。当前支持 RTSPS 的 H.264 视频。截图需要本机的 `ffmpeg`，实况需要 `ffplay` 和图形桌面。请将所需工具所在的可信绝对目录加入 PATH，用 `ffmpeg -version` 或 `ffplay -version` 检查。工具单独安装。驱动验证设备身份，仅将视频通过标准输入交给媒体进程。
+
+截图只新建 `.jpg` 或 `.jpeg` 文件，成功后返回 `cameraId`、`observedAt` 和 `save`。实况窗口按 q 或关窗正常退出。来源切换、实况关闭或连接中断时，拓竹驱动会停止本次操作。重新查询后再试。
+
+### 持续监看
+
+```powershell
+faber printer watch --printerName home --output json
+faber printer watch --printerName home --output markdown
+```
+
+`watch` 不需要相机或媒体工具。首次输出当前状态，随后显示进度、温度、告警或覆盖度的变化。JSON 模式每行是一份完整观测，字段与单查相同。Markdown 模式先显示时间和状态摘要。按 Ctrl+C 取消时退出码为 130。断开后需重新运行。
+
+拓竹在一条 MQTT 连接上接收报告，告警解除依据同一会话中后续的有效清单判断。只有单次查询接口的驱动会在每次读取结束 2 秒后再次查询。Moonraker 可提供状态和摘要温度，`temperatures` 与 `errors` 标为 `unsupported`。两次采样间的短暂变化可能被遗漏。
+
+## 0.1.3 可用命令
 
 | 命令 | 用途 |
 |---|---|
@@ -67,6 +101,10 @@ faber printer inspect --printerName home --section errors
 | `printer status --printerName home` | 认证并读取当前状态 |
 | `printer status` | 逐台查询登记，返回各自的状态或错误。任一台失败时，仍输出其他设备的结果，并返回非零退出码 |
 | `printer inspect --printerName home [--section toolheads]` | 列出当前设备可查的范围。使用 `--section` 查看一个范围的详情 |
+| `printer camera` | 显示截图、实况和查询镜头的帮助 |
+| `printer camera snapshot --printerName home --save before.jpg [--camera <镜头ID>]` | 保存新截图 |
+| `printer camera live --printerName home [--camera <镜头ID>]` | 前台播放所选镜头 |
+| `printer watch --printerName home` | 持续监看进度、温度和告警 |
 | `bambu ams list --printerName home` | 读取拓竹打印机报告的 AMS 和槽位 |
 | `moonraker server-info --printerName klipper` | 读取 Moonraker 版本和 Klipper 连接状态 |
 
@@ -80,6 +118,8 @@ faber printer inspect --printerName home --section errors
 
 从 0.1.1 升级时，原先从默认 `printer inspect` 输出读取 `entities` 的脚本要加上 `--section toolheads` 或 `--section feeders`，按需分别查询。已有登记和凭据可继续使用。
 
+从 0.1.2 升级时，现有登记与凭据可继续使用。`inspect` 可能多出 `cameras`，脚本请按名称读取。已在 Windows x64 用 0.1.2 的 Moonraker 插件验证单查兼容性。其他第三方插件请按各自版本核对，增加可选服务时使用 0.1.3 SDK 重新构建。
+
 状态查询会验证拓竹的设备证书和机身序列号，并通过 MQTT 请求一份状态报告。证书来自 [Bambu Studio 的打印机 CA 集合](https://github.com/bambulab/BambuStudio/blob/master/resources/cert/printer.cer)。
 
 ## 打包和安装
@@ -91,7 +131,7 @@ faber printer inspect --printerName home --section errors
 ```powershell
 dotnet test tests/Faber.Tests
 python -B scripts/publish_bundle.py --rid win-x64 --verify
-dotnet tool install Faber.Cli --version 0.1.2 --framework net10.0 --add-source ./artifacts/release/win-x64/packages --tool-path ./artifacts/tools
+dotnet tool install Faber.Cli --version 0.1.3 --framework net10.0 --add-source ./artifacts/release/win-x64/packages --tool-path ./artifacts/tools
 .\artifacts\tools\faber printer --help
 ```
 
@@ -107,7 +147,7 @@ dotnet tool install Faber.Cli --version 0.1.2 --framework net10.0 --add-source .
 
 ### 编写驱动
 
-插件项目面向 `net10.0`，设置 `PublishAot=true`，引用 `Faber.Sdk` 0.1.2 和 `SuperCli.PluginSdk` 0.2.2。实现 `IPrinterDriver` 后，在 `SuperCli.PluginServices.Configure` 中注册客户端。以下代码用 `AcmeDriver` 演示 `acme/lan` 的按设备作用域注册。
+插件项目面向 `net10.0`，设置 `PublishAot=true`，引用 `Faber.Sdk` 0.1.3 和 `SuperCli.PluginSdk` 0.2.2。实现 `IPrinterDriver` 后，在 `SuperCli.PluginServices.Configure` 中注册客户端。以下代码用 `AcmeDriver` 演示 `acme/lan` 的按设备作用域注册。
 
 ```csharp
 services.ImportService<ICurrentPrinter>();

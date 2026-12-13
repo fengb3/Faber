@@ -3,6 +3,7 @@ using Faber.Registry;
 using Faber.Sdk;
 using Microsoft.Extensions.DependencyInjection;
 using SuperCli;
+using SuperCli.Exceptions;
 
 namespace Faber.Tests;
 
@@ -66,7 +67,104 @@ public sealed class PrinterScopeTests : IDisposable
         Assert.Equal(cancellation.Token, error.CancellationToken);
     }
 
-    private CliApplication Build(Action failCleanup)
+    [Fact]
+    public async Task SingleReadDriverHasNoOptionalCapabilities()
+    {
+        await using var app = Build();
+        await using var scope = app.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        var printer = services.GetRequiredService<PrinterRegistry>().Get("first");
+        await services.GetRequiredService<PrinterSession>().RunAsync(printer, (target, _) =>
+        {
+            Assert.Null(target.Camera);
+            Assert.Null(target.Watch);
+            return Task.FromResult(0);
+        }, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task WatchRemovesIssuedCredentialsFromTheEntireException()
+    {
+        const string accessCode = "synthetic-access-code";
+        await using var app = Build(watch: current => new FailedWatch(current));
+        await using var scope = app.CreateAsyncScope();
+        scope.ServiceProvider.GetRequiredService<PrinterRegistry>().SetAccessCode("first", accessCode);
+        var command = scope.ServiceProvider.GetRequiredService<PrinterCommands>();
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => command.Watch("first", CancellationToken.None));
+        Assert.Contains("认证数据", error.Message);
+        Assert.DoesNotContain(accessCode, error.ToString());
+    }
+
+    [Fact]
+    public async Task WatchCancellationInterruptsBlockedOutputAndDisposesTheScope()
+    {
+        bool cleaned = false;
+        await using var app = Build(() => cleaned = true);
+        await using var scope = app.CreateAsyncScope();
+        var command = scope.ServiceProvider.GetRequiredService<PrinterCommands>();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        using var cancellation = new CancellationTokenSource();
+        using var output = new LineWriter(() =>
+        {
+            entered.TrySetResult();
+            release.Wait(TimeSpan.FromSeconds(10));
+        });
+        var previous = Console.Out;
+        Console.SetOut(output);
+        var watch = Task.Run(() => command.Watch("first", cancellation.Token), cancellation.Token);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await cancellation.CancelAsync();
+            var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => watch.WaitAsync(TimeSpan.FromSeconds(2)));
+            Assert.Equal(cancellation.Token, error.CancellationToken);
+            Assert.True(cleaned);
+        }
+        finally
+        {
+            release.Set();
+            Console.SetOut(previous);
+            await ((Task)watch).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
+        }
+    }
+
+    [Fact]
+    public async Task WatchClosesTheScopeOnOutputFailure()
+    {
+        bool cleaned = false;
+        await using var app = Build(() => cleaned = true);
+        await using var scope = app.CreateAsyncScope();
+        var command = scope.ServiceProvider.GetRequiredService<PrinterCommands>();
+        using var output = new LineWriter(() => throw new IOException(Diagnostic));
+        var previous = Console.Out;
+        Console.SetOut(output);
+        try
+        {
+            var error = await Assert.ThrowsAsync<IOException>(() => command.Watch("first", CancellationToken.None));
+            Assert.Contains("输出", error.Message);
+            Assert.True(cleaned);
+        }
+        finally
+        {
+            Console.SetOut(previous);
+        }
+    }
+
+    private sealed class LineWriter(Action write) : StringWriter
+    {
+        public override void WriteLine(string? value) => write();
+        public override void WriteLine(ReadOnlySpan<char> buffer) => write();
+    }
+
+    private sealed class FailedWatch(ICurrentPrinter current) : IPrinterWatchDriver
+    {
+        public Task<PrinterObservation> NextAsync(CancellationToken token) =>
+            throw new PluginServiceException("fixture", nameof(IPrinterWatchDriver), nameof(NextAsync),
+                $"测试认证数据 {current.ReadCredential("moonraker/lan")}");
+    }
+
+    private CliApplication Build(Action? failCleanup = null, Func<ICurrentPrinter, IPrinterWatchDriver>? watch = null)
     {
         var registry = ManagedDrivers.Registry(home.FullName);
         registry.Add("first", "moonraker", "lan", "first.local", null);
@@ -77,6 +175,8 @@ public sealed class PrinterScopeTests : IDisposable
         builder.Services.AddKeyedScoped<IPrinterDriver>("moonraker/lan", (sp, _) =>
             new StatusReader(sp.GetRequiredService<CurrentPrinter>().GetTarget("moonraker/lan").Name == "first"
                 ? failCleanup : null));
+        if (watch is not null)
+            builder.Services.AddKeyedScoped<IPrinterWatchDriver>("moonraker/lan", (sp, _) => watch(sp.GetRequiredService<CurrentPrinter>()));
         return PrinterApplication.Build(builder);
     }
 
@@ -87,7 +187,8 @@ public sealed class PrinterScopeTests : IDisposable
         public Task<PrinterObservation> ReadAsync(PrinterReadRequest request, CancellationToken cancellationToken)
         {
             var snapshot = new SnapshotBuilder("2026-01-01T00:00:00.0000000+00:00");
-            snapshot.SetCoverage("status", "complete");
+            foreach (string section in request.Sections)
+                snapshot.SetCoverage(section, section == "status" ? "complete" : "unsupported");
             snapshot.Root.Add(FaberComponents.PrintStatus, new("idle", null, null, null, null, null, null, null));
             return Task.FromResult(snapshot.Build());
         }

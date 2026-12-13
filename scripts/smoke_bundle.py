@@ -1,5 +1,6 @@
 """Exercise the installed executable with a disposable home and a loopback printer."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -22,7 +23,7 @@ class Moonraker(BaseHTTPRequestHandler):
             "/printer/objects/query": {"status": {
                 "print_stats": {"state": "printing", "filename": "smoke.gcode",
                                 "info": {"current_layer": 12, "total_layer": 24}},
-                "display_status": {"progress": 0.5}, "heater_bed": {"temperature": 60.0},
+                "display_status": {"progress": self.server.progress}, "heater_bed": {"temperature": 60.0},
                 "toolhead": {"extruder": "extruder1"}, "extruder": {"temperature": 210.5},
                 "extruder1": {"temperature": 185.0}}},
             "/server/info": {"klippy_state": "ready", "moonraker_version": "test-version",
@@ -64,11 +65,38 @@ def smoke(cli, home, bundle):
         assert "smoke-key" not in result.stdout + result.stderr
         return result.stdout if code == 0 else result.stderr
 
+    def check_watch_pipe(server):
+        args = [cli, "--output", "json", "printer", "watch", "--printerName", "desk"]
+        with subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              encoding="utf-8", errors="replace") as watch, ThreadPoolExecutor(1) as reader:
+            try:
+                line = reader.submit(watch.stdout.readline).result(timeout=10)
+                assert json.loads(line)["entities"], line
+                watch.stdout.close()
+                server.progress = 0.6  # Force another frame after the reader disconnects.
+                code = watch.wait(timeout=10)
+                error = watch.stderr.read()
+                assert code == 1 and "监看输出失败" in error, (code, error)
+                assert "smoke-key" not in error
+            finally:
+                if watch.poll() is None:
+                    watch.kill()
+
+    def check_camera_help():
+        for flags in ((), ("--help",)):
+            help_text = run("printer", "camera", *flags)
+            assert "snapshot" in help_text and "live" in help_text, help_text
+            assert "inspect" in help_text and "--section cameras" in help_text, help_text
+            assert not any(line.split()[:1] == ["list"] for line in help_text.splitlines()), help_text
+        run("printer", "camera", "list", code=1)
+
+    check_camera_help()
     assert "printer" in run("--help")
     assert "server-info" in run("moonraker", "--help")
     assert "ams" in run("bambu", "--help")
     assert json.loads(run("printer", "status")) == []
     with ThreadingHTTPServer(("127.0.0.1", 0), Moonraker) as server:
+        server.progress = 0.5
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             desk = json.loads(run("printer", "register", "moonraker", "--printerName", "desk", "--host", f"127.0.0.1:{server.server_port}"))
@@ -92,6 +120,15 @@ def smoke(cli, home, bundle):
             assert {"from": "toolhead", "kind": "contains", "to": "extruder1"} in details["relations"]
             feeders = json.loads(run(*inspect, "--section", "feeders"))
             assert feeders["sections"] == [{"section": "feeders", "coverage": "unsupported"}]
+            cameras = json.loads(run(*inspect, "--section", "cameras"))
+            assert cameras["sections"] == [{"section": "cameras", "coverage": "unsupported"}]
+            assert cameras["entities"] == [{"id": "printer", "components": []}]
+            assert cameras["relations"] == []
+            photo = home / "desk.jpg"
+            for action, flags in (("snapshot", ("--save", str(photo))), ("live", ())):
+                error = run("printer", "camera", action, "--printerName", "desk", *flags, code=1)
+                assert "驱动不支持相机操作" in error, error
+                assert not photo.exists()
             info_args = ("moonraker", "server-info", "--printerName", "desk")
             assert json.loads(run(*info_args)) == {
                 "klippyConnected": True, "klippyState": "ready",
@@ -99,6 +136,8 @@ def smoke(cli, home, bundle):
             markdown = run(*info_args, "--output", "markdown")
             assert markdown.lstrip().startswith("#") and "ready" in markdown, markdown
             assert "test-version" in markdown and "**ApiVersion**: (none)" in markdown, markdown
+            if bundle:  # Run against the executable directly so a timeout cannot orphan a launcher's child.
+                check_watch_pipe(server)
         finally:
             server.shutdown()
     run("printer", "register", "bambu", "--host", "localhost",
@@ -120,6 +159,7 @@ def smoke(cli, home, bundle):
         shutil.rmtree(user)
         # Exercise the standalone host as well, with every native driver uninstalled.
         shutil.rmtree(bundle / "plugins" / "bambu")
+        check_camera_help()
         assert json.loads(run("printer", "info", "--printerName", "desk"))["name"] == "desk"
         assert "moonraker/lan" in run("printer", "status", "--printerName", "desk", code=1)
         run("printer", "rename", "--printerName", "desk", "--new-name", "old")

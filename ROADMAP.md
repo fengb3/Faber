@@ -22,7 +22,7 @@
 
 ### 0.1.3 · 相机与持续监看
 
-待实现。枚举镜头、截图、查看实时画面，并持续观察状态和告警变化。[命令与验收](docs/versions/0.1.x-printer-routes.md#v013)
+已实现。通过 `inspect` 发现 `cameras`，用 `printer camera` 截图和查看实况，用 `watch` 持续观察状态和告警变化。已在 X2D 上对照舱灯变化、实况画面和面板读数，完成现场验收。[命令与验收](docs/versions/0.1.x-printer-routes.md#v013)
 
 ### 0.1.4 · 部件设置与一次性动作
 

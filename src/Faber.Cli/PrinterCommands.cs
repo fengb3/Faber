@@ -1,6 +1,4 @@
-using Microsoft.Extensions.DependencyInjection;
 using SuperCli.Exceptions;
-using SuperCli.Plugins;
 using Faber.Registry;
 using Faber.Sdk;
 using SuperCli;
@@ -11,7 +9,7 @@ namespace Faber;
 /// <summary>管理打印机的本机登记，读取局域网打印状态。</summary>
 [Command("printer")]
 internal partial class PrinterCommands(PrinterRegistry registry, IOutputFormatter output,
-    Func<PluginServiceScope> createScope)
+    PrinterSession session, Func<TextWriter>? openWatchOutput = null)
 {
     /// <summary>列出已登记的打印机，包括当前离线的设备。</summary>
     /// <param name="driver">按驱动名筛选，省略时列出全部登记。</param>
@@ -89,61 +87,69 @@ internal partial class PrinterCommands(PrinterRegistry registry, IOutputFormatte
         }
     }
 
-    private async Task<PrinterObservation> Read(RegisteredPrinter printer, string[] sections, CancellationToken token)
-    {
-        var scope = createScope();
-        Task<PrinterObservation> read;
-        bool cleanupFailed = false;
-        try
+    /// <summary>持续显示打印状态、温度和设备告警的变化。按 Ctrl+C 结束。</summary>
+    /// <param name="printername">已登记的打印机别名。</param>
+    [Command("watch"), CommandFilter<PrinterNameFilter>]
+    public Task<int> Watch(string printername, CancellationToken cancellationToken) =>
+        session.RunAsync<int>(registry.Get(printername), async (target, ct) =>
         {
-            read = ReadFromScope(scope.ServiceProvider, printer, sections, token);
-            // Finish the read before disposal. Propagate its result after checking cancellation and cleanup.
-            await ((Task)read).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-        }
-        finally
-        {
-            try
+            var writer = openWatchOutput?.Invoke() ?? Console.Out;
+            await foreach (var frame in PrinterWatch.ObserveAsync(target.Driver, target.Watch, Task.Delay, ct))
             {
-                await scope.DisposeAsync();
+                await PrinterWatch.WriteAsync(writer, frame, output.Format == "markdown", ct);
             }
-            catch (Exception)
-            {
-                // Teardown diagnostics may contain private driver state.
-                cleanupFailed = true;
-            }
-        }
+            return 0;
+        }, cancellationToken);
 
-        token.ThrowIfCancellationRequested();
-        if (cleanupFailed) throw new InvalidOperationException("打印机驱动清理资源失败，请稍后重试。");
-        return await read;
-    }
-
-    private static async Task<PrinterObservation> ReadFromScope(IServiceProvider provider, RegisteredPrinter printer,
-        string[] sections, CancellationToken token)
-    {
-        using var call = PluginApplicationSession.EnterLocalCommand(provider);
-        var current = provider.GetRequiredService<CurrentPrinter>();
-        current.Bind(printer);
-        var registration = provider.GetRequiredService<PrinterDrivers>().Resolve(printer.Driver, printer.Via);
-        try
+    private Task<PrinterObservation> Read(RegisteredPrinter printer, string[] sections, CancellationToken token) =>
+        session.RunAsync(printer, async (target, ct) =>
         {
-            var observation = await registration.Driver.ReadAsync(new(sections), token);
-            token.ThrowIfCancellationRequested();
+            var observation = await target.Driver.ReadAsync(new(sections), ct);
+            ct.ThrowIfCancellationRequested();
             ObservationValidation.Check(observation, sections);
             return observation;
-        }
-        catch (PluginServiceException ex)
-        {
-            throw new InvalidOperationException(current.SafeError(ex.Reason), ex);
-        }
-        catch (OperationCanceledException ex) when (!token.IsCancellationRequested)
-        {
-            throw new IOException("驱动提前结束了读取，请检查打印机连接或稍后重试。", ex);
-        }
-    }
+        }, token);
 
     private static string? Optional(string value) => value.Length == 0 ? null : value;
     private void Write(RegisteredPrinter printer) => Console.WriteLine(output.Serialize(printer));
+
+    /// <summary>保存截图或观看实况。用 printer inspect --printerName home --section cameras 查看镜头。</summary>
+    [Command("camera")]
+    internal partial class CameraCommands(PrinterRegistry registry, IOutputFormatter output, PrinterSession session)
+    {
+        /// <summary>获取一张新截图，保存为 JPEG 图片。</summary>
+        /// <param name="printername">已登记的打印机别名。</param>
+        /// <param name="save">要新建的 .jpg 或 .jpeg 文件路径，必填。</param>
+        /// <param name="camera">完整镜头 ID，例如 cameras/4。省略时由驱动选择。</param>
+        [Command("snapshot"), CommandFilter<PrinterNameFilter>]
+        public async Task Snapshot(string printername, CancellationToken cancellationToken, string save = "", string? camera = null)
+        {
+            var printer = registry.Get(printername);
+            string path = CameraSnapshotFile.CheckPath(save);
+            var snapshot = await session.RunAsync(printer, (target, ct) =>
+                RequireCamera(target, camera).SnapshotAsync(camera, ct), cancellationToken);
+            await CameraSnapshotFile.SaveAsync(snapshot, camera, path, cancellationToken);
+            Console.WriteLine(output.Serialize(new SavedCameraSnapshot(snapshot.CameraId, snapshot.ObservedAt, save)));
+        }
+
+        /// <summary>在本机前台播放实时画面。关闭窗口或按 q 退出。</summary>
+        /// <param name="printername">已登记的打印机别名。</param>
+        /// <param name="camera">完整镜头 ID，例如 cameras/4。省略时由驱动选择。</param>
+        [Command("live"), CommandFilter<PrinterNameFilter>]
+        public Task<int> Live(string printername, CancellationToken cancellationToken, string? camera = null) =>
+            session.RunAsync<int>(registry.Get(printername), async (target, ct) =>
+            {
+                await RequireCamera(target, camera).LiveAsync(camera, ct);
+                return 0;
+            }, cancellationToken);
+
+        private static IPrinterCameraDriver RequireCamera(BoundPrinter target, string? camera)
+        {
+            if (camera is not null && string.IsNullOrWhiteSpace(camera))
+                throw new ArgumentException("请用 --camera 指定完整镜头 ID，或省略该选项。", nameof(camera));
+            return target.Camera ?? throw new InvalidOperationException("当前驱动不支持相机操作。");
+        }
+    }
 
     /// <summary>管理已登记打印机的凭据。</summary>
     [Command("auth")]

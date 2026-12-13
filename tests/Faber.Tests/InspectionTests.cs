@@ -58,6 +58,61 @@ public sealed class InspectionTests : IDisposable
         Assert.True(JsonElement.DeepEquals(expected.RootElement, actual.RootElement), output);
     }
 
+    [Theory]
+    [InlineData("complete")]
+    [InlineData("partial")]
+    [InlineData("unsupported")]
+    public async Task Camera_queries_preserve_the_reason_for_an_empty_inventory(string coverage)
+    {
+        var driver = new InspectionDriver(coverage);
+        string output = await Inspect(driver, "--output", "json");
+        var discovery = JsonSerializer.Deserialize(output, ObservationJson.Default.SectionDiscovery)!;
+        Assert.DoesNotContain("cameras", discovery.AvailableSections, StringComparer.Ordinal);
+        Assert.Equal(coverage == "partial" ? "partial" : "complete", discovery.AvailableSectionsCoverage);
+
+        output = await Inspect(driver, "--section", "cameras", "--output", "json");
+        var details = JsonSerializer.Deserialize(output, ObservationJson.Default.Inspection)!;
+        Assert.Equal(new SectionResult("cameras", coverage), Assert.Single(details.Sections));
+        var root = Assert.Single(details.Entities);
+        Assert.Equal("printer", root.Id);
+        Assert.Empty(root.Components);
+        Assert.Empty(details.Relations);
+    }
+
+    [Theory]
+    [InlineData("json")]
+    [InlineData("markdown")]
+    public async Task Read_only_drivers_can_list_a_disabled_camera_and_return_its_details(string format)
+    {
+        var driver = new InspectionDriver("complete", hasCamera: true);
+        string discovery = await Inspect(driver, "--output", format);
+        Assert.Contains("\"cameras\"", discovery);
+        Assert.DoesNotContain("cameras/4", discovery);
+        Assert.DoesNotContain("entities", discovery);
+
+        string output = await Inspect(driver, "--section", "cameras", "--output", format);
+        if (format == "markdown")
+        {
+            Assert.StartsWith("```json\n", output);
+            Assert.EndsWith("\n```", output);
+            output = output[8..^4];
+        }
+
+        var details = JsonSerializer.Deserialize(output, ObservationJson.Default.Inspection)!;
+        Assert.Equal(new SectionResult("cameras", "complete"), Assert.Single(details.Sections));
+        Assert.Equal(new PrinterRelation("printer", "contains", "cameras/4"), Assert.Single(details.Relations));
+        Assert.Equal(2, details.Entities.Length);
+        Assert.Empty(Assert.Single(details.Entities, entity => entity.Id == "printer").Components);
+        var lens = Assert.Single(details.Entities, entity => entity.Id == "cameras/4");
+        var component = Assert.Single(lens.Components);
+        Assert.Equal("faber.camera", component.Type);
+        Assert.Equal(1, component.SchemaVersion);
+        var camera = component.Payload.Deserialize(ComponentJson.Default.PrinterCamera)!;
+        Assert.False(camera.Snapshot);
+        Assert.False(camera.Live);
+        Assert.Contains("已关闭", camera.Reason);
+    }
+
     public void Dispose() => home.Delete(recursive: true);
 
     private async Task<string> Inspect(InspectionDriver driver, params string[] options)
@@ -70,7 +125,8 @@ public sealed class InspectionTests : IDisposable
         {
             Environment.SetEnvironmentVariable("FABER_HOME", home.FullName);
             var registry = new PrinterRegistry(ManagedDrivers.Create((key, driver)));
-            registry.Add("bench", "acme", "lan", "loopback", null);
+            if (driver.Requests.Count == 0)
+                registry.Add("bench", "acme", "lan", "loopback", null);
             var builder = CliApplication.CreateBuilder();
             builder.Services.AddSingleton(registry);
             builder.Services.AddSingleton(new DriverCatalog(new HashSet<string>(StringComparer.Ordinal) { key }));
@@ -87,7 +143,7 @@ public sealed class InspectionTests : IDisposable
         }
     }
 
-    private sealed class InspectionDriver : IPrinterDriver
+    private sealed class InspectionDriver(string? cameraCoverage = null, bool hasCamera = false) : IPrinterDriver
     {
         public List<PrinterReadRequest> Requests { get; } = [];
         public CredentialInput? CredentialInput => null;
@@ -97,6 +153,22 @@ public sealed class InspectionTests : IDisposable
         {
             Requests.Add(request);
             var snapshot = new SnapshotBuilder(ObservedAt);
+            if (cameraCoverage is not null)
+            {
+                if (request.Sections.Length == 0)
+                    snapshot.SetAvailableSections(hasCamera ? ["status", "cameras"] : ["status"],
+                        cameraCoverage == "partial" ? "partial" : "complete");
+                else if (request.Sections is ["cameras"])
+                {
+                    snapshot.SetCoverage("cameras", cameraCoverage);
+                    if (hasCamera)
+                        snapshot.Root.AddChild("cameras/4", FaberComponents.Camera,
+                            new PrinterCamera(null, null, true, false, false, false, "局域网实况已关闭。"));
+                }
+
+                return Task.FromResult(snapshot.Build());
+            }
+
             snapshot.SetAvailableSections(["status", "acme.chamber"], "complete");
             foreach (string section in request.Sections)
                 snapshot.SetCoverage(section, "complete");

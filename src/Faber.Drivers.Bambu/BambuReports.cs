@@ -33,10 +33,11 @@ internal sealed class BambuReports
         model = BambuModels.Resolve(null, devicePrefix);
     }
 
+    internal BambuCameraState Cameras { get; } = new();
     public PrinterSnapshot? Latest { get; private set; }
     public bool HasFullReport { get; private set; }
 
-    public bool Merge(ReadOnlySequence<byte> payload, DateTimeOffset receivedAt)
+    public bool Merge(ReadOnlySequence<byte> payload, DateTimeOffset receivedAt, bool allowCameraOnly = true)
     {
         try
         {
@@ -50,47 +51,47 @@ internal sealed class BambuReports
                 && (command.ValueKind != JsonValueKind.String || !command.ValueEquals("push_status")))
                 return false;
 
-            // Model metadata belongs to the connection and may arrive without any live fields.
-            bool modelChanged = MergeModel(print);
-            if (!HasReportData(print))
-                return modelChanged;
-
-            // Legacy push_status messages omit msg. An explicit unknown kind cannot establish a full baseline.
-            var kind = ReadInt(print, "msg", null);
-            var full = kind == 0 || (command.ValueKind == JsonValueKind.String && !print.TryGetProperty("msg", out _));
-            var previous = full ? null : Latest;
-            subtaskName = ReadString(print, "subtask_name", full ? null : subtaskName);
-            gcodeFile = ReadString(print, "gcode_file", full ? null : gcodeFile);
-            Latest = new PrinterSnapshot(
-                ReadString(print, "gcode_state", previous?.State),
-                subtaskName ?? gcodeFile,
-                ReadInt(print, "mc_percent", previous?.ProgressPercent, 100),
-                ReadInt(print, "layer_num", previous?.Layer),
-                ReadInt(print, "total_layer_num", previous?.TotalLayers),
-                ReadInt(print, "mc_remaining_time", previous?.RemainingMinutes),
-                ReadTemperature(print, "nozzle_temper", previous?.NozzleCelsius),
-                ReadTemperature(print, "bed_temper", previous?.BedCelsius),
-                receivedAt);
-
-            if (full)
-            {
-                hardware = new BambuHardware();
-                motion = new BambuMotion();
-            }
-
-            hardware.Merge(print, full);
-            airduct.Merge(print, full);
-            lights.Merge(print, full);
-            motion.Merge(print);
-            errors.Merge(print, receivedAt, full);
-            HasFullReport |= full;
-            return true;
+            return MergePrint(print, command, receivedAt, allowCameraOnly);
         }
         catch (JsonException)
         {
             // Wait for the next report if a payload is incomplete or malformed.
             return false;
         }
+    }
+
+    private bool MergePrint(JsonElement print, JsonElement command, DateTimeOffset receivedAt, bool allowCameraOnly)
+    {
+        // Model metadata belongs to the connection and may arrive without any live fields.
+        bool modelChanged = MergeModel(print);
+        bool hasReadings = HasReportData(print);
+        bool hasCamera = print.TryGetProperty("ipcam", out var camera);
+        if (!hasReadings && !hasCamera)
+            return modelChanged;
+
+        // Legacy push_status messages omit msg. An explicit unknown kind cannot establish a full baseline.
+        var kind = ReadInt(print, "msg", null);
+        var full = kind == 0 || (command.ValueKind == JsonValueKind.String && !print.TryGetProperty("msg", out _));
+        // A malformed camera update still revokes the current source. Only valid camera
+        // objects can satisfy discovery or a camera-only query without other readings.
+        bool validReport = hasReadings || camera.ValueKind == JsonValueKind.Object;
+        Cameras.Merge(print, full && validReport);
+        if (!hasReadings && (!allowCameraOnly || !validReport))
+            return true;
+
+        HasFullReport |= full;
+        // A standalone camera update has no new watch readings, even when it
+        // replaces the complete camera state.
+        if (!hasReadings)
+        {
+            Latest = Latest is null
+                ? new PrinterSnapshot(null, null, null, null, null, null, null, null, receivedAt)
+                : Latest with { ObservedAt = receivedAt };
+            return true;
+        }
+
+        MergeReadings(print, full, receivedAt);
+        return true;
     }
 
     public PrinterObservation Observe(string[] sections)
@@ -117,6 +118,8 @@ internal sealed class BambuReports
             motion.AddEntities(builder, status.State);
         if (sections.Contains("errors", StringComparer.Ordinal))
             errors.AddEntities(builder);
+        if (sections.Contains("cameras", StringComparer.Ordinal))
+            Cameras.AddEntities(builder);
 
         foreach (string section in sections.Distinct(StringComparer.Ordinal))
             builder.SetCoverage(section, section switch
@@ -130,9 +133,39 @@ internal sealed class BambuReports
                 "lights" => lights.Coverage,
                 "motion" => "partial",
                 "errors" => errors.Coverage,
+                "cameras" => Cameras.Coverage,
                 _ => "unsupported",
             });
         return builder.Build();
+    }
+
+    private void MergeReadings(JsonElement print, bool full, DateTimeOffset receivedAt)
+    {
+        var previous = full ? null : Latest;
+        subtaskName = ReadString(print, "subtask_name", full ? null : subtaskName);
+        gcodeFile = ReadString(print, "gcode_file", full ? null : gcodeFile);
+        Latest = new PrinterSnapshot(
+            ReadString(print, "gcode_state", previous?.State),
+            subtaskName ?? gcodeFile,
+            ReadInt(print, "mc_percent", previous?.ProgressPercent, 100),
+            ReadInt(print, "layer_num", previous?.Layer),
+            ReadInt(print, "total_layer_num", previous?.TotalLayers),
+            ReadInt(print, "mc_remaining_time", previous?.RemainingMinutes),
+            ReadTemperature(print, "nozzle_temper", previous?.NozzleCelsius),
+            ReadTemperature(print, "bed_temper", previous?.BedCelsius),
+            receivedAt);
+
+        if (full)
+        {
+            hardware = new BambuHardware();
+            motion = new BambuMotion();
+        }
+
+        hardware.Merge(print, full);
+        airduct.Merge(print, full);
+        lights.Merge(print, full);
+        motion.Merge(print);
+        errors.Merge(print, receivedAt, full);
     }
 
     private void SetDiscovery(SnapshotBuilder builder, bool isX2D)
@@ -146,6 +179,7 @@ internal sealed class BambuReports
         AddWhenSupported("lights", lights.HasEvidence);
         AddWhenSupported("motion", motion.HasEvidence);
         AddWhenSupported("errors", errors.HasEvidence);
+        AddWhenSupported("cameras", Cameras.HasEvidence);
         builder.SetAvailableSections(available.ToArray(), isX2D && HasFullReport ? "complete" : "partial");
 
         void AddWhenSupported(string section, bool hasEvidence)

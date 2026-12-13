@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -15,11 +16,17 @@ internal sealed class BrokerPrinter : IAsyncDisposable
     private readonly MqttServerOptions options;
     private readonly X509Certificate2 certificate;
     private readonly string reportTopic;
+    private readonly CancellationTokenSource stop = new();
+    private TcpListener? relay;
+    private Task forwarding = Task.CompletedTask;
     private int connectCount;
+    private int requestCount;
 
     public X509Certificate2 Root { get; }
-    public int Port => options.TlsEndpointOptions.Port;
-    public bool ReceivedConnect => Volatile.Read(ref connectCount) > 0;
+    public int Port => relay is null ? options.TlsEndpointOptions.Port : ((IPEndPoint)relay.LocalEndpoint).Port;
+    public int ConnectCount => Volatile.Read(ref connectCount);
+    public int RequestCount => Volatile.Read(ref requestCount);
+    public bool ReceivedConnect => ConnectCount > 0;
     public TaskCompletionSource<string> Subscription { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource<MqttApplicationMessage> Request { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -54,18 +61,33 @@ internal sealed class BrokerPrinter : IAsyncDisposable
         };
         server.InterceptingPublishAsync += publish =>
         {
-            if (publish.ApplicationMessage.Topic != reportTopic)
+            if (publish.ApplicationMessage.Topic == $"device/{serial}/request")
+            {
+                Interlocked.Increment(ref requestCount);
                 Request.TrySetResult(publish.ApplicationMessage);
+            }
             return Task.CompletedTask;
         };
     }
 
-    public static async Task<BrokerPrinter> StartAsync(string serial, string accessCode)
+    public static Task<BrokerPrinter> StartAsync(string serial, string accessCode) =>
+        StartAsync(serial, accessCode, interruptible: false);
+
+    public static Task<BrokerPrinter> StartInterruptibleAsync(string serial, string accessCode) =>
+        StartAsync(serial, accessCode, interruptible: true);
+
+    private static async Task<BrokerPrinter> StartAsync(string serial, string accessCode, bool interruptible)
     {
         var printer = new BrokerPrinter(serial, accessCode);
         try
         {
             await printer.server.StartAsync();
+            if (interruptible)
+            {
+                printer.relay = new TcpListener(IPAddress.Loopback, 0);
+                printer.relay.Start();
+                printer.forwarding = ForwardAsync(printer.relay, printer.options.TlsEndpointOptions.Port, printer.stop.Token);
+            }
             return printer;
         }
         catch
@@ -75,9 +97,44 @@ internal sealed class BrokerPrinter : IAsyncDisposable
         }
     }
 
-    public Task ReportAsync(string payload, CancellationToken cancellationToken, bool retain = false)
+    // MQTTnet can leave a graceful shutdown pending until keepalive. A single-client relay
+    // lets disconnect tests reset the TLS transport after the last report has been processed.
+    private static async Task ForwardAsync(TcpListener listener, int port, CancellationToken token)
     {
-        var message = new MqttApplicationMessageBuilder().WithTopic(reportTopic).WithPayload(payload).WithRetainFlag(retain).Build();
+        using var reader = await listener.AcceptTcpClientAsync(token);
+        using var broker = new TcpClient();
+        await broker.ConnectAsync(IPAddress.Loopback, port, token);
+        var readerStream = reader.GetStream();
+        var brokerStream = broker.GetStream();
+        try
+        {
+            await Task.WhenAll(readerStream.CopyToAsync(brokerStream, token), brokerStream.CopyToAsync(readerStream, token));
+        }
+        finally
+        {
+            reader.Client.LingerState = new LingerOption(true, 0);
+            reader.Client.Close(0);
+        }
+    }
+
+    public async Task StopAsync()
+    {
+        await stop.CancelAsync();
+        try
+        {
+            await forwarding;
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+            // The relay may be accepting a client or waiting for more traffic.
+        }
+        if (server.IsStarted)
+            await server.StopAsync();
+    }
+
+    public Task ReportAsync(string payload, CancellationToken cancellationToken, bool retain = false, string? topic = null)
+    {
+        var message = new MqttApplicationMessageBuilder().WithTopic(topic ?? reportTopic).WithPayload(payload).WithRetainFlag(retain).Build();
         return server.InjectApplicationMessage(new InjectedMqttApplicationMessage(message), cancellationToken);
     }
 
@@ -91,7 +148,7 @@ internal sealed class BrokerPrinter : IAsyncDisposable
         return request.CreateSelfSigned(now.AddDays(-1), now.AddDays(1));
     }
 
-    private static X509Certificate2 IssuePrinterCertificate(string serial, X509Certificate2 root)
+    internal static X509Certificate2 IssuePrinterCertificate(string serial, X509Certificate2 root)
     {
         using var key = RSA.Create(2048);
         var request = new CertificateRequest($"CN={serial}", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
@@ -106,10 +163,17 @@ internal sealed class BrokerPrinter : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (server.IsStarted)
-            await server.StopAsync();
-        server.Dispose();
-        certificate.Dispose();
-        Root.Dispose();
+        try
+        {
+            await StopAsync();
+        }
+        finally
+        {
+            relay?.Dispose();
+            stop.Dispose();
+            server.Dispose();
+            certificate.Dispose();
+            Root.Dispose();
+        }
     }
 }
