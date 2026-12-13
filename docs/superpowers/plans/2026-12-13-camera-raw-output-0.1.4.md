@@ -145,7 +145,8 @@ assert not marker.exists()
 **文件**　记录到 `docs/versions/0.1.x-printer-routes.md` 的 `v014`、`src/Faber.Drivers.Bambu/hardware-reports.md`、`ROADMAP.md` 和本计划。同步 `docs/versions/0.2.x-serve-api.md` 对取帧能力的引用。无需重新执行 0.1.3 的自动播放流程。
 
 - [x] 运行 `dotnet build Faber.slnx -c Release -warnaserror -p:FaberBuildPlugins=false -p:FaberStrictBuild=true`，确认零警告零错误。再启用原生插件运行 `dotnet test tests/Faber.Tests -c Release` 和 `python -B -m unittest discover -s tests/release -q`，全部通过。
-- [x] 用独立解码器检查已知有效单帧只能还原一幅图像，连续流能播放。另用结构完整、内容损坏的样本区分组帧成功与外部解码失败。原生终端直写、Ctrl+C、下游中断与写入阻塞分别记录退出码及连接清理情况。
+- [x] 用独立解码器检查已知有效单帧只能还原一幅图像，连续流能播放。另用结构完整、内容损坏的样本区分组帧成功与外部解码失败。
+- [x] 记录原生终端拒绝直写和测试插件断管、阻塞的退出码。用回环验证 RTSP `TEARDOWN` 和连接关闭。真机分别记录 Ctrl+C、关闭接收端和写入超时的退出码及 Windows 进程的 TCP 连接数。真机未抓包，X2D 是否收到 RTSP `TEARDOWN` 和 TLS `close_notify` 尚未核实。
 - [x] 使用任务 5 的 Windows 原生包，在 Faber 自身无法找到 FFmpeg 和 ffplay 的环境里读取 X2D。由调用方独立解码开灯时的单帧和实况。并行运行 `watch`，分两轮先后中止其中一项，确认另一项继续。只保留脱敏结论。
 - [ ] 补取同一镜头关灯时的单帧，独立解码并对照开关灯画面。展示实况，请操作者核对舱灯变化和面板读数。
 - [x] 在[版本验收记录](../../versions/0.1.x-printer-routes.md#v014)中分别标注模拟、实际解码、原生包和真机结果。核对链接和版本，执行 `git diff --check`。
