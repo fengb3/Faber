@@ -112,12 +112,8 @@ internal partial class PrinterCommands(PrinterRegistry registry, IOutputFormatte
         return ControlAsync(printername, new("invoke", target, action, parts[1], parts[0]), cancellationToken);
     }
 
-    private async Task<int> ControlAsync(string printerName, PrinterControlRequest request, CancellationToken token)
-    {
-        var printer = registry.Get(printerName);
-        var result = await session.RunAsync(printer, (bound, ct) => PrinterControl.ExecuteAsync(bound, request, ct), token);
-        return PrinterControl.Write(printer.Name, request, result, output.Format == "markdown");
-    }
+    private Task<int> ControlAsync(string printerName, PrinterControlRequest request, CancellationToken token) =>
+        PrinterControl.RunAsync(session, registry.Get(printerName), request, output.Format == "markdown", token);
 
     /// <summary>持续显示打印状态、温度和设备告警的变化。按 Ctrl+C 结束。</summary>
     /// <param name="printername">已登记的打印机别名。</param>

@@ -36,7 +36,8 @@ public sealed class PrinterControlTests : IDisposable
     [InlineData("notSent")]
     public async Task FailedActionIsNotRetriedAndOnlyWritesToStandardError(string outcome)
     {
-        var result = await Run(new(outcome, "printer", "设备诊断", "xyz_ctrl",
+        string source = outcome == "notSent" ? "driver" : "printer";
+        var result = await Run(new(outcome, source, "设备诊断", "xyz_ctrl",
             [new("errno", "-42"), new("reason", "设备忙")]),
             "invoke --target motion/y --action jog --arg deltaMm=-10");
         Assert.Equal(1, result.Code);
@@ -45,11 +46,25 @@ public sealed class PrinterControlTests : IDisposable
         using var json = JsonDocument.Parse(result.Error);
         var root = json.RootElement;
         Assert.Equal(outcome, root.GetProperty("outcome").GetString());
-        Assert.Equal("printer", root.GetProperty("source").GetString());
+        Assert.Equal(source, root.GetProperty("source").GetString());
         Assert.Equal("xyz_ctrl", root.GetProperty("command").GetString());
         Assert.Equal("errno", root.GetProperty("fields")[0].GetProperty("name").GetString());
         Assert.Equal("-42", root.GetProperty("fields")[0].GetProperty("value").GetString());
         Assert.Equal("设备忙", root.GetProperty("fields")[1].GetProperty("value").GetString());
+    }
+
+    [Theory]
+    [InlineData("transport")]
+    [InlineData("driver")]
+    public async Task OnlyThePrinterCanConfirmAcceptance(string source)
+    {
+        var result = await Run(new("accepted", source, "已投递。"),
+            "invoke --target motion/y --action jog --arg deltaMm=1");
+        Assert.Equal(1, result.Code);
+        Assert.Single(requests);
+        Assert.Empty(result.Output);
+        using var json = JsonDocument.Parse(result.Error);
+        Assert.Equal("unknown", json.RootElement.GetProperty("outcome").GetString());
     }
 
     [Theory]

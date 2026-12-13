@@ -1,6 +1,7 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Faber.Registry;
 using Faber.Sdk;
 using SuperCli;
 using SuperCli.Exceptions;
@@ -48,7 +49,36 @@ internal static class PrinterControl
         WriteIndented = true
     });
 
-    internal static async Task<PrinterControlResult> ExecuteAsync(BoundPrinter bound, PrinterControlRequest request,
+    internal static async Task<int> RunAsync(PrinterSession session, RegisteredPrinter printer,
+        PrinterControlRequest request, bool markdown, CancellationToken token)
+    {
+        // Capture the device evidence before the scope is disposed. A teardown failure
+        // or cancellation cannot undo an action the printer already accepted.
+        PrinterControlResult? reply = null;
+        int? failure = null;
+        try
+        {
+            await session.RunAsync(printer, async (bound, ct) => reply = await ExecuteAsync(bound, request, ct), token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            reply ??= Unknown();
+            reply = reply with { Message = reply.Message + " 已取消等待，请勿直接重发。" };
+            failure = 130;
+        }
+        catch (InvalidOperationException) when (reply is not null)
+        {
+            reply = reply with { Message = reply.Message + " 驱动清理失败，请勿直接重发。" };
+            failure = 1;
+        }
+        catch (MissingPrinterDriverException ex)
+        {
+            reply = new("notSent", "driver", "驱动未发送。" + ex.Message);
+        }
+        return Write(printer.Name, request, reply ?? Unknown(), markdown, failure);
+    }
+
+    private static async Task<PrinterControlResult> ExecuteAsync(BoundPrinter bound, PrinterControlRequest request,
         CancellationToken token)
     {
         if (bound.Control is not { } driver)
@@ -71,7 +101,8 @@ internal static class PrinterControl
     private static PrinterControlResult Sanitize(PrinterControlResult? result, CurrentPrinter current)
     {
         if (result?.Outcome is not ("accepted" or "rejected" or "unknown" or "notSent")
-            || result.Source is not ("driver" or "transport" or "printer") || string.IsNullOrWhiteSpace(result.Message))
+            || result.Source is not ("driver" or "transport" or "printer") || string.IsNullOrWhiteSpace(result.Message)
+            || (result.Outcome is "accepted" or "rejected" && result.Source != "printer"))
             return Unknown();
 
         string Safe(string value) => current.ContainsCredential(value) ? "已省略认证数据" : value;
@@ -86,13 +117,13 @@ internal static class PrinterControl
         };
     }
 
-    internal static int Write(string printerName, PrinterControlRequest request, PrinterControlResult result, bool markdown)
+    private static int Write(string printerName, PrinterControlRequest request, PrinterControlResult result, bool markdown, int? failure)
     {
         var output = new ControlOutput(printerName, request.Target, request.Operation, request.Name, request.Argument,
             request.Value, result.Outcome, result.Source, result.Message, result.Command, result.Fields, result.Readback);
         string json = JsonSerializer.Serialize(output, Json.ControlOutput);
-        bool accepted = output.Outcome == "accepted";
-        var writer = accepted ? Console.Out : Console.Error;
+        int exit = failure ?? (output.Outcome == "accepted" ? 0 : 1);
+        var writer = exit == 0 ? Console.Out : Console.Error;
         if (markdown)
         {
             string summary = output.Outcome switch
@@ -105,6 +136,6 @@ internal static class PrinterControl
             writer.WriteLine($"## {summary}\n\n```json\n{json}\n```");
         }
         else writer.WriteLine(json);
-        return accepted ? 0 : 1;
+        return exit;
     }
 }
