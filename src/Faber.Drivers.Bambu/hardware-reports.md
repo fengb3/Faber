@@ -60,6 +60,10 @@ python -B scripts/import_bambu_models.py "path/to/BambuStudio/resources/printers
 
 ## 0.1.4 X2D 原始取流
 
-2026-12-13，Windows x64 原生包 `b8321ba`，一台 X2D。`inspect` 显示 `cameras/default` 为当前可用镜头，`snapshot` 和 `live` 均可用。舱灯开启时，调用方用 ffprobe 和 FFmpeg 确认单帧为 1920 × 1080，平均亮度值（YAVG）为 108.668。实况与 `watch` 并行时，两种退出顺序均已复测。关灯单帧、实况随灯光变化和面板读数尚待现场核对。[版本验收记录](../../docs/versions/0.1.x-printer-routes.md#v014)
+2026-12-13，Windows x64 原生包 `ae21228`，一台 X2D。操作者在机身打开舱灯，`inspect` 前后读到 `off` 和 `on`，外接 ffplay 的画面同步变亮。同一 `cameras/default` 的两幅 1920 × 1080 图像平均亮度值（YAVG）从 21.684 升至 108.275。操作者核对了 `watch` 和面板读数，确认原始取流功能通过验收。[版本验收记录](../../docs/versions/0.1.x-printer-routes.md#v014)
+
+本次实况在 ffplay 窗口打开约 18.8 秒后中断，Faber 返回 1，ffplay 返回 0。本次未确定原因，无法确认与早先诊断中的解密失败有关。间歇断流和长时间运行稳定性仍需跟踪。
+
+同日早先使用 Windows x64 原生包 `b8321ba` 复测。`inspect` 显示 `cameras/default` 为当前可用镜头，`snapshot` 和 `live` 均可用。舱灯开启时，调用方用 ffprobe 和 FFmpeg 确认单帧为 1920 × 1080，平均亮度值（YAVG）为 108.668。实况与 `watch` 并行时，两种退出顺序均已复测。
 
 早先的 `d254257` 实测中，单独取流也出现过相机连接中断。一次外接 ffplay 的实况约 113 秒后中断，Faber 返回 1，诊断已脱敏。另用临时诊断构建分别测试 TLS 1.3 和 TLS 1.2，两次读取媒体分别在约 22 秒和 38 秒时遇到 Windows 解密失败（`0x80090330`）。这两次诊断无法确定其他断连的原因。驱动不会自动降级或重连，长时间运行稳定性尚待验证。

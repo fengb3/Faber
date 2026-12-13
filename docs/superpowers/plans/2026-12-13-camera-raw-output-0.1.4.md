@@ -8,7 +8,7 @@
 
 **技术栈**　.NET 10 SDK 10.0.405 或同一 10.0 系列更高补丁、C#、SuperCli 0.2.2、Native AOT、MQTTnet、RTSPS、xUnit 和 Python 3。
 
-**状态**　任务 1 至 5 已完成并通过分项审查。任务 6 已完成本地自动化验证和 X2D 取流复测，现场对照与最终检查待完成。
+**状态**　任务 1 至 6 已通过独立审查。`ae21228` 已通过 X2D 原始取流功能验收。实况间歇断流仍待排查。
 
 **依据**　[设计稿](../specs/2026-12-13-camera-raw-output-design.md) · [系列验收](../../versions/0.1.x-printer-routes.md#v014) · [PR #7](https://github.com/fengb3/Faber/pull/7)
 
@@ -148,6 +148,6 @@ assert not marker.exists()
 - [x] 用独立解码器检查已知有效单帧只能还原一幅图像，连续流能播放。另用结构完整、内容损坏的样本区分组帧成功与外部解码失败。
 - [x] 记录原生终端拒绝直写和测试插件断管、阻塞的退出码。用回环验证 RTSP `TEARDOWN` 和连接关闭。真机分别记录 Ctrl+C、关闭接收端和写入超时的退出码及 Windows 进程的 TCP 连接数。真机未抓包，X2D 是否收到 RTSP `TEARDOWN` 和 TLS `close_notify` 尚未核实。
 - [x] 使用任务 5 的 Windows 原生包，在 Faber 自身无法找到 FFmpeg 和 ffplay 的环境里读取 X2D。由调用方独立解码开灯时的单帧和实况。并行运行 `watch`，分两轮先后中止其中一项，确认另一项继续。只保留脱敏结论。
-- [ ] 补取同一镜头关灯时的单帧，独立解码并对照开关灯画面。展示实况，请操作者核对舱灯变化和面板读数。
+- [x] 同一镜头关灯和开灯时各取一帧，独立解码并对照画面。操作者确认实况随舱灯变化，`watch` 读数与面板相符。已记录本次约 18.8 秒后发生的断流。
 - [x] 在[版本验收记录](../../versions/0.1.x-printer-routes.md#v014)中分别标注模拟、实际解码、原生包和真机结果。核对链接和版本，执行 `git diff --check`。
 - [ ] 提交 `📝 Record raw camera pipeline acceptance`，推送到 PR #7，核对最终提交的 Code quality 与发布回归。完成本地验收再处理合并，发布单独进行。
