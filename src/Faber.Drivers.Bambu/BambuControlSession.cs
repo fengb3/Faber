@@ -12,11 +12,14 @@ internal sealed class BambuControlSession(string deviceId, string accessCode)
     private readonly TaskCompletionSource baseline = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource receipt = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource readback = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource readbackFinished = new(TaskCreationOptions.RunContinuationsAsynchronously);
     // Studio uses signed decimal IDs and reserves 20000..29999 for its own commands.
     private readonly string sequenceId = RandomNumberGenerator.GetInt32(30000, int.MaxValue).ToString(CultureInfo.InvariantCulture);
     private BambuReports reports = new(deviceId);
     private BambuControlCommand? command;
     private PrinterControlResult? response;
+    private PrinterControlRequest? pending;
+    private ControlReadback? reading;
     private bool ended;
 
     internal Task Ready => baseline.Task;
@@ -44,6 +47,7 @@ internal sealed class BambuControlSession(string deviceId, string accessCode)
             baseline.TrySetResult();
             receipt.TrySetResult();
             readback.TrySetResult();
+            readbackFinished.TrySetResult();
         }
     }
 
@@ -56,9 +60,12 @@ internal sealed class BambuControlSession(string deviceId, string accessCode)
             try
             {
                 if (command is null)
-                    Merge(payload, baseline);
+                {
+                    if (Merge(payload))
+                        baseline.TrySetResult();
+                }
                 else if (response?.Outcome == "accepted")
-                    Merge(payload, readback);
+                    ReceiveReadback(payload, pending!);
                 else if (!receipt.Task.IsCompleted)
                     ReceiveReceipt(payload);
             }
@@ -70,10 +77,20 @@ internal sealed class BambuControlSession(string deviceId, string accessCode)
         }
     }
 
-    private void Merge(ReadOnlySequence<byte> payload, TaskCompletionSource completion)
+    private bool Merge(ReadOnlySequence<byte> payload) =>
+        reports.Merge(payload, DateTimeOffset.UtcNow, allowCameraOnly: false, strict: true) && reports.HasFullReport;
+
+    private void ReceiveReadback(ReadOnlySequence<byte> payload, PrinterControlRequest request)
     {
-        if (reports.Merge(payload, DateTimeOffset.UtcNow, allowCameraOnly: false, strict: true) && reports.HasFullReport)
-            completion.TrySetResult();
+        if (readbackFinished.Task.IsCompleted || !Merge(payload))
+            return;
+
+        var update = BambuControls.Readback(reports, request);
+        if (reading is null || update.Actual is not null)
+            reading = update;
+        if (request.Operation != "set" || update.Matches == true)
+            readbackFinished.TrySetResult();
+        readback.TrySetResult();
     }
 
     private void ReceiveReceipt(ReadOnlySequence<byte> payload)
@@ -92,7 +109,6 @@ internal sealed class BambuControlSession(string deviceId, string accessCode)
 
     internal async Task<PrinterControlResult> SendAsync(IMqttClient client, PrinterControlRequest request, CancellationToken token)
     {
-        ControlReadback? reading = null;
         try
         {
             Task publish;
@@ -110,6 +126,7 @@ internal sealed class BambuControlSession(string deviceId, string accessCode)
                     .WithPayload(encoded.Payload).Build();
                 token.ThrowIfCancellationRequested();
                 command = encoded;
+                pending = request;
                 publish = client.PublishAsync(message, token);
             }
 
@@ -119,11 +136,8 @@ internal sealed class BambuControlSession(string deviceId, string accessCode)
             {
                 await BambuLanReader.RequestFullReportAsync(client, deviceId, token);
                 await readback.Task.WaitAsync(token);
-                lock (gate)
-                {
-                    if (reports.HasFullReport)
-                        reading = BambuControls.Readback(reports, request);
-                }
+                // X2D can report the old value first. Reuse this subscription without sending again.
+                await readbackFinished.Task.WaitAsync(TimeSpan.FromSeconds(2), token);
             }
         }
         catch (Exception)

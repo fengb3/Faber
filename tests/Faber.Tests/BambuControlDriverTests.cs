@@ -142,7 +142,7 @@ public sealed class BambuControlDriverTests
         AssertPushAll(fresh);
         await broker.ReportAsync(Idle.Replace("off", actual, StringComparison.Ordinal), token);
 
-        var result = await operation;
+        var result = await operation.WaitAsync(TimeSpan.FromSeconds(matches ? 1 : 3), token);
         Assert.Equal("accepted", result.Outcome);
         Assert.Equal("printer", result.Source);
         Assert.Equal("ledctrl", result.Command);
@@ -151,6 +151,39 @@ public sealed class BambuControlDriverTests
         Assert.Equal(matches, result.Readback.Matches);
         Assert.NotNull(result.Readback.ObservedAt);
         Assert.Contains(matches ? "已读回目标值" : "尚未读回目标值", result.Message);
+        Assert.Equal(1, broker.ConnectCount);
+        Assert.Equal(3, broker.RequestCount);
+    }
+
+    [Theory]
+    [InlineData("match", "on", true)]
+    [InlineData("expiry", "flashing", false)]
+    [InlineData("disconnect", "flashing", false)]
+    [InlineData("cancel", "flashing", false)]
+    public async Task A_stale_first_readback_uses_the_latest_delta_without_republishing(string scenario, string mode, bool matches)
+    {
+        await using var broker = await BrokerPrinter.StartInterruptibleAsync(DeviceId, AccessCode);
+        using var deadline = new CancellationTokenSource(Limit);
+        var token = deadline.Token;
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var operation = Driver(broker).ExecuteAsync(Light, caller.Token);
+        var id = await WaitForControlAsync(broker, operation, "system", "ledctrl", token);
+        await broker.ReportAsync($$$"""{"system":{"command":"ledctrl","sequence_id":"{{{id}}}","result":"success"}}""", token);
+        AssertPushAll(await broker.ThirdRequest.Task.WaitAsync(token));
+        await broker.ReportAsync(Idle, token);
+        await Task.Delay(TimeSpan.FromMilliseconds(150), token);
+        await broker.ReportAsync($$$"""{"print":{"msg":1,"lights_report":[{"node":"chamber_light","mode":"{{{mode}}}"}]}}""", token);
+        if (scenario is "disconnect" or "cancel")
+            await Task.Delay(TimeSpan.FromMilliseconds(150), token);
+        if (scenario == "disconnect")
+            await broker.StopAsync();
+        else if (scenario == "cancel")
+            await caller.CancelAsync();
+        var result = await operation.WaitAsync(TimeSpan.FromSeconds(scenario == "expiry" ? 3 : 1), token);
+
+        Assert.Equal("accepted", result.Outcome);
+        Assert.Equal(mode, result.Readback?.Actual);
+        Assert.Equal(matches, result.Readback?.Matches);
         Assert.Equal(1, broker.ConnectCount);
         Assert.Equal(3, broker.RequestCount);
     }
@@ -184,7 +217,7 @@ public sealed class BambuControlDriverTests
         await broker.ReportAsync($$$"""{"print":{"command":"xyz_ctrl","sequence_id":"{{{id}}}","result":"success"}}""", token);
         AssertPushAll(await broker.ThirdRequest.Task.WaitAsync(token));
         await broker.ReportAsync(Idle, token);
-        var result = await operation;
+        var result = await operation.WaitAsync(TimeSpan.FromSeconds(1), token);
 
         Assert.Equal("accepted", result.Outcome);
         Assert.Contains("机旁确认", result.Message);
