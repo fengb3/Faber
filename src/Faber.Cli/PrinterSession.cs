@@ -13,6 +13,7 @@ internal sealed class BoundPrinter(IServiceProvider provider, PrinterDriverRegis
     public IPrinterDriver Driver => registration.Driver;
     public IPrinterWatchDriver? Watch => provider.GetKeyedService<IPrinterWatchDriver>(key);
     public IPrinterCameraDriver? Camera => provider.GetKeyedService<IPrinterCameraDriver>(key);
+    public IPrinterCameraStreamDriver? CameraStream => provider.GetKeyedService<IPrinterCameraStreamDriver>(key);
 }
 
 internal sealed class PrinterSession(Func<PluginServiceScope> createScope)

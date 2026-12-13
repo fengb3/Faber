@@ -20,6 +20,7 @@ internal static class PrinterApplication
         builder.Services.AddScoped<PrinterSession>();
         builder.Services.ImportService<IPrinterDriver>();
         builder.Services.ImportService<IPrinterCameraDriver>();
+        builder.Services.ImportService<IPrinterCameraStreamDriver>();
         builder.Services.ImportService<IPrinterWatchDriver>();
         return app = builder.Build();
     }
