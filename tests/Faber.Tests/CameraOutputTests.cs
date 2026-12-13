@@ -108,6 +108,8 @@ public sealed class CameraOutputTests
                 Assert.Equal(stop.Token, error.CancellationToken);
             }
             await Assert.ThrowsAsync<InvalidOperationException>(() => output.WriteAsync(Frame, true, CancellationToken.None));
+            await Task.Run(output.Dispose).WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.False(stream.CanWrite);
         }
         finally
         {

@@ -13,10 +13,15 @@ internal static class PrinterApplication
         if (args is [var group, var action] && group.Equals("printer", StringComparison.OrdinalIgnoreCase)
             && action.Equals("camera", StringComparison.OrdinalIgnoreCase))
             args = [.. args, "--help"];
-        if (args.Any(arg => arg is "--help" or "-h" or "-?"))
+        bool help = args.Any(arg => arg is "--help" or "-h" or "-?");
+        if (CameraOptionStart(args) is int start)
+        {
+            CheckCameraOutput(args, help);
+            if (!help)
+                CheckCameraOptions(args, start);
+        }
+        if (help)
             Console.SetOut(new PrinterHelpWriter(Console.Out));
-        else if (CameraOptionStart(args) is int start)
-            CheckCameraOptions(args, start);
         return args;
     }
 
@@ -40,11 +45,18 @@ internal static class PrinterApplication
             || string.Equals(action, "live", StringComparison.OrdinalIgnoreCase) ? index : null;
     }
 
+    private static void CheckCameraOutput(string[] args, bool help)
+    {
+        // SuperCli parses the format before displaying help, even when a help flag is the value.
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (args[i] == "--output" && (!help || i + 1 == args.Length || args[i + 1] is not ("json" or "markdown")))
+                throw new ArgumentException("相机输出为 H.264 二进制数据，请移除 --output 并使用管道或重定向。");
+        }
+    }
+
     private static void CheckCameraOptions(string[] args, int start)
     {
-        if (args.Contains("--output", StringComparer.Ordinal))
-            throw new ArgumentException("相机输出为 H.264 二进制数据，请移除 --output 并使用管道或重定向。");
-
         // Both named options consume a value, which may itself look like an option.
         for (int index = start; index < args.Length; index += 2)
         {

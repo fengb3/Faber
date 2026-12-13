@@ -51,7 +51,17 @@ internal sealed class BambuCameraSession(string deviceId, string printerName, bo
         }
         finally
         {
-            lock (gate) finished = true;
+            Finish();
+        }
+    }
+
+    // Close observation and collect any earlier MQTT failure under the same lock as FailAsync.
+    internal string? Finish()
+    {
+        lock (gate)
+        {
+            finished = true;
+            return failure;
         }
     }
 

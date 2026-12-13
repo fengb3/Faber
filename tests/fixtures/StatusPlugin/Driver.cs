@@ -141,6 +141,7 @@ internal sealed class StatusDriver(ICurrentPrinter current) :
     {
         token.ThrowIfCancellationRequested();
         var target = current.GetTarget("fixture/lan");
+        failCleanup = live && target.Connection.Host == "cleanup.local";
         var camera = Camera(target) ?? throw new IOException(target.Connection.Host == "unknown.local"
             ? $"暂时无法确认打印机 {target.Name} 的相机能力，请稍后重试。"
             : $"打印机 {target.Name} 不支持相机功能。");

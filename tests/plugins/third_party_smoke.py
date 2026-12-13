@@ -28,11 +28,11 @@ def verify_pipe(args, options, prefix, stop, code, message=""):
                 raise ctypes.WinError()
         flags = subprocess.CREATE_NEW_PROCESS_GROUP
 
-    started = time.monotonic()
     with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           creationflags=flags, **options) as process, ThreadPoolExecutor(1) as reader:
         try:
             actual = reader.submit(process.stdout.read, len(prefix)).result(timeout=15)
+            started = time.monotonic()
             assert actual == prefix, (args, stop, actual)
             if stop == "close":
                 process.stdout.close()
@@ -41,11 +41,13 @@ def verify_pipe(args, options, prefix, stop, code, message=""):
             # For a stalled or cancelled receiver, leave the pipe open without draining it.
             result = process.wait(timeout=30 if stop == "stall" else 10)
             if stop == "stall":
-                assert time.monotonic() - started >= 19, "Expected the 20-second frame write timeout"
+                # Allow two seconds for scheduling between the start of the write and the prefix read.
+                assert time.monotonic() - started >= 18, "Expected the 20-second frame write timeout"
             error = process.stderr.read().decode("utf-8")
             assert result == code, (args, stop, result, error)
             assert (message in error if message else not error), (args, stop, error)
             assert options["env"]["FABER_FIXTURE_KEY"] not in error
+            assert "fixture-cleanup-diagnostic" not in error
         finally:
             if process.poll() is None:
                 process.kill()
@@ -110,6 +112,10 @@ def verify_camera(cli, home, env, data, legacy):
         verify_pipe(command("large", "live"), options, key_frame(4), "cancel", 130)
         verify_pipe(command("large", "live"), options, key_frame(4), "stall", 1, "相机输出写入超时")
         data("printer", "remove", "--printerName", "large")
+        # A plugin can report a source failure during disposal if the reader closes before another call.
+        data("printer", "register", "fixture", "--printerName", "cleanup", "--host", "cleanup.local")
+        verify_pipe(command("cleanup", "live"), options, key_frame(4), "close", 1, "清理资源失败")
+        data("printer", "remove", "--printerName", "cleanup")
 
     install_media_probes(tools, options["env"], marker)
     for action in ("snapshot", "live"):

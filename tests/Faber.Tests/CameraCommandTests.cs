@@ -54,6 +54,51 @@ public sealed class CameraCommandTests : IDisposable
     }
 
     [Theory]
+    [InlineData("connected", false)]
+    [InlineData("disconnect", false)]
+    [InlineData("switch", false)]
+    [InlineData("switch", true)]
+    public async Task LiveOnlyAcceptsReaderCloseWhileSourceIsValid(string source, bool writeTimeout)
+    {
+        await using var broker = await BrokerPrinter.StartInterruptibleAsync(RtspPrinter.Serial, RtspPrinter.Code);
+        await using var rtsp = new RtspPrinter("raw");
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using var app = Build(openStream: () => BambuCameraSessionTests.Stream(broker, rtsp));
+        received.CloseAfter = 1;
+        received.BeforeClose = async () =>
+        {
+            if (source == "connected")
+                return;
+            if (source == "disconnect")
+                await broker.StopAsync();
+            else
+                await broker.ReportAsync("""{"print":{"msg":1,"ipcam":{"current_liveview":5}}}""", limit.Token);
+            // Hold the second write until the driver observes the failure and releases RTSPS.
+            await rtsp.ConnectionClosed.WaitAsync(limit.Token);
+            if (writeTimeout)
+                throw new TimeoutException();
+        };
+
+        var live = app.RunAsync(["printer", "camera", "live", "--printerName", "bench"]);
+        await broker.Request.Task.WaitAsync(limit.Token);
+        await broker.ReportAsync(BambuCameraSessionTests.Active, limit.Token);
+        rtsp.ConfirmPlay.SetResult();
+
+        if (source == "connected")
+            Assert.Equal(0, await live.WaitAsync(limit.Token));
+        else if (writeTimeout)
+            Assert.Contains("写入超时", (await Assert.ThrowsAsync<IOException>(() => live.WaitAsync(limit.Token))).Message);
+        else
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => live.WaitAsync(limit.Token));
+            Assert.Contains("驱动", error.Message);
+            Assert.DoesNotContain(RtspPrinter.Code, error.ToString());
+        }
+        Assert.NotEmpty(received.ToArray());
+        await rtsp.ConnectionClosed.WaitAsync(limit.Token);
+    }
+
+    [Theory]
     [InlineData("snapshot")]
     [InlineData("live")]
     public async Task FailureBeforeFirstFlushIsNeverNormal(string action)
@@ -148,7 +193,8 @@ public sealed class CameraCommandTests : IDisposable
         Assert.Equal(0, driver.LegacyCalls);
     }
 
-    private CliApplication Build(bool withStream = true, bool withLegacy = true, bool terminal = false)
+    private CliApplication Build(bool withStream = true, bool withLegacy = true, bool terminal = false,
+        Func<IPrinterCameraStreamDriver>? openStream = null)
     {
         var registry = new PrinterRegistry(home.FullName, null, ManagedDrivers.Create((Key, driver)));
         registry.Add("bench", "fixture", "lan", "localhost", null);
@@ -157,7 +203,9 @@ public sealed class CameraCommandTests : IDisposable
         builder.Services.AddSingleton(new DriverCatalog(new HashSet<string>(StringComparer.Ordinal) { Key }));
         builder.Services.AddSingleton<Func<CameraOutput>>(() => terminal ? CameraOutput.Open(false, 0) : new(received));
         builder.Services.AddKeyedSingleton<IPrinterDriver>(Key, driver);
-        if (withStream)
+        if (openStream is not null)
+            builder.Services.AddKeyedScoped<IPrinterCameraStreamDriver>(Key, (_, _) => openStream());
+        else if (withStream)
             builder.Services.AddKeyedSingleton<IPrinterCameraStreamDriver>(Key, driver);
         if (withLegacy)
             builder.Services.AddKeyedSingleton<IPrinterCameraDriver>(Key, driver);
@@ -174,11 +222,17 @@ public sealed class CameraCommandTests : IDisposable
     {
         public int CloseAfter { get; set; } = int.MaxValue;
 
-        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        public Func<Task>? BeforeClose { get; set; }
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
         {
             if (CloseAfter-- == 0)
+            {
+                if (BeforeClose is not null)
+                    await BeforeClose();
                 throw new IOException("断管", OperatingSystem.IsWindows() ? unchecked((int)0x8007006D) : 32);
-            return base.WriteAsync(buffer, cancellationToken);
+            }
+            await base.WriteAsync(buffer, cancellationToken);
         }
     }
 

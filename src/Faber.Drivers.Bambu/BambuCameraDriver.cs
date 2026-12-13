@@ -17,6 +17,7 @@ internal sealed class BambuCameraDriver(ICurrentPrinter current, int mqttPort, i
     private readonly CancellationTokenSource stop = new();
     private readonly Channel<TaskCompletionSource<CameraStreamFrame>> requests =
         Channel.CreateBounded<TaskCompletionSource<CameraStreamFrame>>(1);
+    private BambuCameraSession? cameraSession;
     private Task? capture;
     private Task<CameraStreamFrame>? pending;
     private string? selected;
@@ -109,13 +110,17 @@ internal sealed class BambuCameraDriver(ICurrentPrinter current, int mqttPort, i
             disposed = true;
         }
 
+        string? failure = cameraSession?.Finish();
         await stop.CancelAsync();
-        // RequestAsync propagates session failures to the caller. Teardown only waits for cleanup.
         if (capture is not null)
             await capture.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         if (pending is not null)
             await ((Task)pending).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         stop.Dispose();
+
+        // A reader can close its pipe without another NextAsync to observe a source failure.
+        if (failure is not null && pending is { IsCompletedSuccessfully: true })
+            throw new IOException(failure);
     }
 
     private async Task RunAsync(string? cameraId, bool live, CancellationToken token)
@@ -126,9 +131,9 @@ internal sealed class BambuCameraDriver(ICurrentPrinter current, int mqttPort, i
         try
         {
             var options = BambuLanReader.CreateOptions(host, deviceId, accessCode, mqttPort, roots, intermediates);
-            var source = new BambuCameraSession(deviceId, name, live);
-            await source.RunAsync(options, cameraId,
-                (id, ct) => ServeAsync(source, id, FramesAsync(host, deviceId, accessCode, intermediates, ct), ct), token);
+            cameraSession = new BambuCameraSession(deviceId, name, live);
+            await cameraSession.RunAsync(options, cameraId,
+                (id, ct) => ServeAsync(cameraSession, id, FramesAsync(host, deviceId, accessCode, intermediates, ct), ct), token);
         }
         finally
         {
