@@ -13,6 +13,9 @@ internal sealed class BoundPrinter(IServiceProvider provider, PrinterDriverRegis
     public IPrinterDriver Driver => registration.Driver;
     public IPrinterWatchDriver? Watch => provider.GetKeyedService<IPrinterWatchDriver>(key);
     public IPrinterCameraDriver? Camera => provider.GetKeyedService<IPrinterCameraDriver>(key);
+    public bool HasCameraStream => provider.GetRequiredService<IServiceProviderIsKeyedService>()
+        .IsKeyedService(typeof(IPrinterCameraStreamDriver), key);
+    public IPrinterCameraStreamDriver? CameraStream => provider.GetKeyedService<IPrinterCameraStreamDriver>(key);
 }
 
 internal sealed class PrinterSession(Func<PluginServiceScope> createScope)
@@ -27,7 +30,7 @@ internal sealed class PrinterSession(Func<PluginServiceScope> createScope)
         try
         {
             result = InvokeAsync(scope.ServiceProvider, printer, operation, token);
-            // Finish the operation before disposal. Cancellation takes precedence over cleanup errors.
+            // Finish the operation before disposal. Keep cancellation and command errors ahead of cleanup errors.
             await ((Task)result).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
         finally
@@ -44,7 +47,7 @@ internal sealed class PrinterSession(Func<PluginServiceScope> createScope)
         }
 
         token.ThrowIfCancellationRequested();
-        if (cleanupFailed) throw new InvalidOperationException("打印机驱动清理资源失败，请稍后重试。");
+        if (cleanupFailed && result.IsCompletedSuccessfully) throw new InvalidOperationException("打印机驱动清理资源失败，请稍后重试。");
         return await result;
     }
 

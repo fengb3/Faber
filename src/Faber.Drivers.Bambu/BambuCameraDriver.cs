@@ -2,42 +2,128 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography.X509Certificates;
+using System.Threading.Channels;
 using Faber.Sdk;
 
 namespace Faber.Drivers.Bambu;
 
 internal sealed class BambuCameraDriver(ICurrentPrinter current, int mqttPort, int mediaPort,
-    X509Certificate2Collection roots, Func<bool, CameraMedia> resolve, TimeProvider? clock = null) : IPrinterCameraDriver
+    X509Certificate2Collection roots, TimeProvider? clock = null)
+    : IPrinterCameraStreamDriver, IAsyncDisposable
 {
     private static readonly TimeSpan FrameTimeout = TimeSpan.FromSeconds(20);
 
+    private readonly Lock gate = new();
+    private readonly CancellationTokenSource stop = new();
+    private readonly Channel<TaskCompletionSource<CameraStreamFrame>> requests =
+        Channel.CreateBounded<TaskCompletionSource<CameraStreamFrame>>(1);
+    private BambuCameraSession? cameraSession;
+    private Task? capture;
+    private Task<CameraStreamFrame>? pending;
+    private string? selected;
+    private bool streaming;
+    private bool disposed;
+
     internal BambuCameraDriver(ICurrentPrinter current) : this(current, 8883, BambuRtspSession.DefaultPort,
-        BambuLanReader.TrustedRoots, live => live ? CameraMedia.ForLive() : CameraMedia.ForSnapshot())
+        BambuLanReader.TrustedRoots)
     {
     }
 
-    public Task<CameraSnapshot> SnapshotAsync(string? cameraId, CancellationToken token) =>
-        RunAsync(cameraId, false, async (id, frames, ct) =>
+    public Task<CameraStreamFrame> SnapshotAsync(string? cameraId, CancellationToken token) =>
+        ReadAsync(cameraId, false, token);
+
+    public Task<CameraStreamFrame> NextAsync(string? cameraId, CancellationToken token) =>
+        ReadAsync(cameraId, true, token);
+
+    private Task<CameraStreamFrame> ReadAsync(string? cameraId, bool live, CancellationToken token)
+    {
+        lock (gate)
         {
-            var media = resolve(false);
-            await using var stream = frames.GetAsyncEnumerator(ct);
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (pending is { IsCompleted: false })
+                throw new InvalidOperationException("请等待上一次相机读取完成。");
+            if (capture is not null && (!live || !streaming))
+                throw new InvalidOperationException("同一相机会话只能执行一次截图或连续读取实况。");
+            if (selected is not null && cameraId is not null && cameraId != selected)
+                throw new InvalidOperationException("实况期间不能更换镜头，请重新开始取流。");
+
+            pending = RequestAsync(cameraId, live, token);
+            return pending;
+        }
+    }
+
+    private async Task<CameraStreamFrame> RequestAsync(string? cameraId, bool live, CancellationToken token)
+    {
+        // The plugin supplies a new token for each call. Only cancellation while reading ends the session.
+        await using var registration = token.Register(stop.Cancel);
+        token.ThrowIfCancellationRequested();
+        if (capture is null)
+        {
+            streaming = live;
+            capture = RunAsync(cameraId, live, stop.Token);
+        }
+
+        var response = new TaskCompletionSource<CameraStreamFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!capture.IsCompleted)
+            await requests.Writer.WriteAsync(response, token);
+        try
+        {
+            // The capture task retains any terminal source error, including one received between calls.
+            if (!live || await Task.WhenAny(response.Task, capture) == capture)
+                await capture;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(token);
+        }
+
+        token.ThrowIfCancellationRequested();
+        var frame = await response.Task;
+        selected = frame.CameraId;
+        return frame;
+    }
+
+    private async Task ServeAsync(BambuCameraSession source, string id,
+        IAsyncEnumerable<VideoFrame> frames, CancellationToken token)
+    {
+        await using var stream = frames.GetAsyncEnumerator(token);
+        do
+        {
+            // Keep MQTT active but do not read ahead while the consumer is writing a frame.
+            var response = await requests.Reader.ReadAsync(token);
             if (!await stream.MoveNextAsync())
-                throw new IOException("未收到相机关键帧。");
+                throw new IOException("未收到完整相机画面。");
             var frame = stream.Current;
-            var jpeg = await media.DecodeAsync(frame, ct);
-            return new CameraSnapshot(id, frame.ReceivedAt.ToString("O", CultureInfo.InvariantCulture),
-                Convert.ToBase64String(jpeg));
-        }, token);
+            var result = new CameraStreamFrame(id, frame.ReceivedAt.ToString("O", CultureInfo.InvariantCulture),
+                "h264-annex-b", frame.IsKeyFrame, Convert.ToBase64String(frame.Data));
+            source.Deliver(response, result, token);
+        }
+        while (streaming);
+    }
 
-    public Task LiveAsync(string? cameraId, CancellationToken token) =>
-        RunAsync(cameraId, true, async (_, frames, ct) =>
+    public async ValueTask DisposeAsync()
+    {
+        lock (gate)
         {
-            await resolve(true).PlayAsync(frames, ct);
-            return 0;
-        }, token);
+            if (disposed)
+                return;
+            disposed = true;
+        }
 
-    private async Task<T> RunAsync<T>(string? cameraId, bool live,
-        Func<string, IAsyncEnumerable<VideoFrame>, CancellationToken, Task<T>> action, CancellationToken token)
+        string? failure = cameraSession?.Finish();
+        await stop.CancelAsync();
+        if (capture is not null)
+            await capture.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        if (pending is not null)
+            await ((Task)pending).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        stop.Dispose();
+
+        // A reader can close its pipe without another NextAsync to observe a source failure.
+        if (failure is not null && pending is { IsCompletedSuccessfully: true })
+            throw new IOException(failure);
+    }
+
+    private async Task RunAsync(string? cameraId, bool live, CancellationToken token)
     {
         var (host, deviceId, accessCode) = BambuLanDriver.Bind(current, token);
         var name = current.GetTarget(BambuLanDriver.DriverKey).Name;
@@ -45,9 +131,9 @@ internal sealed class BambuCameraDriver(ICurrentPrinter current, int mqttPort, i
         try
         {
             var options = BambuLanReader.CreateOptions(host, deviceId, accessCode, mqttPort, roots, intermediates);
-            var session = new BambuCameraSession(deviceId, name, live);
-            return await session.RunAsync(options, cameraId,
-                (id, ct) => action(id, FramesAsync(host, deviceId, accessCode, intermediates, ct), ct), token);
+            cameraSession = new BambuCameraSession(deviceId, name, live);
+            await cameraSession.RunAsync(options, cameraId,
+                (id, ct) => ServeAsync(cameraSession, id, FramesAsync(host, deviceId, accessCode, intermediates, ct), ct), token);
         }
         finally
         {
@@ -69,9 +155,12 @@ internal sealed class BambuCameraDriver(ICurrentPrinter current, int mqttPort, i
             var packet = await WithinDeadlineAsync(session.ReadRtpAsync, deadline.Token, token);
             if (frames.Push(packet.Data, packet.ReceivedAt) is not { } frame)
                 continue;
-            timeout.CancelAfter(FrameTimeout);
+            timeout.CancelAfter(Timeout.InfiniteTimeSpan);
             token.ThrowIfCancellationRequested();
+            session.SetConsumerPaused(true);
             yield return frame;
+            session.SetConsumerPaused(false);
+            timeout.CancelAfter(FrameTimeout);
         }
         token.ThrowIfCancellationRequested();
     }

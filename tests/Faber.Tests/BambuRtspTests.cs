@@ -129,7 +129,7 @@ public sealed class BambuRtspTests
             Assert.Equal(i + 2, packet.Data[3]);
             Assert.Equal(clock.GetUtcNow(), packet.ReceivedAt);
         }
-        await server.KeepAlive.Task.WaitAsync(deadline.Token);
+        await server.WaitForKeepAliveAsync(deadline.Token);
         await session.DisposeAsync();
         await server.Teardown.Task.WaitAsync(deadline.Token);
     }
@@ -165,12 +165,32 @@ public sealed class BambuRtspTests
         await using var session = await OpenAsync(server, deadline.Token, clock);
         var read = session.ReadRtpAsync(deadline.Token);
         clock.Advance(TimeSpan.FromSeconds(3));
-        await server.KeepAlive.Task.WaitAsync(deadline.Token);
+        await server.WaitForKeepAliveAsync(deadline.Token);
         clock.Advance(TimeSpan.FromSeconds(3));
 
         var error = await Assert.ThrowsAsync<IOException>(() => read);
         Assert.Contains("断开", error.Message);
         AssertRedacted(error);
+    }
+
+    [Fact]
+    public async Task Resumed_reader_still_detects_an_unresponsive_peer()
+    {
+        using var deadline = new CancellationTokenSource(Limit);
+        await using var server = new RtspPrinter("missed-keepalive");
+        var clock = new RtspClock();
+        await using var session = await OpenAsync(server, deadline.Token, clock);
+        session.SetConsumerPaused(true);
+        clock.Advance(TimeSpan.FromSeconds(3));
+        await server.WaitForKeepAliveAsync(deadline.Token);
+
+        session.SetConsumerPaused(false);
+        var read = session.ReadRtpAsync(deadline.Token);
+        clock.Advance(TimeSpan.FromSeconds(3));
+        await server.WaitForKeepAliveAsync(deadline.Token);
+        clock.Advance(TimeSpan.FromSeconds(3));
+        var error = await Assert.ThrowsAsync<IOException>(() => read);
+        Assert.Contains("断开", error.Message);
     }
 
     [Fact]

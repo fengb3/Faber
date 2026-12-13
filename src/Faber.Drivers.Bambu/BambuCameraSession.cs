@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using Faber.Sdk;
 using MQTTnet;
 
 namespace Faber.Drivers.Bambu;
@@ -15,8 +16,8 @@ internal sealed class BambuCameraSession(string deviceId, string printerName, bo
     private bool finished;
 
     [SuppressMessage("Usage", "MA0054", Justification = "Only expose the verified source failure, without transport details.")]
-    internal async Task<T> RunAsync<T>(MqttClientOptions options, string? requested,
-        Func<string, CancellationToken, Task<T>> capture, CancellationToken token)
+    internal async Task RunAsync(MqttClientOptions options, string? requested,
+        Func<string, CancellationToken, Task> capture, CancellationToken token)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
         using var client = new MqttClientFactory().CreateMqttClient();
@@ -35,14 +36,13 @@ internal sealed class BambuCameraSession(string deviceId, string printerName, bo
                 selected = id;
             }
 
-            var result = await capture(id, lifetime.Token);
+            await capture(id, lifetime.Token);
             lock (gate)
             {
                 lifetime.Token.ThrowIfCancellationRequested();
                 reports.Cameras.Select(id, live, printerName);
                 finished = true;
             }
-            return result;
         }
         catch (Exception) when (lifetime.IsCancellationRequested)
         {
@@ -51,7 +51,27 @@ internal sealed class BambuCameraSession(string deviceId, string printerName, bo
         }
         finally
         {
-            lock (gate) finished = true;
+            Finish();
+        }
+    }
+
+    // Close observation and collect any earlier MQTT failure under the same lock as FailAsync.
+    internal string? Finish()
+    {
+        lock (gate)
+        {
+            finished = true;
+            return failure;
+        }
+    }
+
+    internal void Deliver(TaskCompletionSource<CameraStreamFrame> response, CameraStreamFrame frame, CancellationToken token)
+    {
+        lock (gate)
+        {
+            token.ThrowIfCancellationRequested();
+            reports.Cameras.Select(frame.CameraId, live, printerName);
+            response.SetResult(frame);
         }
     }
 

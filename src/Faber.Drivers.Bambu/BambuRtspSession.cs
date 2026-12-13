@@ -25,7 +25,13 @@ internal sealed class BambuRtspSession : IAsyncDisposable
     private RtspDigest? digest;
     private string? session;
     private int sequence;
-    private int pendingKeepAlive;
+    private readonly Lock probeGate = new();
+    private int firstProbe;
+    private int lastProbe;
+    private bool consumerPaused;
+    private long stateSince;
+    private TimeSpan replyBudget;
+    private TimeSpan probeInterval;
     private int disposed;
     private byte rtp;
     private byte rtcp;
@@ -119,9 +125,9 @@ internal sealed class BambuRtspSession : IAsyncDisposable
             throw new InvalidDataException("打印机相机会话标识无效。");
         session = id;
         (rtp, rtcp) = setup.GetChannels();
-        var interval = setup.GetKeepAliveInterval();
+        probeInterval = setup.GetKeepAliveInterval();
         await RequestAsync("PLAY", source, "Range: npt=0.000-\r\n", accessCode, token);
-        keepAlive = KeepAliveAsync(interval, stopped.Token);
+        keepAlive = KeepAliveAsync(stopped.Token);
     }
 
     private async Task<RtspResponse> RequestAsync(
@@ -217,22 +223,63 @@ internal sealed class BambuRtspSession : IAsyncDisposable
         }
     }
 
+    internal void SetConsumerPaused(bool paused)
+    {
+        lock (probeGate)
+        {
+            var now = clock.GetTimestamp();
+            if (paused && !consumerPaused && firstProbe != 0)
+                replyBudget -= clock.GetElapsedTime(stateSince, now);
+            consumerPaused = paused;
+            stateSince = now;
+        }
+    }
+
+    private bool BeginKeepAlive()
+    {
+        lock (probeGate)
+        {
+            // Only GET_PARAMETER advances CSeq during PLAY. An arbitrary number of valid
+            // replies can follow queued video, so record the contiguous range in constant space.
+            var now = clock.GetTimestamp();
+            var elapsed = clock.GetElapsedTime(stateSince, now);
+            if (sequence == int.MaxValue || (consumerPaused && elapsed > Timeout))
+                return false;
+            if (firstProbe == 0)
+            {
+                firstProbe = sequence + 1;
+                // A paused reader gets an extra interval to drain replies upon resuming.
+                replyBudget = consumerPaused ? 2 * probeInterval : probeInterval;
+                if (!consumerPaused)
+                    stateSince = now;
+            }
+            else if (replyBudget <= (consumerPaused ? TimeSpan.Zero : elapsed))
+                return false;
+            lastProbe = sequence + 1;
+            return true;
+        }
+    }
+
     private void AcceptKeepAlive(RtspResponse response)
     {
-        var expected = Volatile.Read(ref pendingKeepAlive);
-        if (expected == 0)
-            throw new InvalidDataException("打印机相机返回了意外的保活响应。");
-        response.CheckSequence(expected);
-        response.CheckStatus("GET_PARAMETER", session);
-        Volatile.Write(ref pendingKeepAlive, 0);
+        lock (probeGate)
+        {
+            if (firstProbe == 0)
+                throw new InvalidDataException("打印机相机返回了意外的保活响应。");
+            response.CheckSequence(firstProbe);
+            response.CheckStatus("GET_PARAMETER", session);
+            firstProbe = firstProbe == lastProbe ? 0 : firstProbe + 1;
+            replyBudget = probeInterval;
+            stateSince = clock.GetTimestamp();
+        }
     }
 
     private static Task<bool> NextTickAsync(PeriodicTimer timer, CancellationToken token) =>
         timer.WaitForNextTickAsync(token).AsTask();
 
-    private async Task KeepAliveAsync(TimeSpan interval, CancellationToken token)
+    private async Task KeepAliveAsync(CancellationToken token)
     {
-        using var timer = new PeriodicTimer(interval, clock);
+        using var timer = new PeriodicTimer(probeInterval, clock);
         // Some printers stop sending RTP without RTCP feedback even with a live RTSP session.
         using var feedback = new PeriodicTimer(TimeSpan.FromSeconds(2), clock);
         try
@@ -251,7 +298,7 @@ internal sealed class BambuRtspSession : IAsyncDisposable
                     report = NextTickAsync(feedback, token);
                     continue;
                 }
-                if (Interlocked.CompareExchange(ref pendingKeepAlive, sequence + 1, 0) != 0)
+                if (!BeginKeepAlive())
                     break;
                 await WriteAsync("GET_PARAMETER", source, "Content-Length: 0\r\n", token);
                 ping = NextTickAsync(timer, token);
@@ -272,17 +319,35 @@ internal sealed class BambuRtspSession : IAsyncDisposable
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0)
             return;
-        await stopped.CancelAsync();
-        await keepAlive;
-        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(1));
         try
         {
+            await stopped.CancelAsync();
+            await keepAlive;
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(1));
             if (session != null)
                 await WriteAsync("TEARDOWN", source, "", limit.Token);
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException)
         {
             // The device may have closed the connection already.
+        }
+        finally
+        {
+            await CloseTransportAsync();
+        }
+    }
+
+    private async Task CloseTransportAsync()
+    {
+        try
+        {
+            // TEARDOWN ends the RTSP session. Also notify the TLS peer even after a cancelled read.
+            if (stream is { IsAuthenticated: true })
+                await stream.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(1), CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or OperationCanceledException or TimeoutException)
+        {
+            // A disconnected or unresponsive peer may not finish TLS shutdown.
         }
         finally
         {

@@ -1,6 +1,6 @@
 # Faber.Sdk
 
-Faber.Sdk 0.1.3 提供 Faber 打印机驱动的公共接口和组件类型。驱动插件同时引用 `SuperCli.PluginSdk` 0.2.2，按宿主的运行时标识（RID）发布为 Native AOT 原生库。
+Faber.Sdk 0.1.4 提供 Faber 打印机驱动的公共接口和组件类型。驱动插件同时引用 `SuperCli.PluginSdk` 0.2.2，按宿主的运行时标识（RID）发布为 Native AOT 原生库。
 
 实现 `IPrinterDriver`，通过 `CheckConnection` 离线校验登记参数，通过 `ReadAsync` 返回一次观测。在插件服务注册入口导入 `ICurrentPrinter`，将驱动以 `driver/via` 为 key 导出。品牌命令和驱动服务可以解析同一个 scoped 协议客户端。在实际查询时以该 key 调用 `GetTarget`，需要凭据时再调用 `ReadCredential`。
 
@@ -35,12 +35,31 @@ PrinterObservation observation = snapshot.Build();
 
 `PrinterObservation` 增加发现字段后，服务指纹已更新。为 0.1.2 宿主重新发布各 RID 的原生库和清单，并整体替换旧插件。
 
-## 0.1.3 可选服务
+## 持续监看与镜头发现
 
-镜头发现沿用 `ReadAsync`，详查 `cameras` 时在 `printer` 下添加 `cameras/<标识>` 实体和 `FaberComponents.Camera`。确认没有相机时省略发现项，单查返回空的完整范围。证据不足使用 `partial`，未实现查询使用 `unsupported`。
+从 0.1.3 起，可在导出 `IPrinterDriver` 的同一清单用相同键导出 `IPrinterWatchDriver`，在同一作用域串行返回初始观测和后续变化，范围为 `status`、`temperatures`、`errors`。未实现持续监看时，宿主轮询 `ReadAsync`，一次请求这三个范围，未支持的范围要逐项标为 `unsupported`。
 
-可以在导出 `IPrinterDriver` 的同一清单用相同键导出 `IPrinterWatchDriver` 或 `IPrinterCameraDriver`。前者在同一作用域串行返回初始观测和后续变化，范围为 `status`、`temperatures`、`errors`。后者按完整镜头实体 ID 截图或播放，传入 `null` 时由驱动选择。驱动应在本次操作中重新核实能力，禁止回退到用户没有选择的其他镜头。
+镜头发现沿用 `ReadAsync`。已确认存在相机时，在发现结果中列出 `cameras`，详查时在 `printer` 下添加 `cameras/<标识>` 实体和 `FaberComponents.Camera`。确认没有相机时省略发现项，单查返回空的完整范围。证据不足使用 `partial`，未实现查询使用 `unsupported`。仅支持查询的驱动仍可返回镜头详情，将两个操作字段均设为 `false` 并说明原因。
 
-未实现持续监看时，宿主轮询 `ReadAsync`，一次请求 `status`、`temperatures`、`errors`，未支持的范围要逐项标为 `unsupported`。持续会话需要释放连接时，先用 `AddScoped` 注册实现，再通过 `ExportScoped` 从相同作用域解析该实例。
+## 0.1.4 相机原始数据
 
-相机驱动的 `SnapshotAsync` 返回 `CameraSnapshot`，包含实际镜头的完整 ID、带偏移量的 `DateTimeOffset` 往返格式时间和 Base64 JPEG（解码后最多 8 MiB）。宿主负责写文件。`LiveAsync` 在播放器关闭后完成。仅支持查询的驱动仍可返回镜头详情，两个操作字段均设为 `false` 并说明原因。
+0.1.3 的 `IPrinterCameraDriver` 约定返回 JPEG 或启动播放器。该接口保留兼容性，0.1.4 宿主只调用 `IPrinterCameraStreamDriver`。缺少新服务时，宿主仍可查询镜头，详情中会禁用原先允许的操作并提示更新驱动。已有禁用原因会保留。
+
+在 `SuperCli.PluginServices.Configure` 中用同一个 `driver/via` 键导出基础服务和流服务。以下示例假定 `AcmeDriver` 实现了两个接口，也可以为相机单独注册作用域服务。
+
+```csharp
+services.ImportService<ICurrentPrinter>();
+services.AddScoped<AcmeDriver>();
+services.ExportScoped<IPrinterDriver>(
+    sp => sp.GetRequiredService<AcmeDriver>(), key: "acme/lan");
+services.ExportScoped<IPrinterCameraStreamDriver>(
+    sp => sp.GetRequiredService<AcmeDriver>(), key: "acme/lan");
+```
+
+- `SnapshotAsync(string? cameraId, CancellationToken token)` 返回本次请求新采集的一个完整关键帧。交付前复核来源。
+- `NextAsync(string? cameraId, CancellationToken token)` 每次返回一个实况帧。宿主在同一作用域串行调用，首次请求固定镜头，后续传入首帧返回的完整 ID。第一帧及丢包恢复后的第一帧均需包含 SPS、PPS 和完整 IDR 图像。
+- 两个方法均返回 `Task<CameraStreamFrame>`。ID 为 `null` 时由驱动选择，指定了 ID 就只能使用该镜头。每次操作都要核验设备身份、当前来源及对应的操作权限，不能依赖此前的查询结果。
+
+`CameraStreamFrame` 携带实际镜头的完整 ID、带偏移量的 `DateTimeOffset` 往返格式时间（`"O"`）、格式 `h264-annex-b`、关键帧标志和 `DataBase64`。每次只传一个 Annex B 访问单元，原始数据最多 8 MiB。Base64 仅用于插件传输，宿主校验结构并将原始字节写到标准输出。驱动无需解码、保存文件或启动外部程序。
+
+握手至首帧、随后每次等候完整帧和宿主每帧写入各限 20 秒。宿主写完一帧才会再次读取。此间驱动应继续监测来源，避免无限缓存。来源失效后立即停止接收并丢弃未交付的帧，下一次读取报告错误。即使来源恢复也不要自动重连。响应取消令牌，作用域释放时关闭连接并等待后台任务结束。

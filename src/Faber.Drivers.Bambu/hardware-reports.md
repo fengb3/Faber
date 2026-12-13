@@ -57,3 +57,13 @@ python -B scripts/import_bambu_models.py "path/to/BambuStudio/resources/printers
 - 本机取流使用 TCP 322、TLS、RTSP Digest 和 H.264 交错传输。设备的 `Content-Base` 省略了 RTSPS 标准端口，驱动保持已登记主机和原 TLS 连接。旧式挑战未声明算法时省略响应中的算法字段，兼容[只解析带引号参数的 live555 实现](https://github.com/rgaufman/live555/blob/master/liveMedia/RTSPServer.cpp#L1003-L1055)。保活和 RTCP 接收报告参考[公开客户端实现](https://github.com/ClusterM/open-bamboo-networking/blob/master/stubs/rtsp_client.cpp#L1-L22)，未在真机上单独禁用保活做对比。
 - 操作者用机身面板打开舱灯后，`c0cec70` 读到 `lights/chamber_light` 从 `off` 变为 `on`，截图和实况都变亮了。面板核对使用 `watch` 的 `nozzle-0`、`nozzle-1` 和 `bed` 温度。两个喷嘴均为 18 °C 时，热床为 17 °C。
 - 实况关闭、编号冲突和切换镜头由回环模拟。真机出现过一次媒体连接中断和一次状态连接中断，重试及并行复测成功。打印过程中真机持续上报两条 HMS。解除、重复与再次出现用模拟报告核对。详见[版本验收记录](../../docs/versions/0.1.x-printer-routes.md#v013)。
+
+## 0.1.4 X2D 原始取流
+
+2026-12-13，Windows x64 原生包 `ae21228`，一台 X2D。操作者在机身打开舱灯，`inspect` 前后读到 `off` 和 `on`，外接 ffplay 的画面同步变亮。同一 `cameras/default` 的两幅 1920 × 1080 图像平均亮度值（YAVG）从 21.684 升至 108.275。操作者核对了 `watch` 和面板读数，确认原始取流功能通过验收。[版本验收记录](../../docs/versions/0.1.x-printer-routes.md#v014)
+
+从启动外接播放器起约 18.8 秒，实况中断，Faber 返回 1，ffplay 返回 0。本次未确定原因，无法确认与早先诊断中的解密失败有关。间歇断流和长时间运行稳定性仍需跟踪。
+
+同日早先使用 Windows x64 原生包 `b8321ba` 复测。`inspect` 显示 `cameras/default` 为当前可用镜头，`snapshot` 和 `live` 均可用。舱灯开启时，调用方用 ffprobe 和 FFmpeg 确认单帧为 1920 × 1080，平均亮度值（YAVG）为 108.668。实况与 `watch` 并行时，两种退出顺序均已复测。
+
+早先的 `d254257` 实测中，单独取流也出现过相机连接中断。一次外接 ffplay 的实况约 113 秒后中断，Faber 返回 1，诊断已脱敏。另用临时诊断构建分别测试 TLS 1.3 和 TLS 1.2，两次读取媒体分别在约 22 秒和 38 秒时遇到 Windows 解密失败（`0x80090330`）。这两次诊断无法确定其他断连的原因。驱动不会自动降级或重连，长时间运行稳定性尚待验证。

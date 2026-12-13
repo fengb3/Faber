@@ -22,19 +22,23 @@ internal sealed class RtspPrinter : IAsyncDisposable
     private readonly X509Certificate2 certificate;
     private readonly CancellationTokenSource stop = new();
     private readonly Task serve;
+    private readonly SemaphoreSlim probes = new(0);
+    private int probeCount;
     private int nonceCount;
     private uint? receiver;
     private uint reportCount;
 
     public X509Certificate2 Root { get; } = BrokerPrinter.CreateRoot();
     public int Port { get; }
+    // With unread packets the peer can reset TCP before we see its best-effort TEARDOWN.
+    public Task ConnectionClosed => serve;
     public int AuthenticatedDescribeCount { get; private set; }
     public bool SentSecret { get; private set; }
     public TaskCompletionSource RequestReceived { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource EarlyPacket { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource ConfirmPlay { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource Disconnect { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    public TaskCompletionSource KeepAlive { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public Task WaitForKeepAliveAsync(CancellationToken token) => probes.WaitAsync(token);
     public TaskCompletionSource Teardown { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public RtspPrinter(string scenario = "", X509Certificate2? issuer = null)
@@ -74,6 +78,12 @@ internal sealed class RtspPrinter : IAsyncDisposable
                 token.ThrowIfCancellationRequested();
                 RequestReceived.TrySetResult();
                 await ReplyAsync(stream, request, headers, token);
+                if (scenario == "raw" && request.StartsWith("TEARDOWN ", StringComparison.Ordinal))
+                {
+                    // Confirm TLS shutdown independently of the RTSP TEARDOWN request.
+                    await stream.CopyToAsync(Stream.Null, token);
+                    return;
+                }
                 if (request.StartsWith("PLAY ", StringComparison.Ordinal) && scenario == "disconnect")
                 {
                     // Wait until PLAY reached the client, then interrupt the active read explicitly.
@@ -176,7 +186,7 @@ internal sealed class RtspPrinter : IAsyncDisposable
                 var channels = scenario == "bad-channels" ? "4-4" : "4-5";
                 var timeout = scenario switch
                 {
-                    "keepalive" or "missed-keepalive" => 6,
+                    "keepalive" or "missed-keepalive" or "raw-keepalive" or "raw-skipped-keepalive" or "raw-backlog" => 6,
                     "rtcp" => 8,
                     _ => 60,
                 };
@@ -189,12 +199,7 @@ internal sealed class RtspPrinter : IAsyncDisposable
                 break;
             case "GET_PARAMETER":
                 Assert.Equal("test-session", headers["Session"]);
-                KeepAlive.TrySetResult();
-                if (scenario == "missed-keepalive")
-                    return;
-                await SendAsync(stream, reply + session + "Content-Length: 2\r\n\r\nok", token);
-                if (scenario != "rtcp")
-                    await PacketAsync(stream, 4, SecondPacket, token);
+                await ReplyToKeepAliveAsync(stream, reply + session, token);
                 break;
             case "TEARDOWN":
                 Assert.Equal("test-session", headers["Session"]);
@@ -204,6 +209,34 @@ internal sealed class RtspPrinter : IAsyncDisposable
                 Assert.Fail("Unexpected RTSP method.");
                 break;
         }
+    }
+
+    private async Task ReplyToKeepAliveAsync(SslStream stream, string reply, CancellationToken token)
+    {
+        bool first = ++probeCount == 1;
+        probes.Release();
+        if (scenario == "missed-keepalive" || (first && scenario == "raw-skipped-keepalive"))
+            return;
+        if (first && scenario == "raw-backlog")
+        {
+            for (byte frame = 2; frame <= 4; frame++)
+                await SendDeltaAsync(stream, frame, token);
+        }
+        await SendAsync(stream, reply + "Content-Length: 2\r\n\r\nok", token);
+        if (scenario == "raw-backlog")
+        {
+            if (probeCount == 9)
+                await SendDeltaAsync(stream, 5, token);
+        }
+        else if (scenario != "rtcp" && !(first && scenario == "raw-keepalive"))
+            await PacketAsync(stream, 4, SecondPacket, token);
+    }
+
+    private static Task SendDeltaAsync(SslStream stream, byte frame, CancellationToken token)
+    {
+        var packet = (byte[])SecondPacket.Clone();
+        packet[3] = packet[7] = packet[^1] = frame;
+        return PacketAsync(stream, 4, packet, token);
     }
 
     private string Describe(string reply, string sequence)
@@ -245,10 +278,11 @@ internal sealed class RtspPrinter : IAsyncDisposable
             for (var i = 0; i < 129; i++)
                 await PacketAsync(stream, 4, data, token);
         }
-        if (scenario is "auth" or "legacy" or "no-params" or "rejected-play")
+        if (scenario is "raw" or "raw-keepalive" or "raw-skipped-keepalive" or "raw-backlog" or "auth" or "legacy" or "no-params" or "rejected-play")
         {
             await PacketAsync(stream, 5, [128, 200, 0, 0], token);
-            await PacketAsync(stream, 4, FirstPacket, token);
+            // A first IDR slice starts with first_mb_in_slice = 0.
+            await PacketAsync(stream, 4, scenario.StartsWith("raw", StringComparison.Ordinal) ? [.. FirstPacket[..^1], 0x88] : FirstPacket, token);
             EarlyPacket.SetResult();
             if (scenario != "rejected-play")
                 await ConfirmPlay.Task.WaitAsync(token);
@@ -260,7 +294,7 @@ internal sealed class RtspPrinter : IAsyncDisposable
         await SendAsync(stream, reply + $"Session: {session}\r\n\r\n", token);
         if (scenario == "rtcp")
             await PacketAsync(stream, 4, FirstPacket, token);
-        if (scenario is "auth" or "legacy" or "no-params")
+        if (scenario is "raw" or "auth" or "legacy" or "no-params")
         {
             await PacketAsync(stream, 5, [128, 200, 0, 0], token);
             await PacketAsync(stream, 4, SecondPacket, token);
@@ -315,6 +349,7 @@ internal sealed class RtspPrinter : IAsyncDisposable
         }
         finally
         {
+            probes.Dispose();
             stop.Dispose();
             certificate.Dispose();
             Root.Dispose();
@@ -329,6 +364,7 @@ internal sealed class RtspClock : TimeProvider
     private long ticks;
     private int mediaReads;
 
+    public Action? OnFeedbackTimerDisposed { get; init; }
     public TaskCompletionSource ReadingMedia { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public override long TimestampFrequency => TimeSpan.TicksPerSecond;
     public TaskCompletionSource FirstVideoArrival { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -344,7 +380,7 @@ internal sealed class RtspClock : TimeProvider
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {
-        var timer = new ClockTimer(callback, state);
+        var timer = new ClockTimer(callback, state, period == TimeSpan.FromSeconds(2) ? OnFeedbackTimerDisposed : null);
         timer.Change(dueTime, period);
         lock (gate)
         {
@@ -367,9 +403,10 @@ internal sealed class RtspClock : TimeProvider
             timer.Advance(elapsed);
     }
 
-    private sealed class ClockTimer(TimerCallback callback, object? state) : ITimer
+    private sealed class ClockTimer(TimerCallback callback, object? state, Action? onDispose) : ITimer
     {
         private readonly Lock gate = new();
+        private Action? disposeCallback = onDispose;
         private TimeSpan remaining;
         private TimeSpan interval;
 
@@ -394,7 +431,11 @@ internal sealed class RtspClock : TimeProvider
             return true;
         }
 
-        public void Dispose() => Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        public void Dispose()
+        {
+            Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            Interlocked.Exchange(ref disposeCallback, null)?.Invoke();
+        }
 
         public ValueTask DisposeAsync()
         {

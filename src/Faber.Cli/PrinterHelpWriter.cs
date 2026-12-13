@@ -18,6 +18,12 @@ internal sealed class PrinterHelpWriter(TextWriter output) : TextWriter
             // Standalone help uses the parameter name as its placeholder, merged plugin help uses its type.
             value = value.Replace("\n  --printername <printername>", "\n  --printerName <printerName>", StringComparison.Ordinal)
                 .Replace("\n  --printername <", "\n  --printerName <", StringComparison.Ordinal);
+            if (value.Contains("\n  printer camera snapshot [options]", StringComparison.Ordinal)
+                || value.Contains("\n  printer camera live [options]", StringComparison.Ordinal))
+            {
+                value = string.Join('\n', value.Split('\n')
+                    .Where(line => !line.StartsWith("  --output ", StringComparison.Ordinal)));
+            }
         }
         output.WriteLine(value);
     }

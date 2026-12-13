@@ -10,6 +10,7 @@ internal sealed record DriverCatalog(IReadOnlySet<string> Keys)
 
     private const string WatchContract = "Faber.Sdk::Faber.Sdk.IPrinterWatchDriver";
     private const string CameraContract = "Faber.Sdk::Faber.Sdk.IPrinterCameraDriver";
+    private const string CameraStreamContract = "Faber.Sdk::Faber.Sdk.IPrinterCameraStreamDriver";
 
     internal static string? UserPlugins(string? home, string profile)
     {
@@ -60,7 +61,7 @@ internal sealed record DriverCatalog(IReadOnlySet<string> Keys)
         foreach (var export in exports.EnumerateArray())
         {
             var contract = export.GetProperty("contractId").GetString();
-            if (contract is not (DriverContract or WatchContract or CameraContract)) continue;
+            if (contract is not (DriverContract or WatchContract or CameraContract or CameraStreamContract)) continue;
             string? key = export.TryGetProperty("key", out var field) ? field.GetString() : null;
             if (key is null || key.Split('/') is not [{ Length: > 0 }, { Length: > 0 }]
                 || !string.Equals(key, key.ToLowerInvariant(), StringComparison.Ordinal) || key.Any(char.IsWhiteSpace))

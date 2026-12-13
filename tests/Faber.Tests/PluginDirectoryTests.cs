@@ -15,8 +15,10 @@ public sealed class PluginDirectoryTests
 
     [Theory]
     [InlineData("IPrinterCameraDriver", "foreign/lan", false)]
+    [InlineData("IPrinterCameraStreamDriver", "foreign/lan", false)]
     [InlineData("IPrinterWatchDriver", "foreign/lan", false)]
     [InlineData("IPrinterCameraDriver", "fixture/lan", true)]
+    [InlineData("IPrinterCameraStreamDriver", "fixture/lan", true)]
     public void RejectsForeignOrDuplicateCapability(string contract, string key, bool duplicate)
     {
         var capability = $$$"""{"contractId":"Faber.Sdk::Faber.Sdk.{{{contract}}}","key":"{{{key}}}"}""";
@@ -33,6 +35,7 @@ public sealed class PluginDirectoryTests
     {
         using var json = JsonDocument.Parse("""
             [{"contractId":"Faber.Sdk::Faber.Sdk.IPrinterCameraDriver","key":"fixture/lan"},
+             {"contractId":"Faber.Sdk::Faber.Sdk.IPrinterCameraStreamDriver","key":"fixture/lan"},
              {"contractId":"Faber.Sdk::Faber.Sdk.IPrinterWatchDriver","key":"fixture/lan"},
              {"contractId":"Faber.Sdk::Faber.Sdk.IPrinterDriver","key":"fixture/lan"}]
             """);

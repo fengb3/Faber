@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,7 +29,7 @@ def current_rid():
     return f"{system}-{arch}"
 
 
-def publish_test_driver(rid, feed, version, temp):
+def publish_test_drivers(rid, feed, version, temp):
     # Only the SDK under test comes from the release feed. The native host and both
     # official drivers restored the fixture's upstream dependencies on this machine.
     result = subprocess.check_output(["dotnet", "nuget", "locals", "global-packages", "--list",
@@ -43,17 +44,32 @@ def publish_test_driver(rid, feed, version, temp):
         ET.SubElement(ET.SubElement(mapping, "packageSource", key=key), "package", pattern=pattern)
     config_path = temp / "author.config"
     ET.ElementTree(config).write(config_path, encoding="utf-8", xml_declaration=True)
-    fixture = temp / "status-plugin"
     cache = temp / "author-cache"
-    run("dotnet", "publish", ROOT / "tests/fixtures/StatusPlugin", "-c", "Release", "-r", rid,
-        f"-p:FaberSdkPackageVersion={version}", f"-p:RestoreConfigFile={config_path}",
-        "--artifacts-path", temp / "fixture-build", "-o", fixture,
-        env={**os.environ, "NUGET_PACKAGES": str(cache)})
+    # Both variants consume this SDK. Only the set of services exported by the driver changes.
+    for variant in ("stream", "legacy"):
+        run("dotnet", "publish", ROOT / "tests/fixtures/StatusPlugin", "-c", "Release", "-r", rid,
+            f"-p:FaberSdkPackageVersion={version}", f"-p:RestoreConfigFile={config_path}",
+            f"-p:LegacyCameraOnly={variant == 'legacy'}",
+            "--artifacts-path", temp / f"fixture-build-{variant}", "-o", temp / variant,
+            env={**os.environ, "NUGET_PACKAGES": str(cache)})
     restored = cache / "faber.sdk" / version / f"faber.sdk.{version}.nupkg"
     built = feed / f"Faber.Sdk.{version}.nupkg"
     if hashlib.sha256(restored.read_bytes()).digest() != hashlib.sha256(built.read_bytes()).digest():
         raise RuntimeError("The third-party driver did not consume the freshly built Faber.Sdk package.")
-    return fixture
+    return temp / "stream", temp / "legacy"
+
+
+def cleanup_publish_directory(directory):
+    # Windows can briefly keep the executable locked after the smoke process exits.
+    for delay in (0.1, 0.2, 0.4, 0.8):
+        try:
+            directory.cleanup()
+            return
+        except PermissionError as error:
+            if getattr(error, "winerror", None) != 32:
+                raise
+            time.sleep(delay)
+    directory.cleanup()
 
 
 def build(rid, output, verify):
@@ -69,8 +85,9 @@ def build(rid, output, verify):
     if os.environ.get("FaberStrictBuild", "").lower() == "true":
         intermediates /= "strict"
     common = ("-c", "Release", "--artifacts-path", intermediates, "-o", feed)
-    with tempfile.TemporaryDirectory(prefix="faber-publish-") as tmp:
-        temp = Path(tmp)
+    directory = tempfile.TemporaryDirectory(prefix="faber-publish-")
+    try:
+        temp = Path(directory.name)
         publish = temp / "bundle"
         # The SDK packs the content of PublishDir. Archive exactly that native installation.
         run("dotnet", "pack", CLI, *common, "-r", rid, f"-p:PublishDir={publish}{os.sep}",
@@ -106,8 +123,10 @@ def build(rid, output, verify):
             if not launcher:
                 raise RuntimeError(f"dotnet tool install did not create a faber launcher in {tools}")
             run(sys.executable, "-B", smoke, launcher)
-            fixture = publish_test_driver(rid, feed, version, temp)
-            run(sys.executable, "-B", ROOT / "tests/plugins/third_party_smoke.py", unpacked / exe, fixture)
+            fixtures = publish_test_drivers(rid, feed, version, temp)
+            run(sys.executable, "-B", ROOT / "tests/plugins/third_party_smoke.py", unpacked / exe, *fixtures)
+    finally:
+        cleanup_publish_directory(directory)
 
 
 if __name__ == "__main__":

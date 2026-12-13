@@ -107,47 +107,45 @@ internal partial class PrinterCommands(PrinterRegistry registry, IOutputFormatte
             var observation = await target.Driver.ReadAsync(new(sections), ct);
             ct.ThrowIfCancellationRequested();
             ObservationValidation.Check(observation, sections);
+            if (sections is ["cameras"] && !target.HasCameraStream)
+                return CameraPipeline.DisableUnavailableOperations(observation);
             return observation;
         }, token);
 
     private static string? Optional(string value) => value.Length == 0 ? null : value;
     private void Write(RegisteredPrinter printer) => Console.WriteLine(output.Serialize(printer));
 
-    /// <summary>保存截图或观看实况。用 printer inspect --printerName home --section cameras 查看镜头。</summary>
+    /// <summary>输出相机原始数据。用 printer inspect --printerName home --section cameras 查看镜头。</summary>
     [Command("camera")]
-    internal partial class CameraCommands(PrinterRegistry registry, IOutputFormatter output, PrinterSession session)
+    internal partial class CameraCommands(PrinterRegistry registry, PrinterSession session, Func<CameraOutput> openOutput)
     {
-        /// <summary>获取一张新截图，保存为 JPEG 图片。</summary>
+        /// <summary>向标准输出写入一个 H.264 Annex B 关键帧。已移除 --save，请用管道或重定向保存。</summary>
         /// <param name="printername">已登记的打印机别名。</param>
-        /// <param name="save">要新建的 .jpg 或 .jpeg 文件路径，必填。</param>
         /// <param name="camera">完整镜头 ID，例如 cameras/4。省略时由驱动选择。</param>
+        /// <example>printer camera snapshot --printerName home > frame.h264</example>
         [Command("snapshot"), CommandFilter<PrinterNameFilter>]
-        public async Task Snapshot(string printername, CancellationToken cancellationToken, string save = "", string? camera = null)
-        {
-            var printer = registry.Get(printername);
-            string path = CameraSnapshotFile.CheckPath(save);
-            var snapshot = await session.RunAsync(printer, (target, ct) =>
-                RequireCamera(target, camera).SnapshotAsync(camera, ct), cancellationToken);
-            await CameraSnapshotFile.SaveAsync(snapshot, camera, path, cancellationToken);
-            Console.WriteLine(output.Serialize(new SavedCameraSnapshot(snapshot.CameraId, snapshot.ObservedAt, save)));
-        }
+        public Task<int> Snapshot(string printername, CancellationToken cancellationToken, string? camera = null) =>
+            RunAsync(printername, camera, false, cancellationToken);
 
-        /// <summary>在本机前台播放实时画面。关闭窗口或按 q 退出。</summary>
+        /// <summary>向标准输出连续写入同一镜头的 H.264 Annex B 实况。请用管道连接播放器，按 Ctrl+C 结束。</summary>
         /// <param name="printername">已登记的打印机别名。</param>
         /// <param name="camera">完整镜头 ID，例如 cameras/4。省略时由驱动选择。</param>
+        /// <example>printer camera live --printerName home | ffplay -f h264 -i pipe:0</example>
         [Command("live"), CommandFilter<PrinterNameFilter>]
         public Task<int> Live(string printername, CancellationToken cancellationToken, string? camera = null) =>
-            session.RunAsync<int>(registry.Get(printername), async (target, ct) =>
-            {
-                await RequireCamera(target, camera).LiveAsync(camera, ct);
-                return 0;
-            }, cancellationToken);
+            RunAsync(printername, camera, true, cancellationToken);
 
-        private static IPrinterCameraDriver RequireCamera(BoundPrinter target, string? camera)
+        private async Task<int> RunAsync(string printerName, string? camera, bool live, CancellationToken token)
         {
-            if (camera is not null && string.IsNullOrWhiteSpace(camera))
+            if (camera is not null && !CameraFrameValidation.IsCameraId(camera))
                 throw new ArgumentException("请用 --camera 指定完整镜头 ID，或省略该选项。", nameof(camera));
-            return target.Camera ?? throw new InvalidOperationException("当前驱动不支持相机操作。");
+            using var output = openOutput();
+            return await session.RunAsync(registry.Get(printerName), async (target, ct) =>
+            {
+                var driver = target.CameraStream ?? throw new InvalidOperationException(CameraPipeline.MissingService);
+                await CameraPipeline.RunAsync(driver, camera, live, output, ct);
+                return 0;
+            }, token);
         }
     }
 

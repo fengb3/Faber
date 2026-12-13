@@ -356,6 +356,56 @@ public sealed class CliTests : IDisposable
         Assert.Empty(home.EnumerateFiles());
     }
 
+    [Theory]
+    [InlineData("snapshot")]
+    [InlineData("live")]
+    public async Task CameraHelpExplainsBinaryOutput(string action)
+    {
+        var result = await Run("camera", action, "--help", "--output", "json");
+        Assert.Equal(0, result.Code);
+        Assert.Contains("H.264", result.Output);
+        Assert.Contains("标准输出", result.Output);
+        Assert.Contains(action == "snapshot" ? " > frame.h264" : " | ffplay", result.Output);
+        Assert.Contains("--camera", result.Output);
+        Assert.DoesNotMatch(@"(?m)^  --(save|output)\b", result.Output);
+        Assert.Empty(result.Error);
+    }
+
+    [Theory]
+    [InlineData("--output json printer camera snapshot", "--output")]
+    [InlineData("printer --output markdown camera live", "--output")]
+    [InlineData("printer camera snapshot --output markdown", "--output")]
+    [InlineData("printer camera live --output json", "--output")]
+    [InlineData("printer camera live --output raw", "--output")]
+    [InlineData("--output --help printer camera live", "--output")]
+    [InlineData("printer --output -h camera snapshot", "--output")]
+    [InlineData("printer camera --output -? live", "--output")]
+    [InlineData("printer camera live --output --help", "--output")]
+    [InlineData("printer camera snapshot --output yaml --help", "--output")]
+    [InlineData("printer camera snapshot --save before.jpg", "--save")]
+    [InlineData("printer camera live --save old", "--save")]
+    [InlineData("printer camera snapshot --camera cameras/4 --save", "--save")]
+    [InlineData("printer camera snapshot --save=before.jpg", "--save")]
+    public async Task CameraRejectsTextAndSaveBeforeLookingUpPrinter(string command, string option)
+    {
+        var result = await RunRoot([.. command.Split(' '), "--printerName", "missing"]);
+        Assert.Equal(1, result.Code);
+        Assert.Empty(result.Output);
+        Assert.Contains(option, result.Error);
+        Assert.Contains("管道", result.Error);
+        Assert.Empty(home.EnumerateFiles());
+    }
+
+    [Fact]
+    public async Task CameraDistinguishesPrinterNameFromRemovedOption()
+    {
+        var result = await Run("camera", "snapshot", "--printerName", "--save");
+        Assert.Equal(1, result.Code);
+        Assert.Empty(result.Output);
+        Assert.Contains("找不到已登记的打印机", result.Error);
+        Assert.Contains("--save", result.Error);
+    }
+
     [Fact]
     public async Task CameraListingIsNotACommand()
     {

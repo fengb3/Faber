@@ -24,15 +24,19 @@
 
 已实现。通过 `inspect` 发现 `cameras`，用 `printer camera` 截图和查看实况，用 `watch` 持续观察状态和告警变化。已在 X2D 上对照舱灯变化、实况画面和面板读数，完成现场验收。[命令与验收](docs/versions/0.1.x-printer-routes.md#v013)
 
-### 0.1.4 · 部件设置与一次性动作
+### 0.1.4 · 相机原始数据输出
 
-待实现。设置部件属性并执行空闲点动，结合设备回执、状态读回和现场画面核对。[控制范围与验收](docs/versions/0.1.x-printer-routes.md#v014)
+已通过 X2D 现场功能验收。`snapshot` 输出单个关键帧，`live` 输出连续 H.264 流。已核对舱灯变化、外部解码画面和 `watch` 读数。实况间歇断流仍是已知问题。[命令迁移与验收](docs/versions/0.1.x-printer-routes.md#v014)
+
+### 0.1.5 · 部件设置与一次性动作
+
+待实现。设置部件属性并执行空闲点动，结合设备回执、状态读回和现场画面核对。[控制范围与验收](docs/versions/0.1.x-printer-routes.md#v015)
 
 <a id="v02"></a>
 
 ## 0.2.x · 常驻服务与 API
 
-已形成接口提案，小版本待拆分。范围包括本机授权、HTTP 只读查询、WebSocket 订阅和事件恢复。[常驻服务与接口提案](docs/versions/0.2.x-serve-api.md)
+已形成接口提案，小版本待拆分。范围包括本机授权、HTTP 只读查询、[相机 URL](docs/versions/0.2.x-serve-api.md#camera-urls)、WebSocket 订阅和事件恢复。[常驻服务与接口提案](docs/versions/0.2.x-serve-api.md)
 
 <a id="v03"></a>
 

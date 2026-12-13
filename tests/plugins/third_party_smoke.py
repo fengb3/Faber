@@ -1,26 +1,129 @@
 """Exercise a separately packaged driver and its registration command on a published host."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import tempfile
+import time
+
+MISSING_STREAM = "当前驱动不支持相机原始数据输出，请更新驱动。"
 
 
-def verify_camera_limits(home, run, data):
-    output = home / "camera-errors"
-    output.mkdir()
+def key_frame(lens):
+    return bytes.fromhex("000000016764ff00000168ce000001658800ff") + bytes([lens])
+
+
+def verify_pipe(args, options, prefix, stop, code, message=""):
+    flags = 0
+    if stop == "cancel" and os.name == "nt":
+        # CTRL_BREAK can target just this child group. Headless runners may have no console.
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        if not kernel32.GetConsoleProcessList((ctypes.c_ulong * 1)(), 1):
+            if not kernel32.AllocConsole():
+                raise ctypes.WinError()
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP
+
+    with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          creationflags=flags, **options) as process, ThreadPoolExecutor(1) as reader:
+        try:
+            actual = reader.submit(process.stdout.read, len(prefix)).result(timeout=15)
+            started = time.monotonic()
+            assert actual == prefix, (args, stop, actual)
+            if stop == "close":
+                process.stdout.close()
+            elif stop == "cancel":
+                process.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
+            # For a stalled or cancelled receiver, leave the pipe open without draining it.
+            result = process.wait(timeout=30 if stop == "stall" else 10)
+            if stop == "stall":
+                # Allow two seconds for scheduling between the start of the write and the prefix read.
+                assert time.monotonic() - started >= 18, "Expected the 20-second frame write timeout"
+            error = process.stderr.read().decode("utf-8")
+            assert result == code, (args, stop, result, error)
+            assert (message in error if message else not error), (args, stop, error)
+            assert options["env"]["FABER_FIXTURE_KEY"] not in error
+            assert "fixture-cleanup-diagnostic" not in error
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+
+def install_media_probes(tools, env, marker):
+    # The .NET 10 host records startup even under another executable name.
+    # Prove the marker works on this platform before exercising Faber.
+    host = shutil.which("dotnet")
+    env.update(DOTNET_HOST_TRACE="1", DOTNET_HOST_TRACEFILE=str(marker))
+    for name in ("ffmpeg", "ffplay"):
+        probe = tools / (name + (".exe" if os.name == "nt" else ""))
+        shutil.copy2(host, probe)
+        subprocess.run([probe], env=env, capture_output=True, timeout=10)
+        assert marker.stat().st_size > 0
+        marker.unlink()
+
+
+def verify_camera(cli, home, env, data, legacy):
+    tools = home / "tools"
+    work = home / "media"
+    tools.mkdir()
+    work.mkdir()
+    marker = home / "tool-called.log"
+    options = dict(cwd=work, env=dict(env, PATH=str(tools)))
+
+    def command(name, action, *flags):
+        return [cli, "printer", "camera", action, "--printerName", name, *flags]
 
     def denied(name, action, message, *flags):
-        save = ("--save", str(output / "capture.jpg")) if action == "snapshot" else ()
-        result = run("printer", "camera", action, "--printerName", name, *save, *flags, code=1)
-        assert not result.stdout, result.stdout
-        assert message in result.stderr, result.stderr
-        assert not list(output.iterdir())
+        result = subprocess.run(command(name, action, *flags), **options, capture_output=True, timeout=30)
+        error = result.stderr.decode("utf-8")
+        assert result.returncode == 1 and result.stdout == b"", (name, action, result.returncode)
+        assert message in error and env["FABER_FIXTURE_KEY"] not in error, error
 
+    def allowed(name, action, lens=None):
+        flags = () if lens is None else ("--camera", f"cameras/{lens}")
+        args = command(name, action, *flags)
+        expected = key_frame(lens or 4)
+        if action == "live":
+            expected += bytes.fromhex("000001418002fe000001418003fe")
+            verify_pipe(args, options, expected, "close", 0)
+        else:
+            if name == "large":
+                expected = expected.ljust(8 * 1024 * 1024, b"\xff")
+            result = subprocess.run(args, **options, capture_output=True, timeout=30)
+            assert result.returncode == 0, (name, result.returncode, result.stderr.decode("utf-8"))
+            assert result.stdout == expected and result.stderr == b"", (name, len(result.stdout))
+
+    if not legacy:
+        for action in ("snapshot", "live"):
+            allowed("alpha", action)  # Empty PATH directory, default lens.
+            denied("alpha", action, "未找到镜头", "--camera", "cameras/6")
+            denied("alpha", action, "完整镜头 ID", "--camera", "Cameras/5")
+            denied("alpha", action, "移除 --output", "--output", "json")
+        denied("alpha", "snapshot", "重定向", "--save", "capture.jpg")
+        data("printer", "register", "fixture", "--printerName", "large", "--host", "large.local")
+        allowed("large", "snapshot")
+        # 8 MiB cannot fit in the pipe. Close or stop reading during the first frame.
+        for action in ("snapshot", "live"):
+            verify_pipe(command("large", action), options, key_frame(4), "close", 1, "相机输出失败")
+        verify_pipe(command("large", "live"), options, key_frame(4), "cancel", 130)
+        verify_pipe(command("large", "live"), options, key_frame(4), "stall", 1, "相机输出写入超时")
+        data("printer", "remove", "--printerName", "large")
+        # A plugin can report a source failure during disposal if the reader closes before another call.
+        data("printer", "register", "fixture", "--printerName", "cleanup", "--host", "cleanup.local")
+        verify_pipe(command("cleanup", "live"), options, key_frame(4), "close", 1, "清理资源失败")
+        data("printer", "remove", "--printerName", "cleanup")
+
+    install_media_probes(tools, options["env"], marker)
     for action in ("snapshot", "live"):
-        denied("alpha", action, "未找到镜头", "--camera", "Cameras/5")
+        if legacy:
+            denied("alpha", action, MISSING_STREAM)
+        else:
+            # A distinct non-current lens catches a dropped explicit selection.
+            allowed("alpha", action, lens=5)
 
     cases = [
         ("office", "no-camera.local", "complete", None, "打印机 office 不支持相机功能。"),
@@ -29,38 +132,41 @@ def verify_camera_limits(home, run, data):
         ("photo", "photo.local", "complete", (True, False), "不支持实况"),
         ("video", "video.local", "complete", (False, True), "不支持截图"),
     ]
-    for name, host, coverage, allowed, message in cases:
+    for name, host, coverage, permissions, message in cases:
         data("printer", "register", "fixture", "--printerName", name, "--host", host)
         inspect = ("printer", "inspect", "--printerName", name)
         discovery = data(*inspect)
-        assert ("cameras" in discovery["availableSections"]) == (allowed is not None), discovery
+        assert ("cameras" in discovery["availableSections"]) == (permissions is not None), discovery
         assert discovery["availableSectionsCoverage"] == coverage
         details = data(*inspect, "--section", "cameras")
         assert details["sections"] == [{"section": "cameras", "coverage": coverage}]
-        if allowed is None:
+        if permissions is None:
             assert details["entities"] == [{"id": "printer", "components": []}]
             assert details["relations"] == []
         else:
             current = next(entity for entity in details["entities"] if entity["id"] == "cameras/4")
             camera = current["components"][0]["payload"]
-            assert (camera["snapshot"], camera["live"]) == allowed and message in camera["reason"]
+            expected = (False, False) if legacy else permissions
+            assert (camera["snapshot"], camera["live"]) == expected and message in camera["reason"]
+            assert (MISSING_STREAM in camera["reason"]) == (legacy and any(permissions))
 
-        for action, permitted in zip(("snapshot", "live"), allowed or (False, False)):
-            if not permitted:
-                denied(name, action, message)
-            elif action == "snapshot":
-                photo = home / "permitted.jpg"
-                result = data("printer", "camera", action, "--printerName", name, "--save", str(photo))
-                assert result["cameraId"] == "cameras/4" and photo.is_file()
+        for action, permitted in zip(("snapshot", "live"), permissions or (False, False)):
+            if legacy:
+                denied(name, action, MISSING_STREAM)
+            elif permitted:
+                allowed(name, action)
             else:
-                assert not run("printer", "camera", action, "--printerName", name).stdout
+                denied(name, action, message)
         data("printer", "remove", "--printerName", name)
+    assert not marker.exists()
+    assert not list(work.iterdir())
 
 
-def verify(cli: Path, fixture: Path):
+def verify(cli: Path, fixture: Path, legacy=False):
     with tempfile.TemporaryDirectory(prefix="faber-third-party-") as temp:
         home = Path(temp).resolve(strict=True)
         env = dict(os.environ, FABER_HOME=str(home))
+        env.pop("FABER_FIXTURE_KEY", None)
         plugin = home / "plugins" / "fixture"
 
         def run(*args, code=0):
@@ -75,6 +181,10 @@ def verify(cli: Path, fixture: Path):
         assert data("printer", "status") == []
         assert "fixture" not in run("printer", "register", "--help").stdout
         shutil.copytree(fixture, plugin)
+        manifest = json.loads((plugin / "StatusPlugin.supercli.json").read_text(encoding="utf-8"))
+        services = {s["contractId"] for s in manifest["exports"] if s["key"] == "fixture/lan"}
+        assert "Faber.Sdk::Faber.Sdk.IPrinterCameraDriver" in services
+        assert ("Faber.Sdk::Faber.Sdk.IPrinterCameraStreamDriver" in services) == (not legacy)
         assert "fixture" in run("printer", "register", "--help").stdout
         for name, host in [("beta", "second.local"), ("alpha", "first.local")]:
             data("printer", "register", "fixture",
@@ -143,17 +253,9 @@ def verify(cli: Path, fixture: Path):
         for identifier, components in lenses.items():
             assert components == [{"type": "faber.camera", "schemaVersion": 1, "payload": {
                 "name": None, "resolution": None, "current": identifier == "cameras/4",
-                "available": True, "snapshot": True, "live": True, "reason": None}}]
-        # The non-current lens distinguishes an explicit selection from a dropped argument.
-        for identifier, flags in (("cameras/4", ()), ("cameras/5", ("--camera", "cameras/5"))):
-            photo = home / f"camera-{identifier[-1]}.jpg"
-            result = data("printer", "camera", "snapshot", "--printerName", "alpha", "--save", str(photo), *flags)
-            assert set(result) == {"cameraId", "observedAt", "save"}
-            assert result["cameraId"] == identifier and result["observedAt"] and result["save"] == str(photo)
-            assert photo.read_bytes() == bytes.fromhex("ffd8ffe00001ffd9")
-        live = ("printer", "camera", "live", "--printerName", "alpha")
-        assert not run(*live, "--camera", "cameras/5").stdout
-        verify_camera_limits(home, run, data)
+                "available": True, "snapshot": not legacy, "live": not legacy,
+                "reason": MISSING_STREAM if legacy else None}}]
+        verify_camera(cli, home, env, data, legacy)
 
         watch = run("printer", "watch", "--printerName", "beta", "--output", "json", code=1)
         assert "断开" in watch.stderr, watch.stderr
@@ -191,6 +293,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path)
     parser.add_argument("fixture", type=Path)
+    parser.add_argument("legacy_fixture", type=Path)
     args = parser.parse_args()
     verify(args.cli.resolve(), args.fixture.resolve())
+    print("Raw camera bytes, 8 MiB transport, closed, cancelled and stalled pipes passed.")
+    verify(args.cli.resolve(), args.legacy_fixture.resolve(), legacy=True)
+    print("Legacy camera service queries and raw media rejection passed.")
     print("Third-party driver installation, scope isolation, conflict, removal and restoration passed.")

@@ -89,6 +89,12 @@ def smoke(cli, home, bundle):
             assert "inspect" in help_text and "--section cameras" in help_text, help_text
             assert not any(line.split()[:1] == ["list"] for line in help_text.splitlines()), help_text
         run("printer", "camera", "list", code=1)
+        for action in ("snapshot", "live"):
+            help_text = run("printer", "camera", action, "--help")
+            assert "H.264 Annex B" in help_text and "--camera" in help_text, help_text
+            assert "--printerName" in help_text and "--output" not in help_text, help_text
+            if action == "snapshot":
+                assert "--save" in help_text and "重定向" in help_text, help_text
 
     check_camera_help()
     assert "printer" in run("--help")
@@ -124,11 +130,12 @@ def smoke(cli, home, bundle):
             assert cameras["sections"] == [{"section": "cameras", "coverage": "unsupported"}]
             assert cameras["entities"] == [{"id": "printer", "components": []}]
             assert cameras["relations"] == []
-            photo = home / "desk.jpg"
-            for action, flags in (("snapshot", ("--save", str(photo))), ("live", ())):
-                error = run("printer", "camera", action, "--printerName", "desk", *flags, code=1)
-                assert "驱动不支持相机操作" in error, error
-                assert not photo.exists()
+            for action in ("snapshot", "live"):
+                result = subprocess.run([cli, "printer", "camera", action, "--printerName", "desk"],
+                                        env=env, capture_output=True, timeout=30)
+                assert result.returncode == 1 and result.stdout == b""
+                error = result.stderr.decode("utf-8")
+                assert "驱动不支持相机原始数据输出" in error and "smoke-key" not in error, error
             info_args = ("moonraker", "server-info", "--printerName", "desk")
             assert json.loads(run(*info_args)) == {
                 "klippyConnected": True, "klippyState": "ready",

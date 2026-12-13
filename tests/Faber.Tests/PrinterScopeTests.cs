@@ -77,9 +77,63 @@ public sealed class PrinterScopeTests : IDisposable
         await services.GetRequiredService<PrinterSession>().RunAsync(printer, (target, _) =>
         {
             Assert.Null(target.Camera);
+            Assert.Null(target.CameraStream);
             Assert.Null(target.Watch);
             return Task.FromResult(0);
         }, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task ResolvesRawCameraInPrinterScope()
+    {
+        var legacy = new LegacyCamera();
+        int created = 0;
+        int disposed = 0;
+        await using var app = Build(configure: services =>
+        {
+            services.AddKeyedSingleton<IPrinterCameraDriver>("moonraker/lan", legacy);
+            services.AddKeyedScoped<IPrinterCameraStreamDriver>("moonraker/lan", (_, _) =>
+            {
+                created++;
+                return new RawCamera(() => disposed++);
+            });
+        });
+        await using var scope = app.CreateAsyncScope();
+        var provider = scope.ServiceProvider;
+        var printer = provider.GetRequiredService<PrinterRegistry>().Get("first");
+        await provider.GetRequiredService<PrinterSession>().RunAsync(printer, (target, _) =>
+        {
+            Assert.Same(legacy, target.Camera);
+            Assert.NotNull(target.CameraStream);
+            Assert.Same(target.CameraStream, target.CameraStream);
+            Assert.Equal(1, created);
+            Assert.Equal(0, disposed);
+            return Task.FromResult(0);
+        }, CancellationToken.None);
+        Assert.Equal(1, disposed);
+        Assert.Equal(0, legacy.PlayCalls);
+    }
+
+    [Fact]
+    public async Task LegacyCameraCannotUseAnotherDriversRawStream()
+    {
+        var legacy = new LegacyCamera();
+        await using var app = Build(configure: services =>
+        {
+            services.AddKeyedSingleton<IPrinterCameraDriver>("moonraker/lan", legacy);
+            services.AddKeyedScoped<IPrinterCameraStreamDriver>("bambu/lan", (_, _) =>
+                throw new InvalidOperationException("不应解析其他驱动的相机服务。"));
+        });
+        await using var scope = app.CreateAsyncScope();
+        var provider = scope.ServiceProvider;
+        var printer = provider.GetRequiredService<PrinterRegistry>().Get("first");
+        await provider.GetRequiredService<PrinterSession>().RunAsync(printer, (target, _) =>
+        {
+            Assert.Same(legacy, target.Camera);
+            Assert.Null(target.CameraStream);
+            return Task.FromResult(0);
+        }, CancellationToken.None);
+        Assert.Equal(0, legacy.PlayCalls);
     }
 
     [Fact]
@@ -164,7 +218,37 @@ public sealed class PrinterScopeTests : IDisposable
                 $"测试认证数据 {current.ReadCredential("moonraker/lan")}");
     }
 
-    private CliApplication Build(Action? failCleanup = null, Func<ICurrentPrinter, IPrinterWatchDriver>? watch = null)
+    private sealed class LegacyCamera : IPrinterCameraDriver
+    {
+        public int PlayCalls { get; private set; }
+
+        public Task<CameraSnapshot> SnapshotAsync(string? cameraId, CancellationToken token) =>
+            throw new NotSupportedException();
+
+        public Task LiveAsync(string? cameraId, CancellationToken token)
+        {
+            PlayCalls++;
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class RawCamera(Action cleanup) : IPrinterCameraStreamDriver, IAsyncDisposable
+    {
+        public Task<CameraStreamFrame> SnapshotAsync(string? cameraId, CancellationToken token) =>
+            throw new NotSupportedException();
+
+        public Task<CameraStreamFrame> NextAsync(string? cameraId, CancellationToken token) =>
+            throw new NotSupportedException();
+
+        public ValueTask DisposeAsync()
+        {
+            cleanup();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private CliApplication Build(Action? failCleanup = null, Func<ICurrentPrinter, IPrinterWatchDriver>? watch = null,
+        Action<IServiceCollection>? configure = null)
     {
         var registry = ManagedDrivers.Registry(home.FullName);
         registry.Add("first", "moonraker", "lan", "first.local", null);
@@ -177,6 +261,7 @@ public sealed class PrinterScopeTests : IDisposable
                 ? failCleanup : null));
         if (watch is not null)
             builder.Services.AddKeyedScoped<IPrinterWatchDriver>("moonraker/lan", (sp, _) => watch(sp.GetRequiredService<CurrentPrinter>()));
+        configure?.Invoke(builder.Services);
         return PrinterApplication.Build(builder);
     }
 
