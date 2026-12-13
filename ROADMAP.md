@@ -30,7 +30,7 @@
 
 ### 0.1.5 · 部件设置与一次性动作
 
-已实现 `inspect` 控制能力发现、`set` 部件设置和 `invoke` 空闲点动。已在 X2D 上逐项设置并读回四个温区、四路风扇、舱温模式和舱灯。三轴已核对归零标记和点动拦截，实际方向与距离待机旁验收。[控制范围与验收](docs/versions/0.1.x-printer-routes.md#v015)
+0.1.5 开发已完成。`inspect` 可发现控制能力，`set` 设置部件，`invoke` 请求空闲点动。X2D 已核对温度目标、四路风扇、舱温模式、舱灯和点动拦截。实际位移留待机旁验证，舱温目标归零由 [#9](https://github.com/fengb3/Faber/issues/9) 跟踪。[控制范围与验收](docs/versions/0.1.x-printer-routes.md#v015)
 
 <a id="v02"></a>
 
