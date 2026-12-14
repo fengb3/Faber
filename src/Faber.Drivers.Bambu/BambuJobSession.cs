@@ -19,6 +19,7 @@ internal sealed class BambuJobSession : IDisposable
     private readonly TaskCompletionSource<JobReadback> matched = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private JobReadback? observed;
     private int? skippedId;
+    private ProjectIdentity? skipProject;
     private readonly Lock gate = new();
     private readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<JobResult> receipt = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -109,7 +110,8 @@ internal sealed class BambuJobSession : IDisposable
     private void RecordControlReadback(PrinterSnapshot latest)
     {
         bool changed = latest.DeviceTaskId != baseline
-            || (baselineName is not null && latest.JobName is not null && baselineName != latest.JobName);
+            || (baselineName is not null && latest.JobName is not null && baselineName != latest.JobName)
+            || (skipProject is not null && !reports.IsCurrentProject(skipProject));
         bool? matches = baseline is not null && !changed ? MatchesControl(latest.State) : null;
         observed = new(latest.State, latest.DeviceTaskId, reports.Skipped, reports.JobError, matches);
         if (matches == true || changed) matched.TrySetResult(observed);
@@ -162,6 +164,7 @@ internal sealed class BambuJobSession : IDisposable
                 var message = new MqttApplicationMessageBuilder().WithTopic($"device/{deviceId}/request").WithPayload(payload).Build();
                 token.ThrowIfCancellationRequested();
                 skippedId = (int?)body["obj_list"]?[0];
+                skipProject = skippedId.HasValue ? reports.Project() : null;
                 title = expectedTitle;
                 baseline = reports.Latest?.DeviceTaskId;
                 baselineName = reports.Latest?.JobName;

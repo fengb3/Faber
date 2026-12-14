@@ -225,9 +225,12 @@ public sealed class X2DSubmissionTests
     [InlineData("objects")]
     [InlineData("no-image")]
     [InlineData("skip")]
+    [InlineData("skip-plate-changed")]
+    [InlineData("skip-path-changed")]
+    [InlineData("skip-plate-restored")]
     [InlineData("switch")]
     [InlineData("switch-plate")]
-    public async Task ExternalProjectIsReadFromPrinterAndRecheckedBeforeSkip(string scenario)
+    public async Task ExternalProjectIsReadFromPrinterAndRecheckedBeforeAndAfterSkip(string scenario)
     {
         await using var mqtt = await BrokerPrinter.StartAsync(Serial, Code);
         using var leaf = BrokerPrinter.IssuePrinterCertificate(Serial, mqtt.Root);
@@ -252,11 +255,14 @@ public sealed class X2DSubmissionTests
         {
             var result = await driver.SkipAsync(444, token);
             Assert.Equal("accepted", result.Outcome);
-            Assert.True(result.Readback?.Matches);
-            Assert.Equal([444], Assert.IsType<int[]>(result.Readback!.Skipped));
+            var readback = Assert.IsType<JobReadback>(result.Readback);
+            Assert.Equal("701", readback.DeviceTaskId);
+            Assert.Equal([444], Assert.IsType<int[]>(readback.Skipped));
+            if (scenario == "skip") Assert.True(readback.Matches);
+            else Assert.Null(readback.Matches);
         }
         await Task.WhenAll(control, exchange);
-        Assert.Equal(scenario == "skip" ? 4 : 2, mqtt.RequestCount);
+        Assert.Equal(scenario.StartsWith("skip", StringComparison.Ordinal) ? 4 : 2, mqtt.RequestCount);
     }
 
     private static async Task ProjectReportsAsync(BrokerPrinter broker, string scenario, CancellationToken token)
@@ -264,15 +270,16 @@ public sealed class X2DSubmissionTests
         await broker.Request.Task.WaitAsync(token);
         await broker.ReportAsync(Active, token);
         await broker.SecondRequest.Task.WaitAsync(token);
+        string otherPlate = Active.Replace("plate_2.gcode", "plate_1.gcode", StringComparison.Ordinal)
+            .Replace("\"plate_idx\":2", "\"plate_idx\":1", StringComparison.Ordinal);
         string refreshed = scenario switch
         {
             "switch" => Active.Replace("701", "702", StringComparison.Ordinal),
-            "switch-plate" => Active.Replace("plate_2.gcode", "plate_1.gcode", StringComparison.Ordinal)
-                .Replace("\"plate_idx\":2", "\"plate_idx\":1", StringComparison.Ordinal),
+            "switch-plate" => otherPlate,
             _ => Active,
         };
         await broker.ReportAsync(refreshed, token);
-        if (scenario != "skip") return;
+        if (!scenario.StartsWith("skip", StringComparison.Ordinal)) return;
         var skipped = await broker.ThirdRequest.Task.WaitAsync(token);
         using var json = JsonDocument.Parse(skipped.Payload);
         var body = json.RootElement.GetProperty("print");
@@ -282,7 +289,15 @@ public sealed class X2DSubmissionTests
         await broker.ReportAsync($$$"""{"print":{"command":"skip_objects","sequence_id":"{{{sequence}}}","result":"SUCCESS"}}""", token);
         // The fourth request is a readback pushall, distinct from the skip receipt.
         for (int i = 0; i < 4; i++) await broker.JobRequests.Reader.ReadAsync(token);
-        await broker.ReportAsync(Active.Replace("[]", "[444]", StringComparison.Ordinal), token);
+        if (scenario == "skip-plate-restored")
+            await broker.ReportAsync("""{"print":{"msg":1,"plate_idx":1,"gcode_file":"/data/Metadata/plate_1.gcode"}}""", token);
+        string readback = scenario switch
+        {
+            "skip-plate-changed" => otherPlate,
+            "skip-path-changed" => Active.Replace("/data/Metadata/", "Metadata/", StringComparison.Ordinal),
+            _ => Active,
+        };
+        await broker.ReportAsync(readback.Replace("[]", "[444]", StringComparison.Ordinal), token);
     }
 
     private static async Task ProjectFilesAsync(TcpListener listener, X509Certificate2 leaf, string scenario, CancellationToken token)

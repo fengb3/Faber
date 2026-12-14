@@ -69,6 +69,11 @@ internal sealed partial class BambuReports
     private (string? Id, string? Title, int? Plate, string? File, string? Type, bool? Active) ProjectFields =>
         (Latest?.DeviceTaskId, Latest?.JobName, plateId, gcodeFile, printType, JobActive(Latest?.State));
 
+    // The revision also catches a switch away and back before the next full report.
+    internal bool IsCurrentProject(ProjectIdentity identity) =>
+        ReadyForJobs && projectRevision == identity.Revision
+        && ProjectFields == (identity.TaskId, identity.Title, identity.Plate, identity.File, "local", true);
+
     internal void CheckJob(string operation)
     {
         if (!ReadyForJobs) throw new InvalidOperationException("缺少 X2D 完整状态，无法预检。");
