@@ -1,18 +1,12 @@
-# Faber 常驻服务与 API 提案
+# Faber 0.3.x · 常驻服务 API 提案
 
-**待排期。** [0.2.x](../versions/0.2.x-print-jobs.md) 优先支持单机打印任务，常驻服务的交付版本待定。[待排期清单](../versions/unscheduled.md#serve-api) · [项目路线图](../../ROADMAP.md) · [现有 CLI 用法](../../README.md)
+本文提供拟议的接口与报文示例。各小版本的功能范围、验收标准和真机验证进度见[常驻服务与打印机状态同步](../versions/0.3.x-serve.md)。[项目路线图](../../ROADMAP.md#v03) · [当前 CLI 用法](../../README.md)
 
-本提案将早期的 `notification` 构想扩展为常驻服务 `faber serve`，为客户端提供统一的查询与事件接口。首批数据来自本机登记和实际观测到的打印机状态。下文定义拟议的运行方式、授权、HTTP 查询、WebSocket 订阅与事件恢复。
+## 查询与订阅
 
-<a id="camera-urls"></a>
+单次查状态用 HTTP `GET /api/v1/printers/{id}/status`。需要持续观察时可直接通过 WebSocket 订阅。每次订阅都从当前快照开始，随后仅推送变化的主题。观察目标是打印机当前状态，客户端自行决定是否记录变化或提醒用户。登记列表通过 HTTP 查询。
 
-## 相机 URL（已定方向，接口待设计）
-
-由 `faber serve` 向授权客户端提供相机 URL。服务复用[镜头发现](../versions/0.1.x-printer-routes.md#v013)和[0.1.4 的原始取帧能力](../versions/0.1.x-printer-routes.md#v014)，沿用服务的客户端认证。URL 不包含打印机访问码或客户端令牌。具体路径、媒体封装、有效期和并发策略待设计。CLI 不监听端口。
-
-## 查询与事件
-
-单次查状态用 HTTP `GET /api/v1/printers/{id}/status`。实时页面可直接通过 WebSocket 订阅进度或温度，由服务先发当前快照，再推送变化，无需先发 GET。两条路径使用相同的 LAN 读数定义、单位和采集时间语义。`observedAt` 都指 Faber 收到相应设备报告的时间，两次独立采样的读数可以不同。
+两种接口共用读数定义和单位。`observedAt` 指 Faber 收到对应设备报告的时间，独立采样的读数可能不同。
 
 ## 运行与授权
 
@@ -36,11 +30,11 @@ faber serve --host 192.168.1.10 --port 8787       # 显式监听运行 Faber 的
 ```
 
 3. 后续 HTTP 请求携带 `Authorization: Bearer CLIENT_TOKEN`。浏览器和原生客户端均可在 WebSocket 的首个文本帧提交令牌，详见下文。令牌只放在请求头或认证帧，配对码和令牌均不写入 URL 或日志。
-4. 本机执行 `faber serve revoke --client-id phone-7` 撤销授权，同时关闭其连接并删除其订阅游标。再次连接需重新配对。服务授权和打印机 LAN 访问码分别管理，API 只公开是否已保存访问码。
+4. 本机执行 `faber serve revoke --client-id phone-7` 撤销授权，同时关闭该客户端的状态订阅和媒体连接。再次连接需重新配对。服务授权和打印机 LAN 访问码分别管理，API 只公开是否已保存访问码。
 
 ## HTTP 查询
 
-下表路径相对于 `/api/v1`。请求体和响应体采用 UTF-8 JSON，成功响应直接返回表中所述对象。时间均为带 `Z` 的 UTC 时间。除配对外，端点均需认证。首版远程业务接口只读，登记、改名、更新凭据和打印任务控制仍在本机通过 CLI 操作。
+下表路径相对于 `/api/v1`。请求体和响应体采用 UTF-8 JSON，成功响应直接返回表中所述对象。时间均为带 `Z` 的 UTC 时间。除配对外，端点均需认证。0.3.x 的远程业务接口只读，登记、改名、更新凭据和打印任务控制仍在本机通过 CLI 操作。
 
 | 方法与路径 | 成功响应 | 含义 |
 |---|---|---|
@@ -48,10 +42,10 @@ faber serve --host 192.168.1.10 --port 8787       # 显式监听运行 Faber 的
 | `GET /printers` | `200`，`items` 为登记对象数组 | 含离线设备，支持 `?driver=bambu`。没有匹配项时返回 `{"items":[]}` |
 | `GET /printers/{id}` | `200`，单个登记对象 | 按登记 ID 读取资料 |
 | `GET /printers/{id}/status` | `200`，单个状态对象 | 读取本次 LAN 采样，响应带 `Cache-Control: no-store`，取不到新报告时返回错误 |
-| `GET /topics` | `200`，`items` 为主题对象数组 | 返回本实例可订阅的主题，每项含 `topic`、`delivery`。加 `?printerId={id}` 可查询该机适用的子集 |
-| `GET /events`（WebSocket Upgrade） | `101` 后在连接内认证 | 全局事件入口，每条连接可建立多个订阅 |
+| `GET /topics` | `200`，`items` 为主题对象数组 | 0.3.1 起提供主题目录，每项含 `topic`。加 `?printerId={id}` 查询指定设备支持的主题 |
+| `GET /events`（WebSocket Upgrade） | `101` 后在连接内认证 | 0.3.1 起提供状态同步入口，每条连接可建立多个订阅 |
 
-路径和过滤器用登记 UUID（登记对象的 `id`，状态和事件中的 `printerId`）。改别名保留此 ID，删除后重新登记会产生新 ID。`deviceId` 为可空的机身序列号，`host` 为打印机地址。单台登记响应沿用现有 `faber printer info --printerName bench` 的字段。
+路径和过滤器用登记 UUID（登记对象的 `id`，状态响应和订阅消息中的 `printerId`）。改别名保留此 ID，删除后重新登记会产生新 ID。`deviceId` 为可空的机身序列号，`host` 为打印机地址。单台登记响应沿用现有 `faber printer info --printerName bench` 的字段。
 
 ```json
 {
@@ -92,69 +86,72 @@ Authorization: Bearer CLIENT_TOKEN
 
 ## 主题目录
 
-主题描述“发生什么”，`delivery` 描述“怎样投递”。每个客户端自行选择主题和设备，认证成功时订阅集为空。目录中的“基础”以现有登记或状态字段为数据源，“可选”取决于实例采集能力。实例通过 `GET /topics` 公布已启用的主题。例如，只启用基础主题的实例可返回下列目录。
+以下是支持进度与连接状态的设备对 `GET /api/v1/topics?printerId=bb646f75-a8cf-4315-92f0-1cb8c933b8aa` 的示例响应。客户端按主题名精确订阅，服务按驱动和设备能力返回可用主题。
 
 ```json
-{"items":[{"topic":"printer.progress","delivery":"state"},{"topic":"printer.temperature","delivery":"state"},{"topic":"printer.registry","delivery":"durable"}]}
+{"items":[{"topic":"printer.progress"},{"topic":"printer.connection"}]}
 ```
 
-| `topic` | `delivery` | 来源与 `data` 内容 |
+| 主题 | 快照中的键 | 内容与版本 |
 |---|---|---|
-| `printer.progress` | `state` | 基础。LAN 报告的 `state`、`jobName`、`progressPercent`、`layer`、`totalLayers`、`remainingMinutes` |
-| `printer.temperature` | `state` | 基础。LAN 报告的 `nozzleCelsius`、`bedCelsius` |
-| `printer.registry` | `durable` | 基础。本机提交登记变更。`action` 取 `added`、`renamed`、`connectionChanged`、`credentialSet`、`removed`。`printer` 为操作后的登记对象，移除时为移除前的登记对象 |
-| `printer.operation` | `live` | 可选。每次成功的显式状态查询发一条 `statusRead`。本机 `printer status` 的 `data` 为 `{"action":"statusRead","origin":"cli"}`，HTTP `GET /printers/{id}/status` 为 `{"action":"statusRead","origin":"http"}` |
-| `printer.job.phase` / `printer.job.completed` | `durable` | 可选。适配器可可靠识别同一次任务及其阶段或完成信号时启用。两者均含 `jobId`、可空的 `jobName`，阶段事件另含 `state` |
-| `printer.alert` | `durable` | 可选。适配器可辨识告警实例及其生命周期时启用。`action` 取 `raised` 或 `cleared`，同一发生与解除共用 `alertId`，`code` 为设备告警码 |
-
-例如，手机连续三次显式 GET 同一台打印机的状态，三次都成功，进度等字段始终相同。启用操作主题时，订阅该机 `printer.operation` 的客户端收到三条查询操作，每条的 `origin` 都是 `http`，进度主题不会因此多发更新。操作事件只在外部查询成功时生成一次。服务内部采样、读取登记或主题目录、建立事件会话、发送快照、订阅、补发和确认都不会触发查询事件，消费操作通知本身也不会生成下一条通知。
-
-任务完成和告警解除都需要可辨识的设备信号。仅凭同名文件、进度 100% 或设备重连无法确认这些事件。单机任务见 [0.2.0 规划](../versions/0.2.x-print-jobs.md#v020)。库存、打印历史和队列见[待排期清单](../versions/unscheduled.md)。
+| `printer.progress` | `progress` | [0.3.1](../versions/0.3.x-serve.md#v031) · `percent` 对应 HTTP 的 `progressPercent`，另含当前层、总层数与剩余分钟数 |
+| `printer.connection` | `connection` | [0.3.2](../versions/0.3.x-serve.md#v032) · 服务观察到的连接状态及错误原因 |
+| `printer.job` | `job` | [0.3.3](../versions/0.3.x-serve.md#v033) · 任务标识、阶段、结束结果与已跳打印件 |
+| `printer.alert` | `alert` | [0.3.4](../versions/0.3.x-serve.md#v034) · 各来源的当前告警、覆盖度和观测时间 |
+| `printer.temperature`、`printer.fans`、`printer.lights` | `temperature`、`fans`、`lights` | [0.3.5](../versions/0.3.x-serve.md#v035) · 各温区、风扇和灯光读数 |
+| `printer.feeders`、`printer.cameras` | `feeders`、`cameras` | [0.3.5](../versions/0.3.x-serve.md#v035) · 料槽状态与镜头信息 |
 
 ## WebSocket 消息
 
-一条 WebSocket 文本消息承载一个 UTF-8 JSON 对象。下列 `jsonl` 示例每行代表一条消息，按交互顺序排列。`op` 为客户端命令，`type` 为服务端消息，命令的 `requestId` 在直接响应中原样返回。升级后 5 秒内发送 `auth`，收到 `ready` 后可发命令。认证失败或超时以关闭码 `1008` 结束连接。
+连接 `ws://127.0.0.1:8787/api/v1/events`。一条 WebSocket 文本消息承载一个 UTF-8 JSON 对象。升级后 5 秒内发送 `auth`，收到 `ready` 后提交订阅。认证失败或超时以关闭码 `1008` 结束连接。下例为 0.3.2 起订阅两个主题的交互，每行一条消息。
 
 ```jsonl
 {"op":"auth","requestId":"1","accessToken":"CLIENT_TOKEN"}
 {"type":"ready","requestId":"1","clientId":"phone-7"}
-{"op":"subscribe","requestId":"2","subId":"screen","topics":["printer.progress"],"printerIds":["bb646f75-a8cf-4315-92f0-1cb8c933b8aa"]}
+{"op":"subscribe","requestId":"2","subId":"screen","topics":["printer.connection","printer.progress"],"printerIds":["bb646f75-a8cf-4315-92f0-1cb8c933b8aa"]}
 {"type":"subscribed","requestId":"2","subId":"screen"}
-{"type":"snapshot","subId":"screen","topic":"printer.progress","printerId":"bb646f75-a8cf-4315-92f0-1cb8c933b8aa","source":"lan","observedAt":"2026-11-28T01:55:00Z","data":{"state":"RUNNING","jobName":"bracket.3mf","progressPercent":20,"layer":4,"totalLayers":20,"remainingMinutes":17}}
+{"type":"snapshot","subId":"screen","printerId":"bb646f75-a8cf-4315-92f0-1cb8c933b8aa","data":{"connection":{"state":"online","error":null},"progress":{"observedAt":"2026-12-14T01:55:00Z","percent":30,"layer":60,"totalLayers":200,"remainingMinutes":70}}}
+{"type":"update","subId":"screen","printerId":"bb646f75-a8cf-4315-92f0-1cb8c933b8aa","data":{"progress":{"observedAt":"2026-12-14T01:56:00Z","percent":31,"layer":62,"totalLayers":200,"remainingMinutes":69}}}
 {"op":"unsubscribe","requestId":"3","subId":"screen"}
 {"type":"unsubscribed","requestId":"3","subId":"screen"}
 ```
 
-- **过滤。** `subId` 由客户端选定，在该授权下唯一标识一个订阅。`topics` 是非空的精确主题名数组，单个订阅内的主题须有相同的 `delivery`。`printerIds` 省略表示所有适用设备（含以后新增的），非空数组表示这些登记 ID。两个条件取交集。格式错误、空数组、未知主题或混合投递类型均整条拒绝。能力只覆盖部分设备时，仅为适用设备投递。
-- **动态选择。** 同一连接可随时新增或取消订阅。需要单独开关的设备或主题可使用不同的 `subId`。取消确认发出后，该订阅不再有任何帧。其他订阅及其他客户端各自继续。普通命令错误示例为 `{"type":"error","requestId":"2","code":"unknown_topic","message":"未知主题。"}`，连接及已建立的订阅继续有效。
-- **当前值（`state`）。** 服务确认订阅后，先为每个匹配的设备与主题发送一份 `snapshot`，再按观测顺序发送 `update`。两种消息均携带 `source` 和 `observedAt`，`data` 总是该主题的完整字段，可整体替换。建立订阅期间发生的变化排在基线快照之后。新纳入的设备也先给快照。无可用采样时，`source`、`observedAt` 及 `data` 内各字段均为 `null`。设备失联和恢复采样都会触发更新，只有采样时间改变时不推送。
-- **离开再返回。** 上例在 20% 取消。再次订阅时，若最新观测已到 40%，首帧数据就是 40% 的快照，中间百分比没有回放。温度同理。意外断线后，`state` 也通过新建订阅取得当前值。
-- **即时通知（`live`）。** 只推送订阅生效期间新发生的 `event`，含 `subId`、`topic`、`printerId`、`occurredAt` 和 `data`。该模式没有快照或补收，重连后可重新选择。
+- **订阅范围**　`subId` 由客户端选定，在当前连接内唯一。`topics` 是非空主题名数组。`printerIds` 省略表示全部适用设备（含以后新增的），指定时为非空登记 ID 数组。按设备与主题取交集。新纳入的设备先给快照。
+- **快照与更新**　客户端按 `subId` 和 `printerId` 保存状态。`snapshot` 替换这台打印机在该订阅下的全部数据。`update` 中每个出现的键整体替换对应主题，省略的键保留原值。只有时间戳变化时保持静默。上例进度变成 31%，连接状态仍为 `online`。
+- **不可用读数**　已支持的主题暂无有效采样时，其键显式取 `null`，如 `{"progress":null}`。单项缺测时对应字段取 `null`。打印机失联时将失去时效的读数标为不可用，恢复采样后给仍在订阅该机的客户端发送新快照。
+- **设备退出订阅**　建议在登记被删除时，为受影响的订阅发送带原 `printerId` 和 `"data":{}` 的空快照，客户端据此清除该机状态。其他设备继续更新。同名重新登记后，订阅全部设备的客户端收到新 ID 的快照，指定旧 ID 的订阅只匹配旧 ID。
+- **重新连接**　订阅随 WebSocket 断开结束。手机在 31% 时离线，65% 时重新连接、认证并订阅，收到的第一份进度快照为 65%。服务继续按新快照之后的变化推送。
+- **多订阅与错误**　每条命令的直接响应带原 `requestId`。同一连接可以新增或取消独立订阅。取消确认是该订阅最后一帧。空数组、格式错误、未知主题或重复订阅 ID 导致本次命令失败，其他订阅继续。如 `{"type":"error","requestId":"4","code":"unknown_topic","message":"未知主题。"}`。
 
-## 持久事件与恢复
+## 连接异常
 
-`durable` 使用同一本地持久日志。每条记录分配稳定的 `eventId`，为全局严格递增的十进制整数字符串，可超过 JavaScript 安全整数范围。按日志提交顺序投递，经过过滤的编号允许跳号。`occurredAt` 记录本机提交变更或实际观测到设备事件的 UTC 时间。下例订阅登记变更，连接意外中断后接续同一订阅。
+[0.3.2](../versions/0.3.x-serve.md#v032) 起，`connection.state` 为 `error` 时，`connection.error` 提供稳定的 `code` 和脱敏的 `message`。其余状态下 `error` 取 `null`。例如打印机拒绝登录时，可收到以下主题更新。
 
-```jsonl
-{"op":"subscribe","requestId":"4","subId":"registry-feed","topics":["printer.registry"]}
-{"type":"subscribed","requestId":"4","subId":"registry-feed","cursor":"470"}
-{"type":"event","subId":"registry-feed","eventId":"471","topic":"printer.registry","printerId":"bb646f75-a8cf-4315-92f0-1cb8c933b8aa","occurredAt":"2026-11-28T02:05:00Z","data":{"action":"renamed","printer":{"id":"bb646f75-a8cf-4315-92f0-1cb8c933b8aa","name":"workshop","driver":"bambu","via":"lan","host":"192.168.1.40","deviceId":"YOURSERIAL","hasSavedAccessCode":true}}}
-{"op":"ack","requestId":"5","subId":"registry-feed","cursor":"471"}
-{"type":"acked","requestId":"5","subId":"registry-feed","cursor":"471"}
+```json
+{
+  "type": "update",
+  "subId": "screen",
+  "printerId": "bb646f75-a8cf-4315-92f0-1cb8c933b8aa",
+  "data": {
+    "connection": {
+      "state": "error",
+      "error": {"code": "authenticationFailed", "message": "打印机拒绝登录，请核对 LAN 访问码。"}
+    }
+  }
+}
 ```
 
-- **开始。** 首次 `subscribe` 固定主题和设备过滤器，服务将此刻日志末尾作为初始游标持久保存，并在 `subscribed` 中返回。随后只发该位置之后的匹配记录。需跨多个持久主题观察总顺序时，可在同一订阅选择这些主题。
-- **确认。** 客户端先处理并保存结果，再 `ack` 该订阅的 `eventId` 或服务给出的 `checkpoint.cursor`。确认覆盖截至该位置的匹配记录。服务按 `(clientId, subId)` 持久保存已确认位置，再回复 `acked`。重复或较早的确认返回当前游标，超出已交付位置的确认返回 `invalid_cursor`。一个客户端确认不影响其他客户端。
-- **断线。** 重新认证后发 `resume`。服务恢复原过滤器，从已确认位置之后按序补收，追到恢复时的日志末尾后发送 `checkpoint`，随后继续实时投递。服务也可在无匹配记录时发送扫描进度 `checkpoint`。至少一次投递允许断线前已处理、尚未确认的记录再次出现，客户端可用 `eventId` 去重。同一持久订阅同时只允许一条连接消费，占用时返回 `subscription_in_use`。
+拟议错误码覆盖配置缺失或无效（`missingCredential`、`invalidConfiguration`）、登录或授权失败（`authenticationFailed`、`permissionDenied`）、证书校验失败（`certificateError`）、持续协议异常（`protocolError`）、驱动不可用（`driverUnavailable`）及原因未知（`unknown`）。首次登记仍待补齐必要资料的设备用 `unconfigured` 表示。
 
-```jsonl
-{"op":"resume","requestId":"6","subId":"registry-feed"}
-{"type":"resumed","requestId":"6","subId":"registry-feed","cursor":"471"}
-{"type":"gap","subId":"registry-feed","after":"471","through":"490","reason":"retention_expired"}
-{"type":"event","subId":"registry-feed","eventId":"493","topic":"printer.registry","printerId":"bb646f75-a8cf-4315-92f0-1cb8c933b8aa","occurredAt":"2027-01-02T03:00:00Z","data":{"action":"removed","printer":{"id":"bb646f75-a8cf-4315-92f0-1cb8c933b8aa","name":"workshop","driver":"bambu","via":"lan","host":"192.168.1.40","deviceId":"YOURSERIAL","hasSavedAccessCode":true}}}
-{"type":"checkpoint","subId":"registry-feed","cursor":"495"}
-```
+<a id="camera-urls"></a>
 
-- **过期。** 持久事件默认从各自的 `occurredAt` 起保留 30 天，可用拟议参数 `--event-retention-days <正整数>` 配置。到期立即失去补收资格，之后清理记录。服务停机期间同样计时。若无法保证某段日志完整，先发 `gap` 指明可能遗漏的区间 `(after, through]`，再继续投递后续仍保留的匹配记录。上例中客户端可标记历史缺口、处理 493，到达 495 后用 `GET /printers` 重新核对当前登记。日志保留期独立于业务历史和客户端确认位置。
-- **主动取消。** `unsubscribe` 删除该持久订阅及其游标后才回复 `unsubscribed`，也可在重连后直接取消已断开的订阅。之后 `resume` 返回 `subscription_not_found`。重新 `subscribe` 总是从当时的日志末尾开始。对仍存在的 `subId` 重发 `subscribe` 返回 `subscription_exists`，以免覆盖断线游标。
-- **数据边界。** 本机 CLI 在服务运行或停止时都可独立查询和修改登记。引入持久事件时，CLI 应把关键变更与对应日志记录作为一次可恢复的本地提交，成功返回即能在服务重启后按原顺序补发仍在保留期内的事件。停机期间即使先登记又删除，两条记录也可分别补收。机器侧的进度、温度、任务阶段和告警仅以实际观测为准。服务重启后重新采样，空窗期内的机器事件无法由两端快照还原。
+## 相机 URL
+
+[0.3.6 相机服务](../versions/0.3.x-serve.md#v036)沿用客户端授权。以下路径为提案，`{id}` 为打印机登记 ID，`{cameraId}` 对应 `printer.cameras` 中的镜头。媒体请求使用授权请求头。打印机访问码只在本机驱动使用，URL 和日志均须排除令牌及访问码。
+
+| 拟议请求 | 成功结果 |
+|---|---|
+| `GET /api/v1/printers/{id}/cameras/{cameraId}/snapshot` | 指定镜头的当前单帧截图 |
+| `GET /api/v1/printers/{id}/cameras/{cameraId}/live` | 指定镜头的实时视频流 |
+
+WebSocket 仅同步镜头状态。画面通过媒体请求传输，同一镜头的授权观看者共享上游连接，具体封装和播放方式在 0.3.6 设计时确定。
