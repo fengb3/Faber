@@ -101,6 +101,29 @@ public sealed class BambuJobTests
     }
 
     [Fact]
+    public void X2DUsesModelLevelingOnlyWhenTheFullReportOmitsTheField()
+    {
+        var reports = new BambuReports(Serial);
+        const string idle = """{"print":{"command":"push_status","msg":0,"gcode_state":"FINISH"}}""";
+        Merge(reports, idle);
+        var leveling = Assert.Single(reports.JobOptions()).Descriptor;
+        Assert.Equal("bedLeveling", leveling.Name);
+        Assert.True(leveling.Available);
+        Assert.Equal(["true", "false", "auto"], leveling.Values!);
+        Merge(reports, """{"print":{"msg":1,"gcode_state":"RUNNING"}}""");
+        Assert.False(Assert.Single(reports.JobOptions()).Descriptor.Available);
+        Merge(reports, """{"print":{"msg":1,"support_bed_leveling":1}}""");
+        Assert.Equal(["true", "false"], Assert.Single(reports.JobOptions()).Descriptor.Values!);
+        Merge(reports, """{"print":{"msg":1,"support_bed_leveling":0}}""");
+        Merge(reports, """{"print":{"msg":1,"gcode_state":"FINISH"}}""");
+        Assert.Empty(reports.JobOptions());
+        Merge(reports, """{"print":{"msg":0,"gcode_state":"FINISH","support_bed_leveling":3}}""");
+        Assert.Empty(reports.JobOptions());
+        Merge(reports, idle);
+        Assert.True(Assert.Single(reports.JobOptions()).Descriptor.Available);
+    }
+
+    [Fact]
     public void OptionsFollowReportedFirmwareMediaAndBusyState()
     {
         var reports = new BambuReports(Serial);

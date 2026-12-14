@@ -23,13 +23,18 @@ public sealed class X2DSubmissionTests
     private const string Code = "FAKECODE";
     private const string Report = """
         {"print":{"command":"push_status","msg":0,"gcode_state":"FAILED","task_id":"700","subtask_name":"previous",
-        "ams":{"ams_exist_bits":"1","tray_exist_bits":"2","ams":[{"id":"0","tray":[{"id":"1","tray_type":"PETG","tray_color":"112233FF"}]}]}}}
+        "ipcam":{"timelapse":"disable"},"home_flag":256,
+        "ams":{"ams_exist_bits":"1","tray_exist_bits":"3","ams":[{"id":"0","tray":[
+        {"id":"0","tray_type":"PETG","tray_color":"00000000"},{"id":"1","tray_type":"PETG","tray_color":"112233FF"}]}]}}}
         """;
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task OneCliInvocationUploadsReadsBackAndStartsOnce(bool package)
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, true, true)]
+    public async Task OneCliInvocationUploadsReadsBackAndStartsOnlyWhenRequested(bool package, bool print, bool twoPlates)
     {
         var home = Directory.CreateTempSubdirectory("faber-job-loopback-");
         try
@@ -42,10 +47,10 @@ public sealed class X2DSubmissionTests
             files.Start();
             string name = package ? "pair.gcode.3mf" : "pair.gcode";
             string path = Path.Combine(home.FullName, name);
-            var content = SliceBytes(package);
+            var content = SliceBytes(package, twoPlates);
             await File.WriteAllBytesAsync(path, content, token);
-            var transfer = ServeFilesAsync(files, leaf, content, name, token);
-            var commands = ServeMqttAsync(mqtt, name, package, token);
+            var transfer = ServeFilesAsync(files, leaf, content, name, print, token);
+            var commands = print ? ServeMqttAsync(mqtt, name, package, twoPlates, token) : Task.CompletedTask;
             var registry = ManagedDrivers.Registry(home.FullName);
             registry.Add("home", "bambu", "lan", "127.0.0.1", Serial, Code);
             var builder = CliApplication.CreateBuilder();
@@ -62,23 +67,37 @@ public sealed class X2DSubmissionTests
             Console.SetOut(output);
             try
             {
-                var cli = app.RunAsync(["job", "send", "--printerName", "home", "--file", path, "--print", "--filament", "1=ams-0/slot-1"]);
+                string[] options = (print, twoPlates) switch
+                {
+                    (true, true) => ["--print", "--plate", "2", "--filament", "1=ams-0/slot-0", "--option", "bedLeveling=auto", "--option", "timelapse=false"],
+                    (true, false) => ["--print", "--filament", "1=ams-0/slot-1"],
+                    _ => [],
+                };
+                var cli = app.RunAsync(["job", "send", "--printerName", "home", "--file", path, .. options]);
                 await Task.WhenAll(transfer, commands, cli).WaitAsync(token);
                 Assert.Equal(0, await cli);
             }
             finally { Console.SetOut(previous); }
-            using var result = JsonDocument.Parse(output.ToString());
-            Assert.True(result.RootElement.GetProperty("success").GetBoolean());
-            Assert.Equal("701", result.RootElement.GetProperty("deviceTaskId").GetString());
-            Assert.Equal(result.RootElement.GetProperty("jobId").GetString(), registry.Get("home").Association?.JobId);
-            Assert.Equal(5, mqtt.RequestCount);
+            VerifySubmission(output.ToString(), print, registry.Get("home").Association?.JobId);
+            Assert.Equal(print ? 5 : 0, mqtt.RequestCount);
+            if (!print) Assert.Equal(0, mqtt.ConnectCount);
         }
         finally { home.Delete(recursive: true); }
     }
 
+    private static void VerifySubmission(string output, bool print, string? trackedJob)
+    {
+        using var result = JsonDocument.Parse(output);
+        Assert.True(result.RootElement.GetProperty("success").GetBoolean());
+        Assert.Equal(print ? "701" : null, result.RootElement.GetProperty("deviceTaskId").GetString());
+        var jobId = result.RootElement.GetProperty("jobId").GetString();
+        Assert.StartsWith("job-", jobId, StringComparison.Ordinal);
+        Assert.Equal(print ? jobId : null, trackedJob);
+    }
+
     private const string Active = """
         {"print":{"command":"push_status","msg":0,"gcode_state":"RUNNING","print_type":"local","task_id":"701",
-        "subtask_name":"pair","gcode_file":"Metadata/plate_2.gcode","plate_idx":2,"s_obj":[],"fun":"2000000000000"}}
+        "subtask_name":"pair","gcode_file":"/data/Metadata/plate_2.gcode","plate_idx":2,"s_obj":[],"fun":"2000000000000"}}
         """;
 
     private sealed class LoopbackPrinter : ICurrentPrinter
@@ -87,11 +106,127 @@ public sealed class X2DSubmissionTests
         public string ReadCredential(string expectedDriverKey) => Code;
     }
 
+    [Fact]
+    public async Task StorageExplainsInvalidHandshakeBeforeLogin()
+    {
+        using var files = new TcpListener(IPAddress.Loopback, 0);
+        files.Start();
+        using var root = BrokerPrinter.CreateRoot();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var storage = new BambuStorage(new LoopbackPrinter(), ((IPEndPoint)files.LocalEndpoint).Port, [root]);
+        var opening = storage.GetStorageAsync(deadline.Token);
+        using var client = await files.AcceptTcpClientAsync(deadline.Token);
+        await client.GetStream().WriteAsync("not a TLS reply"u8.ToArray(), deadline.Token);
+        var error = await Assert.ThrowsAnyAsync<IOException>(() => opening);
+        Assert.Contains("文件服务", error.Message);
+        Assert.DoesNotContain(Code, error.Message);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FileChannelSendsTlsCloseNotifyEvenWhenLoginIsRejected(bool reject)
+    {
+        using var root = BrokerPrinter.CreateRoot();
+        using var leaf = BrokerPrinter.IssuePrinterCertificate(Serial, root);
+        using var files = new TcpListener(IPAddress.Loopback, 0);
+        files.Start();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var token = deadline.Token;
+        var storage = new BambuStorage(new LoopbackPrinter(), ((IPEndPoint)files.LocalEndpoint).Port, [root]);
+        var opening = storage.OpenAsync(token);
+        using var peer = await files.AcceptTcpClientAsync(token);
+        using var tls = new SslStream(peer.GetStream());
+        if (reject)
+        {
+            await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = leaf, EnabledSslProtocols = SslProtocols.Tls12 }, token);
+            await BambuFileChannelTests.ReadAsync(tls, token);
+            await BambuFileChannelTests.FrameAsync(tls, new byte[] { 1, 0, 0, 0 }, token, 0x01013f);
+            await Assert.ThrowsAsync<IOException>(() => opening);
+        }
+        else
+        {
+            await FileLoginAsync(tls, leaf, token);
+            await using var channel = await opening;
+        }
+
+        // SslStream reports zero for both TCP EOF and close_notify. Require an actual TLS 1.2 alert first.
+        byte[] record = new byte[1];
+        Assert.Equal(1, await peer.Client.ReceiveAsync(record, SocketFlags.Peek, token));
+        Assert.Equal(21, record[0]);
+        Assert.Equal(0, await tls.ReadAsync(record, token));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FileServiceCanUseOnlyAnIssuerFromTheVerifiedPrinter(bool samePrinter)
+    {
+        using var root = BrokerPrinter.CreateRoot();
+        using var key = RSA.Create(2048);
+        var request = new CertificateRequest($"CN=File issuer {Guid.NewGuid():N}", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true));
+        var now = DateTimeOffset.UtcNow;
+        using var certificate = request.Create(root, now.AddHours(-2), now.AddHours(2), RandomNumberGenerator.GetBytes(16));
+        using var issuer = certificate.CopyWithPrivateKey(key);
+        using var leaf = BrokerPrinter.IssuePrinterCertificate(Serial, issuer);
+        using var mqttLeaf = BrokerPrinter.IssuePrinterCertificate(samePrinter ? Serial : "other", issuer);
+        using var mqtt = new TcpListener(IPAddress.Loopback, 0);
+        using var files = new TcpListener(IPAddress.Loopback, 0);
+        mqtt.Start();
+        files.Start();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var token = deadline.Token;
+        var storage = new BambuStorage(new LoopbackPrinter(), ((IPEndPoint)files.LocalEndpoint).Port,
+            [root], ((IPEndPoint)mqtt.LocalEndpoint).Port);
+        var mqttHandshake = HandshakeAsync(mqtt, mqttLeaf, [certificate, root], token);
+        var first = HandshakeAsync(files, leaf, null, token);
+        var opening = storage.OpenAsync(token);
+        // Finish the initial handshake before accepting the retry on the same listener.
+        await first;
+        if (!samePrinter)
+        {
+            await Assert.ThrowsAnyAsync<IOException>(() => opening);
+            Assert.False(files.Pending());
+        }
+        else
+        {
+            var accept = files.AcceptTcpClientAsync(token).AsTask();
+            if (await Task.WhenAny(accept, opening) == opening) await opening;
+            using var peer = await accept;
+            using var tls = new SslStream(peer.GetStream());
+            await FileLoginAsync(tls, leaf, token);
+            await using var channel = await opening;
+        }
+        await mqttHandshake;
+    }
+
+    private static async Task HandshakeAsync(TcpListener listener, X509Certificate2 leaf, X509Certificate2Collection? chain, CancellationToken token)
+    {
+        using var peer = await listener.AcceptTcpClientAsync(token);
+        using var tls = new SslStream(peer.GetStream());
+        try
+        {
+            await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+            {
+                ServerCertificateContext = SslStreamCertificateContext.Create(leaf, chain, offline: true),
+                EnabledSslProtocols = SslProtocols.Tls12,
+            }, token);
+            if (chain is null) Assert.Equal(0, await tls.ReadAsync(new byte[1], token));
+        }
+        catch (Exception ex) when (ex is IOException or AuthenticationException)
+        {
+            // A rejected handshake may close the socket or return a TLS alert.
+        }
+    }
+
     [Theory]
     [InlineData("objects")]
     [InlineData("no-image")]
     [InlineData("skip")]
     [InlineData("switch")]
+    [InlineData("switch-plate")]
     public async Task ExternalProjectIsReadFromPrinterAndRecheckedBeforeSkip(string scenario)
     {
         await using var mqtt = await BrokerPrinter.StartAsync(Serial, Code);
@@ -111,7 +246,7 @@ public sealed class X2DSubmissionTests
             Assert.Equal(scenario == "objects", plate.Image is not null);
             Assert.Equal(2, plate.Plate);
         }
-        else if (scenario == "switch")
+        else if (scenario is "switch" or "switch-plate")
             await Assert.ThrowsAsync<InvalidOperationException>(() => driver.SkipAsync(444, token));
         else
         {
@@ -129,7 +264,14 @@ public sealed class X2DSubmissionTests
         await broker.Request.Task.WaitAsync(token);
         await broker.ReportAsync(Active, token);
         await broker.SecondRequest.Task.WaitAsync(token);
-        await broker.ReportAsync(scenario == "switch" ? Active.Replace("701", "702", StringComparison.Ordinal) : Active, token);
+        string refreshed = scenario switch
+        {
+            "switch" => Active.Replace("701", "702", StringComparison.Ordinal),
+            "switch-plate" => Active.Replace("plate_2.gcode", "plate_1.gcode", StringComparison.Ordinal)
+                .Replace("\"plate_idx\":2", "\"plate_idx\":1", StringComparison.Ordinal),
+            _ => Active,
+        };
+        await broker.ReportAsync(refreshed, token);
         if (scenario != "skip") return;
         var skipped = await broker.ThirdRequest.Task.WaitAsync(token);
         using var json = JsonDocument.Parse(skipped.Payload);
@@ -149,7 +291,9 @@ public sealed class X2DSubmissionTests
         using var stream = new SslStream(peer.GetStream());
         await FileLoginAsync(stream, leaf, token);
         const string xml = """
-            <config><plate><metadata key="index" value="2"/><metadata key="label_object_enabled" value="true"/>
+            <config><plate><metadata key="index" value="1"/><metadata key="label_object_enabled" value="false"/>
+            <object identify_id="1" name="single"/></plate>
+            <plate><metadata key="index" value="2"/><metadata key="label_object_enabled" value="true"/>
             <object identify_id="444" name="left"/><object identify_id="480" name="right"/></plate></config>
             """;
         await ProjectMemberAsync(stream, "Metadata/slice_info.config", Encoding.UTF8.GetBytes(xml), token);
@@ -174,7 +318,7 @@ public sealed class X2DSubmissionTests
         await BambuFileChannelTests.DownloadAsync(stream, request, data, FirmwareDigest(data), token);
     }
 
-    private static byte[] SliceBytes(bool package)
+    private static byte[] SliceBytes(bool package, bool twoPlates)
     {
         const string instructions = """
             ; HEADER_BLOCK_START
@@ -191,14 +335,26 @@ public sealed class X2DSubmissionTests
         using var bytes = new MemoryStream();
         using (var zip = new ZipArchive(bytes, ZipArchiveMode.Create, leaveOpen: true))
         {
-            using (var gcode = new StreamWriter(zip.CreateEntry("Metadata/plate_1.gcode").Open())) gcode.Write(instructions);
-            using var xml = new StreamWriter(zip.CreateEntry("Metadata/slice_info.config").Open());
-            xml.Write("""<config><plate><metadata key="index" value="1"/><metadata key="printer_model_id" value="N6"/><filament id="1" type="PETG" color="#112233"/></plate></config>""");
+            Add(zip, "Metadata/plate_1.gcode", instructions);
+            const string first = """<plate><metadata key="index" value="1"/><metadata key="printer_model_id" value="N6"/><filament id="1" type="PETG" color="#112233"/></plate>""";
+            const string second = """<plate><metadata key="index" value="2"/><metadata key="printer_model_id" value=""/><filament id="1" type="PETG" color="#00000000"/></plate>""";
+            if (twoPlates)
+            {
+                Add(zip, "Metadata/project_settings.config", """{"printer_model":"Bambu Lab X2D"}""");
+                Add(zip, "Metadata/plate_2.gcode", instructions.Replace("#112233", "#00000000", StringComparison.Ordinal));
+            }
+            Add(zip, "Metadata/slice_info.config", $"<config>{first}{(twoPlates ? second : string.Empty)}</config>");
         }
         return bytes.ToArray();
     }
 
-    private static async Task ServeMqttAsync(BrokerPrinter broker, string name, bool package, CancellationToken token)
+    private static void Add(ZipArchive zip, string path, string content)
+    {
+        using var writer = new StreamWriter(zip.CreateEntry(path).Open());
+        writer.Write(content);
+    }
+
+    private static async Task ServeMqttAsync(BrokerPrinter broker, string name, bool package, bool twoPlates, CancellationToken token)
     {
         string? title = null;
         for (int index = 0; index < 5; index++)
@@ -207,8 +363,13 @@ public sealed class X2DSubmissionTests
             using var doc = JsonDocument.Parse(message.Payload);
             if (doc.RootElement.TryGetProperty("pushing", out _))
             {
-                string status = title is null ? Report : Report.Replace("FAILED", "RUNNING", StringComparison.Ordinal)
-                    .Replace("previous", title, StringComparison.Ordinal).Replace("700", "701", StringComparison.Ordinal);
+                string status = title switch
+                {
+                    null => Report,
+                    _ when twoPlates => Active.Replace("pair", title, StringComparison.Ordinal),
+                    _ => Report.Replace("FAILED", "RUNNING", StringComparison.Ordinal)
+                        .Replace("700", "701", StringComparison.Ordinal).Replace("previous", title, StringComparison.Ordinal),
+                };
                 await broker.ReportAsync(status, token);
                 continue;
             }
@@ -216,8 +377,8 @@ public sealed class X2DSubmissionTests
             var command = doc.RootElement.GetProperty("print");
             string action = package ? "project_file" : "gcode_file";
             Assert.Equal(action, command.GetProperty("command").GetString());
-            Assert.Equal(1, command.GetProperty("ams_mapping")[0].GetInt32());
-            if (package) Assert.Equal("file:///media/usb0/" + name, command.GetProperty("url").GetString());
+            Assert.Equal(twoPlates ? 0 : 1, Assert.Single(command.GetProperty("ams_mapping").EnumerateArray()).GetInt32());
+            if (package) VerifyProjectCommand(command, name, twoPlates);
             else Assert.Equal("/media/usb0/" + name, command.GetProperty("param").GetString());
             title = package ? command.GetProperty("subtask_name").GetString() : name;
             string? seq = command.GetProperty("sequence_id").GetString();
@@ -226,9 +387,24 @@ public sealed class X2DSubmissionTests
         Assert.NotNull(title);
     }
 
-    private static async Task ServeFilesAsync(TcpListener listener, X509Certificate2 leaf, byte[] bytes, string name, CancellationToken token)
+    private static void VerifyProjectCommand(JsonElement command, string name, bool twoPlates)
     {
-        for (int connection = 0; connection < 3; connection++)
+        Assert.Equal(name, command.GetProperty("file").GetString());
+        Assert.Equal("file:///media/usb0/" + name, command.GetProperty("url").GetString());
+        Assert.Equal(twoPlates ? "Metadata/plate_2.gcode" : "Metadata/plate_1.gcode", command.GetProperty("param").GetString());
+        Assert.True(command.GetProperty("use_ams").GetBoolean());
+        var mapping = Assert.Single(command.GetProperty("ams_mapping2").EnumerateArray());
+        Assert.Equal(0, mapping.GetProperty("ams_id").GetInt32());
+        Assert.Equal(twoPlates ? 0 : 1, mapping.GetProperty("slot_id").GetInt32());
+        if (!twoPlates) return;
+        Assert.False(command.GetProperty("bed_leveling").GetBoolean());
+        Assert.Equal(2, command.GetProperty("auto_bed_leveling").GetInt32());
+        Assert.False(command.GetProperty("timelapse").GetBoolean());
+    }
+
+    private static async Task ServeFilesAsync(TcpListener listener, X509Certificate2 leaf, byte[] bytes, string name, bool print, CancellationToken token)
+    {
+        for (int connection = 0; connection < (print ? 3 : 2); connection++)
         {
             using var peer = await listener.AcceptTcpClientAsync(token);
             using var tls = new SslStream(peer.GetStream());

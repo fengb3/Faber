@@ -16,6 +16,8 @@ internal sealed class StoragePathOccupiedException(string path) : IOException("�
     internal string Name { get; } = path;
 }
 
+internal sealed class UploadRejectedException(int result) : IOException($"文件服务拒绝上传（错误码 {result}）。");
+
 internal sealed class BambuFileChannel(Stream stream) : IAsyncDisposable
 {
     private const int Control = 0x02013f;
@@ -23,26 +25,84 @@ internal sealed class BambuFileChannel(Stream stream) : IAsyncDisposable
     private int sequence;
 
     internal static async Task<BambuFileChannel> OpenAsync((string Host, string DeviceId, string AccessCode) target,
-        int port, X509Certificate2Collection roots, CancellationToken token)
+        int port, int mqttPort, X509Certificate2Collection roots, CancellationToken token)
     {
-        var client = new TcpClient();
+        SslStream tls;
         try
         {
-            await client.ConnectAsync(target.Host, port, token);
-            var tls = new SslStream(client.GetStream());
-            await tls.AuthenticateAsClientAsync(TlsOptions(target.DeviceId, roots), token);
-            var channel = new BambuFileChannel(tls);
+            tls = await ConnectAsync(target.Host, port, target.DeviceId, roots, mqttPort, token);
+        }
+        catch (AuthenticationException ex)
+        {
+            throw new IOException("打印机文件服务 TLS 验证失败，请检查证书链与设备序列号。", ex);
+        }
+        catch (Exception ex) when (ex is IOException or SocketException)
+        {
+            throw new IOException("无法与打印机文件服务建立安全连接，请检查局域网和设备连接状态。", ex);
+        }
+        var channel = new BambuFileChannel(tls);
+        try
+        {
             await channel.LoginAsync(target.AccessCode, token);
             return channel;
         }
         catch
         {
+            await channel.DisposeAsync();
+            throw;
+        }
+    }
+
+    private static async Task<SslStream> ConnectAsync(string host, int port, string deviceId,
+        X509Certificate2Collection roots, int mqttPort, CancellationToken token)
+    {
+        bool partial = false;
+        var options = TlsOptions(deviceId, roots, () => partial = true);
+        try
+        {
+            return await HandshakeAsync(host, port, options, token);
+        }
+        catch (AuthenticationException) when (partial)
+        {
+            // Some X2D file endpoints send only the leaf. Borrow issuer candidates from
+            // the same printer's verified MQTT TLS handshake before sending any credentials.
+            var issuers = new X509Certificate2Collection();
+            try
+            {
+                var mqtt = await HandshakeAsync(host, mqttPort, TlsOptions(deviceId, roots, collect: issuers), token);
+                await CloseAsync(mqtt);
+                if (issuers.Count == 0) throw;
+                options.CertificateChainPolicy!.ExtraStore.AddRange(issuers);
+                return await HandshakeAsync(host, port, options, token);
+            }
+            finally
+            {
+                foreach (var issuer in issuers) issuer.Dispose();
+            }
+        }
+    }
+
+    private static async Task<SslStream> HandshakeAsync(string host, int port, SslClientAuthenticationOptions options, CancellationToken token)
+    {
+        var client = new TcpClient();
+        SslStream? tls = null;
+        try
+        {
+            await client.ConnectAsync(host, port, token);
+            tls = new SslStream(client.GetStream());
+            await tls.AuthenticateAsClientAsync(options, token);
+            return tls;
+        }
+        catch
+        {
+            if (tls is not null) await tls.DisposeAsync();
             client.Dispose();
             throw;
         }
     }
 
-    private static SslClientAuthenticationOptions TlsOptions(string deviceId, X509Certificate2Collection roots)
+    private static SslClientAuthenticationOptions TlsOptions(string deviceId, X509Certificate2Collection roots,
+        Action? incomplete = null, X509Certificate2Collection? collect = null)
     {
         var policy = new X509ChainPolicy
         {
@@ -56,8 +116,8 @@ internal sealed class BambuFileChannel(Stream stream) : IAsyncDisposable
             TargetHost = deviceId,
             CertificateChainPolicy = policy,
             EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
-            RemoteCertificateValidationCallback = (_, cert, _, errors) => errors == SslPolicyErrors.None
-                && cert is X509Certificate2 leaf && leaf.MatchesHostname(deviceId, allowWildcards: false, allowCommonName: true),
+            RemoteCertificateValidationCallback = (_, cert, chain, errors) =>
+                BambuLanReader.ValidatePrinterCertificate(deviceId, cert, chain, errors, collect, incomplete),
         };
     }
 
@@ -98,7 +158,9 @@ internal sealed class BambuFileChannel(Stream stream) : IAsyncDisposable
         byte[] head = new byte[16];
         await stream.ReadExactlyAsync(head, token);
         int length = BinaryPrimitives.ReadInt32LittleEndian(head);
-        if (length is < 0 or > 4 * 1024 * 1024 || BinaryPrimitives.ReadInt32LittleEndian(head.AsSpan(4)) != channel)
+        // X2D replies vary byte 7 even for the same RPC. Validate the subchannel and magic in bytes 4–6.
+        int receivedChannel = BinaryPrimitives.ReadInt32LittleEndian(head.AsSpan(4)) & 0x00FFFFFF;
+        if (length is < 0 or > 4 * 1024 * 1024 || receivedChannel != channel)
             throw new IOException("文件服务返回无效帧。");
         byte[] data = new byte[length];
         await stream.ReadExactlyAsync(data, token);
@@ -222,6 +284,7 @@ internal sealed class BambuFileChannel(Stream stream) : IAsyncDisposable
         await RequestAsync(5, new() { ["type"] = "model", ["storage"] = storage, ["path"] = name, ["total"] = source.Length }, default, token);
         var init = await ResponseAsync(5, token);
         if (init.Result == 19) throw new StoragePathOccupiedException(name);
+        CheckUploadResult(init.Result);
         if (init.Result != 1 || Int(init.Reply, "offset") != 0) throw new IOException("设备未接受新文件，请核对存储权限及空间。");
         int kib = Int(init.Reply, "chunk_size");
         if (kib is <= 0 or > 1024 || source.Length <= 0) throw new IOException("无效的文件或分片大小。");
@@ -238,8 +301,33 @@ internal sealed class BambuFileChannel(Stream stream) : IAsyncDisposable
             if (source.Position == source.Length) fragment["file_md5"] = Convert.ToHexStringLower(digest.GetHashAndReset());
             await RequestAsync(5, fragment, buffer.AsMemory(0, size), token);
         }
-        if ((await ResponseAsync(5, token)).Result != 0) throw new IOException("文件上传未收到成功回执。");
+        int result = (await ResponseAsync(5, token)).Result;
+        CheckUploadResult(result);
+        if (result != 0) throw new IOException("文件上传未收到成功回执。");
     }
 
-    public ValueTask DisposeAsync() => stream.DisposeAsync();
+    private static void CheckUploadResult(int result)
+    {
+        // Only terminal file-service error codes are conclusive. CONTINUE and unrecognized replies are not.
+        if (result is (>= 2 and <= 6) or (>= 10 and <= 25)) throw new UploadRejectedException(result);
+    }
+
+    public ValueTask DisposeAsync() => CloseAsync(stream);
+
+    private static async ValueTask CloseAsync(Stream transport)
+    {
+        try
+        {
+            if (transport is SslStream { IsAuthenticated: true } tls)
+                await tls.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(1), CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or OperationCanceledException or TimeoutException)
+        {
+            // A disconnected peer may not accept close_notify. Preserve the original operation's outcome.
+        }
+        finally
+        {
+            await transport.DisposeAsync();
+        }
+    }
 }

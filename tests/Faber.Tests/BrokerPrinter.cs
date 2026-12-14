@@ -152,7 +152,8 @@ internal sealed class BrokerPrinter : IAsyncDisposable
     public static X509Certificate2 CreateRoot()
     {
         using var key = RSA.Create(2048);
-        var request = new CertificateRequest("CN=Faber test CA", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        // The MQTT and RTSP fixtures share a trust store. OpenSSL may select the first root with a matching subject.
+        var request = new CertificateRequest($"CN=Faber test CA {Guid.NewGuid():N}", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
         request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true));
         var now = DateTimeOffset.UtcNow;

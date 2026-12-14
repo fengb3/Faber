@@ -24,6 +24,7 @@ internal sealed record BambuModel(
     IReadOnlyList<string> Subseries,
     bool? SupportsFdm,
     BambuChamberCapabilities Chamber,
+    int? BedLevelingModes,
     IReadOnlyList<BambuFanMapping> FanMappings);
 
 internal sealed record BambuChamberCapabilities(

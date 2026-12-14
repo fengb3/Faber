@@ -38,7 +38,8 @@ internal sealed partial class BambuReports
     private void MergeOptions(JsonElement print, bool full)
     {
         if (full) { hasTimelapse = null; cardState = null; timelapseKit = false; }
-        levelingModes = ReadInt(print, "support_bed_leveling", full ? null : levelingModes, 2);
+        // X2D full reports can omit the Studio model capability. An explicit value always wins.
+        levelingModes = ReadInt(print, "support_bed_leveling", full ? model?.BedLevelingModes : levelingModes, 2);
         if (print.TryGetProperty("support_timelapse", out var supported))
             hasTimelapse = supported.ValueKind == JsonValueKind.True;
         else if (hasTimelapse is null && print.TryGetProperty("ipcam", out var camera) && camera.ValueKind == JsonValueKind.Object

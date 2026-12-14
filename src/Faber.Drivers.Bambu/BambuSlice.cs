@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO.Compression;
+using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
 using Faber.Sdk;
@@ -31,11 +32,59 @@ internal sealed record BambuSlice(int Plate, SliceFilament[] Filaments)
         string gcode = string.Create(CultureInfo.InvariantCulture, $"Metadata/plate_{id}.gcode");
         if (zip.Entries.SingleOrDefault(e => e.FullName == gcode) is not { Length: > 0 } member)
             throw new InvalidOperationException("指定盘尚未切片。");
-        using (var reader = new StreamReader(member.Open())) RequireToolpath(reader);
-        CheckModel(Meta(plate, "printer_model_id"));
         var materials = plate.Elements("filament").Select(f => new SliceFilament(ParseId((string?)f.Attribute("id")),
             (string?)f.Attribute("type"), (string?)f.Attribute("color"))).ToArray();
+        var model = Meta(plate, "printer_model_id");
+        if (string.IsNullOrWhiteSpace(model))
+        {
+            // Bambu Studio CLI can leave the plate model blank. Require both project and selected G-code to identify X2D.
+            CheckProjectModel(zip);
+            using var data = member.Open();
+            CheckFilaments(materials, ReadGcode(data).Filaments);
+        }
+        else
+        {
+            using var reader = new StreamReader(member.Open());
+            RequireToolpath(reader);
+            CheckModel(model);
+        }
+
         return new(id, materials);
+    }
+
+    private static void CheckFilaments(SliceFilament[] declared, SliceFilament[] used)
+    {
+        const string error = "所选盘的耗材清单与 G-code 不一致或无法核实。";
+        if (used.Length == 0 || declared.Length != used.Length || declared.DistinctBy(f => f.Id).Count() != declared.Length)
+            throw new InvalidOperationException(error);
+        var byId = declared.ToDictionary(f => f.Id);
+
+        foreach (var filament in used)
+        {
+            if (!byId.Remove(filament.Id, out var expected) || !Known(filament.Material) || !Known(expected.Material)
+                || !string.Equals(filament.Material, expected.Material, StringComparison.OrdinalIgnoreCase)
+                || Color(filament.Color) != Color(expected.Color))
+                throw new InvalidOperationException(error);
+        }
+    }
+
+    private static void CheckProjectModel(ZipArchive zip)
+    {
+        var entry = zip.Entries.SingleOrDefault(e => e.FullName == "Metadata/project_settings.config");
+        if (entry is not { Length: > 0 and <= 16 * 1024 * 1024 })
+            throw new InvalidOperationException("缺少有效的切片项目配置。");
+        try
+        {
+            using var data = entry.Open();
+            using var project = JsonDocument.Parse(data, new JsonDocumentOptions { AllowDuplicateProperties = false });
+            var root = project.RootElement;
+            CheckModel(root.ValueKind == JsonValueKind.Object && root.TryGetProperty("printer_model", out var model)
+                && model.ValueKind == JsonValueKind.String ? model.GetString() : null);
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidOperationException("切片项目配置无效。", ex);
+        }
     }
 
     private static XElement Member(ZipArchive zip, string name)

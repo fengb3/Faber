@@ -26,6 +26,7 @@ internal sealed class BambuJobSession : IDisposable
     private readonly string sequence = RandomNumberGenerator.GetInt32(30000, int.MaxValue).ToString(CultureInfo.InvariantCulture);
     private BambuControlCommand? pending;
     private string? baseline;
+    private string? baselineName;
     private string? title;
     private bool ended;
 
@@ -102,9 +103,16 @@ internal sealed class BambuJobSession : IDisposable
             return;
         }
         if (before == reports.FullRevision && observed is null) return;
-        bool? matches = baseline is not null && baseline == latest.DeviceTaskId ? MatchesControl(latest.State) : null;
+        RecordControlReadback(latest);
+    }
+
+    private void RecordControlReadback(PrinterSnapshot latest)
+    {
+        bool changed = latest.DeviceTaskId != baseline
+            || (baselineName is not null && latest.JobName is not null && baselineName != latest.JobName);
+        bool? matches = baseline is not null && !changed ? MatchesControl(latest.State) : null;
         observed = new(latest.State, latest.DeviceTaskId, reports.Skipped, reports.JobError, matches);
-        if (matches == true || latest.DeviceTaskId != baseline) matched.TrySetResult(observed);
+        if (matches == true || changed) matched.TrySetResult(observed);
     }
 
     private bool? MatchesControl(string? state) => pending?.Command switch
@@ -156,6 +164,7 @@ internal sealed class BambuJobSession : IDisposable
                 skippedId = (int?)body["obj_list"]?[0];
                 title = expectedTitle;
                 baseline = reports.Latest?.DeviceTaskId;
+                baselineName = reports.Latest?.JobName;
                 pending = command;
                 publish = client.PublishAsync(message, token);
             }

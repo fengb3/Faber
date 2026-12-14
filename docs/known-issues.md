@@ -1,11 +1,12 @@
 # Faber 已知问题与待验证事项
 
-截至 2026-12-13，已核对到 0.1.5。当前优先推进 [0.2.0 单机打印任务](versions/0.2.x-print-jobs.md#v020)，以下事项留待后续集中处理，尚未安排修复版本。
+截至 2026-12-14，已核对到 [0.2.0 单机打印任务的 X2D 真机测试](versions/0.2.x-print-jobs.md#x2d-真机验收清单)。以下事项尚未安排修复版本。
 
 ## 已观察到的异常
 
 | 问题 | 现场证据与影响 | 后续如何核对 |
 |---|---|---|
+| X2D 文件服务握手中断 | 0.2.0 在 Windows x64 连接固件 `01.03.00.00`。文件端口 6000 建连后约 20 秒断开，未收到 TLS 数据，同时仍能查状态、从面板浏览 USB。操作者重启后传输恢复。[第 2 步记录](versions/0.2.x-print-jobs.md#x2d-真机验收清单) | 区分握手前断开和证书链不完整。记录断开前最后一次请求、TLS 关闭过程与恢复条件。正常关闭已在回环中验证，尚未确认中断原因。 |
 | 相机实况间歇断流 | X2D 在 Windows x64 上运行 `camera live` 时曾在约 18.8 秒和 113 秒后中断。单独取流也出现过。部分诊断捕获到解密失败，尚不能据此解释所有断流。[取流记录](../src/Faber.Drivers.Bambu/hardware-reports.md#014-x2d-原始取流) | 分别长时间运行单独取流和与 `watch` 并行取流，记录先断开的连接、持续时间、驱动与播放器各自的退出状态。真机已观察到 TCP 连接关闭，尚未确认设备是否收到协议关闭通知。 |
 | 状态查询与持续监看偶发断连 | X2D 的 `status` 曾查询失败，`inspect` 和 `watch` 曾在读取状态期间断开。重新查询能恢复。高温补测首轮因监看中断而主动关热。[查询记录](versions/0.1.x-printer-routes.md#v015-hardware) · [监看记录](versions/0.1.x-printer-routes.md#v015-thermal) | 对照单次查询、持续监看和并行连接，定位断连阶段。将 MQTT 与相机媒体连接分开记录，避免因读取失败重复下发控制。 |
 | 空闲加热时舱温目标归零 | X2D 已切换至 `heating` 并读回 60 °C 目标。约 5 分钟后实测 37 °C、目标已为 0，早于脚本关热请求。关热后仍读到 `heating`。停热原因未确认。[独立查询记录](versions/0.1.x-printer-routes.md#v015-thermal) | 在 [Issue #9](https://github.com/fengb3/Faber/issues/9) 跟踪固件、面板提示和控制时间线。保留设备停热行为，不自动续热。 |
@@ -14,6 +15,7 @@
 
 | 项目 | 已知边界 | 后续如何核对 |
 |---|---|---|
+| X2D 裸 G-code 暂停 | 0.2.0 在 Windows x64 通过 USB 启动裸文件。固件 `01.03.00.00` 在第 2 层拒绝暂停，随后报告 `0502C012`，任务继续至自然完成。同机切片包暂停、继续均成功。[两单实测](versions/0.2.x-print-jobs.md#x2d-真机验收清单) | 对照相同模型的两种格式和面板可用操作，区分格式、任务来源和阶段的影响。拒绝后先查询实际状态，避免重复发送。 |
 | XYZ 坐标与剩余行程 | X2D 能读到各轴归零标记。当前 `motion` 的 `position` 为 `null`，不能推算剩余行程。单次允许步长也不能说明还有多少移动空间。[运动字段](../src/Faber.Drivers.Bambu/hardware-reports.md#012-温度灯光运动和设备报错) | 查找可靠的位置和轴限位数据，与机身实测对照。无证据时维持未知。 |
 | HMS 告警的设备时间 | 已记录 Faber 看到告警和确认解除的时间。设备时间字段语义、时区还未核实，`occurredAt` 和 `clearedAt` 保持 `null`。[告警字段](versions/0.1.x-printer-routes.md#查询设备报错) | 对照脱敏报告和面板时间，区分设备事件发生时间与 Faber 采集时间。 |
 | AMS 支撑料用途 | 一份 X2D 样本中，Faber 显示基础材质 `PLA`，Studio 和 OrcaSlicer 还标出了支撑用途 `Sup.PLA`。[显示差异](../src/Faber.Drivers.Bambu/hardware-reports.md#同一设备的显示差异) | 对照普通料与支撑料的预设和上报字段，确认哪些机型能可靠识别用途。 |
@@ -30,6 +32,8 @@
 | 跨平台原生包 | 0.1.5 已核对 Windows x64。此前 WSL 上的输出组件测试只覆盖了部分路径。[平台记录](versions/0.1.x-printer-routes.md#自动化与原生包回归) | 对同一提交补跑 [Driver bundles](../.github/workflows/driver-bundles.yml)，核对 Linux x64、macOS arm64 的原生包、工具安装和插件加载。 |
 
 ## 开发与测试环境
+
+- **相机回环测试。** 0.2.0 在 WSL 首次执行时，模拟 MQTT 和相机的两个测试根证书同名，OpenSSL 选错签发者。给测试根分配独立名称后，Linux x64 Release 完整复跑通过。Windows 上 `BambuRtspTests` 的 `early-overflow` 在 Release 和 Debug 全套并发执行时各有一次超过 12 秒。保留原超时限制，单独复跑该组 17 项、完整 Release 和串行 Debug 各 921 项均通过。超时原因仍待核对。[0.2.0 验证记录](versions/0.2.x-print-jobs.md#x2d-真机验收清单)
 
 - **PowerShell 实况管道。** Windows 上使用 PowerShell 7.7.0 和测试插件时，接收方提前退出可能触发 `NativeCommandFailed`，即使发送方已成功。改用 `cmd /d /c` 或直接连接进程已通过复测。后续按终端版本对照两端退出码。[管道实测](versions/0.1.x-printer-routes.md#自动化与原生包回归)
 

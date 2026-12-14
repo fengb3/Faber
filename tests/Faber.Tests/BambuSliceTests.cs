@@ -7,6 +7,19 @@ namespace Faber.Tests;
 
 public sealed class BambuSliceTests
 {
+    private const string X2DProject = """{"printer_model":"Bambu Lab X2D"}""";
+    private const string X2DGcode = """
+        ; HEADER_BLOCK_START
+        ; filament: 1
+        ; HEADER_BLOCK_END
+        ; CONFIG_BLOCK_START
+        ; printer_model = Bambu Lab X2D
+        ; filament_type = PETG
+        ; filament_colour = #00AE42
+        ; CONFIG_BLOCK_END
+        G1 X1 Y1 E1
+        """;
+
     [Theory]
     [InlineData("PETG", "#00AA11", "PETG", "00AA11FF", true, false, true)]
     [InlineData("PETG", "#00AA11", "PETG", "00BB11FF", true, false, false)]
@@ -65,6 +78,110 @@ public sealed class BambuSliceTests
         Assert.Throws<InvalidOperationException>(() => BambuSlice.ReadPackage(file, 1));
         Assert.Throws<InvalidOperationException>(() => BambuSlice.ReadPackage(file, 3));
         Assert.Equal(new(3, "PLA", "#112233"), Assert.Single(BambuSlice.ReadPackage(file, 2).Filaments));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("  ")]
+    public void MissingAndBlankPlateModelsRequireSelectionAndUseBothX2DConfigs(string modelId)
+    {
+        using var file = CliPackage(modelId, X2DProject, X2DGcode);
+        Assert.Throws<InvalidOperationException>(() => BambuSlice.ReadPackage(file, null));
+        Assert.Throws<InvalidOperationException>(() => BambuSlice.ReadPackage(file, 3));
+        foreach (int id in new[] { 1, 2 })
+        {
+            var slice = BambuSlice.ReadPackage(file, id);
+            Assert.Equal(id, slice.Plate);
+            Assert.Equal(new(1, "PETG", "#00AE42"), Assert.Single(slice.Filaments));
+        }
+    }
+
+    [Theory]
+    [InlineData("X1C", X2DProject)]
+    [InlineData("unknown", X2DProject)]
+    [InlineData("", null)]
+    [InlineData("", "{}")]
+    [InlineData("", "{")]
+    [InlineData("", """{"printer_model":"Bambu Lab X1 Carbon"}""")]
+    [InlineData("", """{"printer_model":"X1C","printer_model":"X2D"}""")]
+    public void GcodeAloneCannotOverrideOtherOrUnverifiedModels(string modelId, string? project)
+    {
+        using var file = CliPackage(modelId, project, X2DGcode);
+        Assert.Throws<InvalidOperationException>(() => BambuSlice.ReadPackage(file, 2));
+    }
+
+    [Theory]
+    [InlineData("Bambu Lab X2D", "Bambu Lab A1")]
+    [InlineData("Bambu Lab X2D", "")]
+    [InlineData("; CONFIG_BLOCK_START", "")]
+    [InlineData("; CONFIG_BLOCK_END", "")]
+    [InlineData("G1 X1 Y1 E1", "; no toolpath")]
+    public void ProjectAndOtherPlateCannotReplaceSelectedPlateEvidence(string original, string replacement)
+    {
+        using var file = CliPackage("", X2DProject, X2DGcode.Replace(original, replacement, StringComparison.Ordinal));
+        Assert.Equal(1, BambuSlice.ReadPackage(file, 1).Plate);
+        Assert.Throws<InvalidOperationException>(() => BambuSlice.ReadPackage(file, 2));
+    }
+
+    [Theory]
+    [InlineData("; filament: 1", "; filament: 2")]
+    [InlineData("; filament: 1", "; filament: 1,1")]
+    [InlineData("; filament: 1", "; filament: 1,2")]
+    [InlineData("; filament: 1", "; filament: ")]
+    [InlineData("; filament_type = PETG", "")]
+    [InlineData("PETG", "PLA")]
+    [InlineData("; filament_colour = #00AE42", "")]
+    [InlineData("#00AE42", "#00AE4200")]
+    public void BlankModelRequiresMatchingUsedFilaments(string original, string replacement)
+    {
+        using var file = CliPackage("", X2DProject, X2DGcode.Replace(original, replacement, StringComparison.Ordinal));
+        Assert.Throws<InvalidOperationException>(() => BambuSlice.ReadPackage(file, 2));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("""<filament id="1" type="PETG"/>""")]
+    [InlineData("""<filament id="1" color="#00AE42"/>""")]
+    [InlineData("""<filament id="1" type="PETG" color="#00AE42"/><filament id="2" type="PETG" color="#00AE42"/>""")]
+    [InlineData("""<filament id="1" type="PETG" color="#00AE42"/><filament id="1" type="PETG" color="#00AE42"/>""")]
+    public void BlankModelRejectsIncompleteOrAmbiguousSliceFilaments(string filaments)
+    {
+        using var file = CliPackage("", X2DProject, X2DGcode, filaments);
+        Assert.Throws<InvalidOperationException>(() => BambuSlice.ReadPackage(file, 2));
+    }
+
+    [Fact]
+    public void BlankModelMatchesFilamentsByIdAndNormalizedColor()
+    {
+        const string filaments = """
+            <filament id="2" type="PLA" color="#00000000"/>
+            <filament id="1" type="PETG" color="00ae42ff"/>
+            """;
+        var gcode = X2DGcode.Replace("filament: 1", "filament: 1,2", StringComparison.Ordinal)
+            .Replace("PETG", "PETG;PLA", StringComparison.Ordinal)
+            .Replace("#00AE42", "#00AE42;#00000000", StringComparison.Ordinal);
+        using var file = CliPackage("", X2DProject, gcode, filaments);
+        var slice = BambuSlice.ReadPackage(file, 2);
+        Assert.Equal([new SliceFilament(2, "PLA", "#00000000"), new(1, "PETG", "00ae42ff")], slice.Filaments);
+    }
+
+    private static MemoryStream CliPackage(string modelId, string? project, string secondGcode,
+        string filaments = """<filament id="1" type="PETG" color="#00AE42"/>""")
+    {
+        var file = new MemoryStream();
+        using var zip = new ZipArchive(file, ZipArchiveMode.Create, leaveOpen: true);
+        Add(zip, "Metadata/slice_info.config", $"""
+            <config>
+              <plate><metadata key="index" value="1"/>
+                <filament id="1" type="PETG" color="#00AE42"/></plate>
+              <plate><metadata key="index" value="2"/><metadata key="printer_model_id" value="{modelId}"/>
+                {filaments}</plate>
+            </config>
+            """);
+        if (project is not null) Add(zip, "Metadata/project_settings.config", project);
+        Add(zip, "Metadata/plate_1.gcode", X2DGcode);
+        Add(zip, "Metadata/plate_2.gcode", secondGcode);
+        return file;
     }
 
     private static void Add(ZipArchive zip, string path, string content)

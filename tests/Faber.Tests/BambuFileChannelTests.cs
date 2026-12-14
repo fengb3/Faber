@@ -17,11 +17,63 @@ public sealed class BambuFileChannelTests
     private const string HelloMd5 = "5d41402abc4b2a76b9719d911017c592";
 
     [Theory]
+    [InlineData(0xAE02013Fu, true)]
+    [InlineData(0x0001013Fu, false)]
+    [InlineData(0xAB02013Eu, false)]
+    public async Task FileRepliesRecognizeTheX2DChannelWithVariableHighByte(uint channel, bool valid)
+    {
+        await using var wire = new MemoryStream();
+        await FrameAsync(wire, new byte[4], CancellationToken.None, 0x01013f);
+        await FrameAsync(wire, """{"mtype":12291,"sequence":0,"result":0,"reply":{}}"""u8.ToArray(),
+            CancellationToken.None, unchecked((int)channel));
+        await using var files = new BambuFileChannel(new ReplyStream(wire.ToArray()));
+        var login = files.LoginAsync("FAKECODE", CancellationToken.None);
+        if (valid) await login;
+        else await Assert.ThrowsAsync<IOException>(() => login);
+    }
+
+    private sealed class ReplyStream(byte[] responses) : MemoryStream(responses, writable: false)
+    {
+        public List<byte> Requests { get; } = [];
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Requests.AddRange(buffer.Span);
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    [Fact]
+    public async Task InterruptedPathProbeStopsBeforeUpload()
+    {
+        // Replay a truncated response so EOF is deterministic even when TCP close is delayed.
+        var directory = Directory.CreateTempSubdirectory("faber-wire-");
+        try
+        {
+            string path = Path.Combine(directory.FullName, Filename);
+            await File.WriteAllTextAsync(path, "hello");
+            await using var wire = new MemoryStream();
+            await ReplyAsync(wire, new() { ["cmdtype"] = 7, ["sequence"] = 1 }, 0,
+                new() { ["storage"] = new JsonArray("udisk"), ["upload_storage"] = new JsonArray("udisk") }, CancellationToken.None);
+            wire.Write([0x10, 0, 0, 0]);
+            var stream = new ReplyStream(wire.ToArray());
+            await using var files = new BambuFileChannel(stream);
+            await Assert.ThrowsAsync<EndOfStreamException>(() =>
+                BambuStorage.StoreOnChannelAsync(files, new("usb", path, Filename), CancellationToken.None));
+            await using var sent = new MemoryStream(stream.Requests.ToArray());
+            await RequestAsync(sent, 7, CancellationToken.None);
+            var probe = await RequestAsync(sent, 4, CancellationToken.None);
+            Assert.Equal(Root + Filename, (string?)probe["req"]?["path"]);
+            Assert.Equal(sent.Length, sent.Position);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Theory]
     [InlineData("identical")]
     [InlineData("different")]
     [InlineData("unknown")]
     [InlineData("badDigest")]
-    [InlineData("interrupted")]
     public async Task VerifiedStorageUsesFullPathAndDoesNotOverwrite(string scenario)
     {
         var directory = Directory.CreateTempSubdirectory("faber-wire-");
@@ -72,7 +124,6 @@ public sealed class BambuFileChannelTests
         var probe = await RequestAsync(stream, 4, token);
         Assert.Equal(Root + Filename, (string?)probe["req"]?["path"]);
         if (scenario == "unknown") { await ReplyAsync(stream, probe, 2, new(), token); return; }
-        if (scenario == "interrupted") return;
         string digest = scenario == "badDigest" ? new string('0', 32) : HelloMd5;
         byte[] bytes = "hello"u8.ToArray();
         if (scenario == "different") { bytes = "world"u8.ToArray(); digest = "7d793037a0760186574b0282f2f435e7"; }

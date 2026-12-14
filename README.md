@@ -2,7 +2,7 @@
 
 Faber CLI 可以在本机登记 3D 打印机，通过局域网查询部件、持续监看打印状态，并从支持的相机获取单帧或连续的 H.264 数据。每个平台的安装包均附带拓竹 LAN 和 Klipper / Moonraker 两个驱动，也可以安装第三方驱动。
 
-**0.2.0** 新增[单机打印任务](#单机打印任务)。X2D 支持从本机发送切片、显式开打和控制当前任务。正式 CLI 的真机验收待进行。
+**0.2.0** 新增[单机打印任务](#单机打印任务)。X2D 支持从本机发送切片、显式开打和控制当前任务。正式 CLI 已在一台 X2D 上实测五项主流程，详见[真机记录与限制](docs/versions/0.2.x-print-jobs.md#x2d-真机验收清单)。
 
 **0.1.5** 新增[部件设置和一次性动作](#部件设置和一次性动作)，首个适配机型为拓竹 X2D。已在一台 X2D 上逐项核对温度目标、四路风扇档位、舱温模式和舱灯。点动已验证驱动拦截，实际位移待[机旁验收](docs/versions/0.1.x-printer-routes.md#v015-hardware)。
 
@@ -73,6 +73,8 @@ faber job send --printerName home --file ./parts.gcode.3mf --print --plate 2 --f
 
 开打时，单盘自动选择，多盘用 `--plate`。每种实际使用的切片耗材都要指定完整料槽 ID。材质、颜色或占用情况未知时无法开打。只放宽本次已知颜色差异可加 `--allow-color-mismatch`。X2D 额外开打选项目前仅用于切片包。裸 G-code 需要 Studio 的机型、实际使用的耗材编号、材质、颜色及打印路径。
 
+部分 Bambu Studio 切片包的盘级机型编号为空。这时 Faber 会查验项目配置和所选盘的 G-code，两者均须明确指向 X2D，并且所用耗材的编号、材质和颜色须一致。
+
 `job defaults --printerName home` 查看该机默认值，用 `--storage usb` 和可重复的 `--option 名称=值` 保存，用 `--clear` 清除。选项按本次命令、该机配置、驱动默认值的顺序逐项取值。可设置的名称、值和当前限制以 `print-options` 为准。存储详情的 `writable` 和 `printable` 列出已支持的后缀，其余组合的能力待核实。
 
 发送回执的 `success` 为 `true`、`false` 或 `null`（发出后结果未知）。加 `--print` 时成功表示设备接受了开打请求。每次发送都有独立 `jobId`，只传文件或尚未核实设备编号时 `deviceTaskId` 为空。用 `printer status` 和 `watch` 查看设备报告及任务关联。切片包开打标题带本次发送编号，便于后续进程核对延迟到达的设备编号。
@@ -85,7 +87,11 @@ faber job resume --printerName home
 faber job terminate --printerName home
 ```
 
-这些命令直接操作所选打印机的当前任务，也适用于从面板或 Studio 发起的任务。跳件使用当前盘的对象标识，需要保留至少一件。若 `image` 可用，按原分辨率解码其 `pngBase64`，左上角为原点，背景编号为 0。裸 G-code 任务无法核实设备缓存清单的归属。暂停、继续、跳件和终止的回执与后续状态读回分别报告。[0.2.0 范围与真机验收](docs/versions/0.2.x-print-jobs.md#v020)
+这些命令直接操作所选打印机的当前任务。本轮实测的外部任务由机身面板和 OrcaSlicer 发起。跳件使用当前盘的对象标识，需要保留至少一件。若 `image` 可用，按原分辨率解码其 `pngBase64`，左上角为原点，背景编号为 0。裸 G-code 任务无法核实设备缓存清单的归属。暂停、继续、跳件和终止的回执与后续状态读回分别报告。[0.2.0 范围与真机验收](docs/versions/0.2.x-print-jobs.md#v020)
+
+X2D 固件 `01.03.00.00` 在本次裸 G-code 试打中拒绝了暂停请求。若遇到“打印机拒绝”，用 `faber printer inspect --printerName home --section errors` 查看设备错误，并用 `printer status` 确认打印是否仍在继续。错误码 `84066322`（`0502C012`）表示当前任务无法暂停。
+
+`outcome=accepted` 表示设备已受理。若 `readback=null`，等待期间未取得可用读回。若 `readback.matches=false`，当时读到的状态尚未符合预期。先用 `printer status` 核对是否仍是同一单，再用 `job objects` 查看已跳清单，或用 `printer inspect --section errors` 核对终止后的取消码。查询时都要指定 `--printerName`。不要仅因读回滞后就重复发送控制请求。
 
 ### 部件设置和一次性动作
 

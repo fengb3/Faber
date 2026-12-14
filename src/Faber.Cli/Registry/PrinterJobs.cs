@@ -67,7 +67,10 @@ internal sealed partial class PrinterRegistry
 
     private static string? VisibleId(JobAssociation? association, PrintStatus status) =>
         status.Active == true && association?.DeviceId is not null && association.DeviceId == status.DeviceTaskId
-        && association.Active ? association.JobId : null;
+        && association.Active && !NameChanged(association, status) ? association.JobId : null;
+
+    private static bool NameChanged(JobAssociation association, PrintStatus status) =>
+        association.Name is not null && status.JobName is not null && association.Name != status.JobName;
 
     private JobAssociation? Observe(RegisteredPrinter printer, PrintStatus status, DateTimeOffset time)
     {
@@ -86,7 +89,7 @@ internal sealed partial class PrinterRegistry
         if (device is null) return before;
         if (before?.DeviceId == device)
         {
-            if (!before.Active || (before.Name is not null && status.JobName is not null && before.Name != status.JobName))
+            if (!before.Active || NameChanged(before, status))
                 return new(device, null, time, false, null);
             return before with { ObservedAt = time, Name = status.JobName ?? before.Name };
         }

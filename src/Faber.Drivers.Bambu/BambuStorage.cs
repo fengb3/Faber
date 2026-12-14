@@ -6,7 +6,7 @@ using Faber.Sdk;
 
 namespace Faber.Drivers.Bambu;
 
-internal sealed class BambuStorage(ICurrentPrinter current, int port, X509Certificate2Collection roots) : IPrinterStorageDriver
+internal sealed class BambuStorage(ICurrentPrinter current, int port, X509Certificate2Collection roots, int mqttPort = 8883) : IPrinterStorageDriver
 {
     public BambuStorage(ICurrentPrinter current) : this(current, 6000, BambuLanReader.TrustedRoots) { }
 
@@ -15,14 +15,21 @@ internal sealed class BambuStorage(ICurrentPrinter current, int port, X509Certif
         var target = BambuLanDriver.Bind(current, token);
         if (BambuModels.Resolve(null, target.DeviceId[..Math.Min(3, target.DeviceId.Length)])?.Id != "N6")
             throw new InvalidOperationException("文件服务仅适配已确认的 X2D。");
-        return await BambuFileChannel.OpenAsync(target, port, roots, token);
+        return await BambuFileChannel.OpenAsync(target, port, mqttPort, roots, token);
     }
 
     public async Task<PrinterStorage> GetStorageAsync(CancellationToken cancellationToken)
     {
         using var deadline = Deadline(20, cancellationToken);
-        await using var files = await OpenAsync(deadline.Token);
-        return Describe(await files.AbilityAsync(deadline.Token));
+        try
+        {
+            await using var files = await OpenAsync(deadline.Token);
+            return Describe(await files.AbilityAsync(deadline.Token));
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            throw new TimeoutException("查询打印机文件服务的存储能力超时。", ex);
+        }
     }
 
     internal static PrinterStorage Describe(JsonElement ability)
@@ -60,6 +67,10 @@ internal sealed class BambuStorage(ICurrentPrinter current, int port, X509Certif
             {
                 // Init explicitly refused a new file. No data chunks were sent.
                 // Close that session and verify the racing writer's path on a fresh channel.
+            }
+            catch (UploadRejectedException ex)
+            {
+                return new(string.Empty, false, "failed", ex.Message);
             }
             catch (Exception ex)
             {
