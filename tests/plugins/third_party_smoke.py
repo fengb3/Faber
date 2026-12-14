@@ -162,6 +162,32 @@ def verify_camera(cli, home, env, data, legacy):
     assert not list(work.iterdir())
 
 
+def verify_jobs(home, data, run, legacy):
+    source = home / "parts.sim"
+    source.write_text("simulated slice", encoding="utf-8")
+    send = ["job", "send", "--file", str(source)]
+    mapping = ["--print", "--plate", "2", "--filament", "1=slot-a", "--filament", "2=slot-b"]
+    receipt = data(*send, "--printerName", "alpha")
+    assert set(receipt) == {"success", "jobId", "deviceTaskId"} and receipt["success"] and receipt["deviceTaskId"] is None
+    if legacy:
+        result = run(*send, "--printerName", "alpha", *mapping, code=1)
+        assert "不支持打印任务" in result.stderr and json.loads(result.stdout)["success"] is False
+        return
+    data("job", "defaults", "--printerName", "alpha", "--storage", "card", "--option", "mode=b", "--option", "speed=1")
+    alpha = data(*send, "--printerName", "alpha", *mapping, "--option", "speed=4")
+    beta = data(*send, "--printerName", "beta", *mapping)
+    assert alpha["deviceTaskId"] == beta["deviceTaskId"] == "701"
+    assert len({alpha["jobId"], beta["jobId"], receipt["jobId"]}) == 3
+    denied = run(*send, "--printerName", "alpha", *mapping, code=1)
+    assert "文件已存储" in denied.stderr and json.loads(denied.stdout)["success"] is False
+    stale = run(*send, "--printerName", "beta", *mapping, "--option", "speed=3", code=1)
+    assert "speed" in stale.stderr and "存储目标" not in stale.stderr
+    absent = run(*send, "--printerName", "beta", "--storage", "card", code=1)
+    assert "未插入" in absent.stderr
+    assert "不支持" in run("job", "skip", "--printerName", "alpha", "--object-id", "2", code=1).stderr
+    assert "没有正在打印的任务，操作不了" in run("job", "pause", "--printerName", "beta", code=1).stderr
+
+
 def verify(cli: Path, fixture: Path, legacy=False):
     with tempfile.TemporaryDirectory(prefix="faber-third-party-") as temp:
         home = Path(temp).resolve(strict=True)
@@ -190,6 +216,7 @@ def verify(cli: Path, fixture: Path, legacy=False):
         for name, host in [("beta", "second.local"), ("alpha", "first.local")]:
             data("printer", "register", "fixture",
                  "--printerName", name, "--host", host)
+        verify_jobs(home, data, run, legacy)
         fleet = data("printer", "status")
         assert [(r["printerName"], r["status"]["jobName"], r["error"]) for r in fleet] == [
             ("alpha", "first.local", None), ("beta", "second.local", None)]
@@ -237,7 +264,7 @@ def verify(cli: Path, fixture: Path, legacy=False):
         inspect = ("printer", "inspect", "--printerName", "alpha")
         discovery = data(*inspect)
         assert set(discovery) == {"observedAt", "availableSections", "availableSectionsCoverage"}
-        assert discovery["availableSections"] == ["status", "fixture.channel", "cameras"], discovery
+        assert discovery["availableSections"] == ["status", "fixture.channel", "cameras", "storage"] + ([] if legacy else ["print-options"]), discovery
         assert discovery["availableSectionsCoverage"] == "complete"
         details = data(*inspect, "--section", "fixture.channel")
         assert set(details) == {"observedAt", "sections", "entities", "relations"}

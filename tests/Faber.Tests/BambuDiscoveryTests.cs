@@ -9,11 +9,13 @@ public sealed class BambuDiscoveryTests
 {
     private static readonly DateTimeOffset FirstReport = new(2026, 12, 12, 9, 0, 0, TimeSpan.Zero);
 
-    internal static readonly string[] X2dSections =
+    private static readonly string[] ReportSections =
         ["status", "toolheads", "feeders", "temperatures", "fans", "chamber", "lights", "motion", "errors", "cameras"];
 
+    internal static readonly string[] X2dSections = [.. ReportSections, "storage", "print-options"];
+
     [Fact]
-    public void X2D_discovers_exactly_ten_sections_and_each_can_be_queried_individually()
+    public void X2D_discovers_report_and_job_sections_and_projects_each_report_section()
     {
         var reports = new BambuReports();
         Merge(reports, """
@@ -47,8 +49,8 @@ public sealed class BambuDiscoveryTests
             ["bambu.errors"],
             ["faber.camera"],
         ];
-        Assert.Equal(X2dSections.Length, expectedComponents.Length);
-        foreach (var (section, expected) in X2dSections.Zip(expectedComponents))
+        Assert.Equal(ReportSections.Length, expectedComponents.Length);
+        foreach (var (section, expected) in ReportSections.Zip(expectedComponents))
         {
             var observation = reports.Observe([section]);
             var result = Assert.Single(observation.Sections);

@@ -97,6 +97,8 @@ def smoke(cli, home, bundle):
                 assert "--save" in help_text and "重定向" in help_text, help_text
 
     check_camera_help()
+    assert "--filament" in run("job", "send", "--help")
+    assert "--object-id" in run("job", "skip", "--help")
     assert "printer" in run("--help")
     assert "server-info" in run("moonraker", "--help")
     assert "ams" in run("bambu", "--help")
@@ -112,6 +114,7 @@ def smoke(cli, home, bundle):
             assert (status["layer"], status["totalLayers"], status["remainingMinutes"]) == (12, 24, None)
             assert (status["nozzleCelsius"], status["bedCelsius"]) == (210.5, 60)
             assert json.loads(run("printer", "status"))[0]["status"]["printerName"] == "desk"
+            assert "不支持打印任务" in run("job", "pause", "--printerName", "desk", code=1)
             inspect = ("printer", "inspect", "--printerName", "desk")
             discovery = json.loads(run(*inspect))
             assert set(discovery) == {"observedAt", "availableSections", "availableSectionsCoverage"}

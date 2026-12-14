@@ -40,6 +40,23 @@ public sealed class BambuWatchTests
         await Assert.ThrowsAsync<IOException>(() => pending);
     }
 
+    [Fact]
+    public async Task TaskIdOnlyDeltaProducesANewFrameForSameNameAndProgress()
+    {
+        await using var broker = await BrokerPrinter.StartAsync(DeviceId, AccessCode);
+        using var deadline = new CancellationTokenSource(Limit);
+        var token = deadline.Token;
+        await using var watch = new BambuWatch(new Current(), broker.Port, [broker.Root]);
+        var first = watch.NextAsync(token);
+        await broker.Request.Task.WaitAsync(token);
+        await broker.ReportAsync("""{"print":{"msg":0,"gcode_state":"RUNNING","task_id":"701","subtask_name":"parts","mc_percent":20}}""", token);
+        var previous = Status(await first);
+        await broker.ReportAsync("""{"print":{"msg":1,"task_id":"702"}}""", token);
+        var next = Status(await watch.NextAsync(token));
+        Assert.Equal("701", previous.DeviceTaskId);
+        Assert.Equal(previous with { DeviceTaskId = "702" }, next);
+    }
+
     private static void DisposeSynchronously(AsyncServiceScope scope) => scope.Dispose();
 
     [Fact]

@@ -11,7 +11,11 @@ internal sealed record FleetItem(string PrinterName, PrinterStatus? Status, Quer
 internal sealed record ComponentOutput(string Type, int SchemaVersion, JsonElement Payload);
 internal sealed record EntityOutput(string Id, ComponentOutput[] Components);
 internal sealed record SectionDiscovery(string ObservedAt, string[] AvailableSections, string AvailableSectionsCoverage);
-internal sealed record Inspection(string ObservedAt, SectionResult[] Sections, EntityOutput[] Entities, PrinterRelation[] Relations);
+internal sealed record Inspection(string ObservedAt, SectionResult[] Sections, EntityOutput[] Entities, PrinterRelation[] Relations)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? JobId { get; init; }
+}
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true)]
 [JsonSerializable(typeof(SectionDiscovery))]
@@ -28,13 +32,15 @@ internal static class ObservationOutput
             data.ProgressPercent, data.Layer, data.TotalLayers, data.RemainingMinutes, data.NozzleCelsius, data.BedCelsius);
     }
 
-    internal static PrintStatus Summary(PrinterObservation observation)
+    internal static PrintStatus Summary(PrinterObservation observation) =>
+        OptionalSummary(observation) ?? throw new InvalidOperationException("驱动没有返回兼容的打印状态摘要。");
+
+    internal static PrintStatus? OptionalSummary(PrinterObservation observation)
     {
         var root = observation.Entities.SingleOrDefault(e => e.Id == "printer");
         var status = root?.Components.SingleOrDefault(c => c.Type == FaberComponents.PrintStatus.Type
             && c.SchemaVersion == FaberComponents.PrintStatus.Version);
-        if (status is null)
-            throw new InvalidOperationException("驱动没有返回兼容的打印状态摘要。");
+        if (status is null) return null;
         PrintStatus data;
         try
         {
@@ -77,7 +83,7 @@ internal static class ObservationOutput
         WriteInspection(JsonSerializer.Serialize(result, ObservationJson.Default.Inspection), formatter);
     }
 
-    private static void WriteInspection(string json, IOutputFormatter formatter) =>
+    internal static void WriteInspection(string json, IOutputFormatter formatter) =>
         Console.WriteLine(formatter.Format == "markdown" ? $"\u0060\u0060\u0060json\n{json}\n\u0060\u0060\u0060" : json);
 
     public static void Fleet(List<FleetItem> items, IOutputFormatter formatter)

@@ -83,6 +83,9 @@ internal static class PrinterApplication
         builder.Services.AddScoped<PrinterSession>();
         builder.Services.TryAddSingleton<Func<CameraOutput>>(CameraOutput.Open);
         builder.Services.ImportService<IPrinterDriver>();
+        builder.Services.ImportService<IPrinterStorageDriver>();
+        builder.Services.ImportService<IPrinterJobDriver>();
+        builder.Services.ImportService<IPrinterJobObjectDriver>();
         builder.Services.ImportService<IPrinterControlDriver>();
         builder.Services.ImportService<IPrinterCameraDriver>();
         builder.Services.ImportService<IPrinterCameraStreamDriver>();

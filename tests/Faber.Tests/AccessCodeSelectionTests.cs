@@ -123,7 +123,7 @@ public sealed class AccessCodeSelectionTests : IDisposable
             string observedAt = actual.RootElement.GetProperty("observedAt").GetString()!;
             Assert.InRange(DateTimeOffset.ParseExact(observedAt, "O", CultureInfo.InvariantCulture), startedAt, DateTimeOffset.UtcNow);
             using var expected = JsonDocument.Parse($$"""
-                {"printerName":"old","source":"lan","observedAt":"{{observedAt}}","state":"RUNNING","jobName":"bracket","progressPercent":27,"layer":17,"totalLayers":63,"remainingMinutes":35,"nozzleCelsius":217.5,"bedCelsius":null}
+                {"printerName":"old","source":"lan","observedAt":"{{observedAt}}","state":"RUNNING","jobName":"bracket","progressPercent":27,"layer":17,"totalLayers":63,"remainingMinutes":35,"nozzleCelsius":217.5,"bedCelsius":null,"jobId":null,"deviceTaskId":null}
                 """);
             Assert.True(JsonElement.DeepEquals(expected.RootElement, actual.RootElement), output.ToString());
             Assert.Equal(registration, await File.ReadAllTextAsync(registryPath));

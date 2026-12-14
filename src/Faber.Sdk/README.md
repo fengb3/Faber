@@ -1,6 +1,6 @@
 # Faber.Sdk
 
-Faber.Sdk 0.1.5 提供 Faber 打印机驱动的公共接口和组件类型。驱动插件同时引用 `SuperCli.PluginSdk` 0.2.2，按宿主的运行时标识（RID）发布为 Native AOT 原生库。
+Faber.Sdk 0.2.0 提供 Faber 打印机驱动的公共接口和组件类型。驱动插件同时引用 `SuperCli.PluginSdk` 0.2.2，按宿主的运行时标识（RID）发布为 Native AOT 原生库。
 
 实现 `IPrinterDriver`，通过 `CheckConnection` 离线校验登记参数，通过 `ReadAsync` 返回一次观测。在插件服务注册入口导入 `ICurrentPrinter`，将驱动以 `driver/via` 为 key 导出。品牌命令和驱动服务可以解析同一个 scoped 协议客户端。在实际查询时以该 key 调用 `GetTarget`，需要凭据时再调用 `ReadCredential`。
 
@@ -34,6 +34,16 @@ PrinterObservation observation = snapshot.Build();
 `Sections` 非空时，`ReadAsync` 为每个请求的范围返回 `complete`、`partial` 或 `unsupported`。通用 `status` 在根实体上使用 `FaberComponents.PrintStatus`。插件自定义组件应使用自己的命名空间、正整数版本和源生成的 `JsonTypeInfo<T>`。载荷必须是 JSON 对象。
 
 `PrinterObservation` 增加发现字段后，服务指纹已更新。为 0.1.2 宿主重新发布各 RID 的原生库和清单，并整体替换旧插件。
+
+## 0.2.0 单机打印任务
+
+用基础驱动相同的 `driver/via` 键独立导出 [三个可选服务](IPrinterJobDriver.cs)。在基础驱动发现结果中列出本机支持的 `storage` 和 `print-options` 查询。
+
+- `IPrinterStorageDriver` 发现目标和推荐值，在设备上确定无冲突路径，并校验存储结果。宿主传入本次命令的本地文件副本。回执 `stored` 必须提供最终设备路径，失败分别标记为 `notSent`、`failed` 或 `unknown`。
+- `IPrinterJobDriver` 声明开打选项，上传前校验，在开打前用最新报告复核。控制当前任务及开打都只发一次。匹配回执后可返回 `accepted`，后续观测填入 `Readback`。唯一提交标题与旧设备编号可用于补全延迟出现的编号。
+- `IPrinterJobObjectDriver` 读取同一任务、同一盘的对象与可选图，跳件时重新核对身份、已跳清单和剩余件数。
+
+`FilamentSlot.Color` 可为空。`PrintStatus.DeviceTaskId` 保留设备编号，`Active` 由驱动解释当前状态。旧插件省略这些字段时仍可查询，宿主仅在有足够证据时关联任务。[命令和文件格式](../../docs/versions/0.2.x-print-jobs.md#v020)
 
 ## 0.1.5 可选控制服务
 

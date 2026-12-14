@@ -5,7 +5,7 @@
     <Nullable>enable</Nullable>
     <PackageId>Faber.Sdk</PackageId>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <Version>0.1.5</Version>
+    <Version>0.2.0</Version>
     <IsAotCompatible>true</IsAotCompatible>
     <Description>Service contracts and component snapshots for native Faber printer driver plugins.</Description>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>

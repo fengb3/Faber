@@ -43,7 +43,7 @@ internal partial class PrinterCommands(PrinterRegistry registry, IOutputFormatte
         {
             var printer = registry.Get(printername);
             var observation = await Read(printer, ["status"], cancellationToken);
-            Console.WriteLine(output.Serialize(ObservationOutput.Status(printer, observation)));
+            Console.WriteLine(output.Serialize(TrackedStatus(printer, observation)));
             return 0;
         }
 
@@ -54,7 +54,7 @@ internal partial class PrinterCommands(PrinterRegistry registry, IOutputFormatte
             try
             {
                 var observation = await Read(printer, ["status"], cancellationToken);
-                items.Add(new(printer.Name, ObservationOutput.Status(printer, observation), null));
+                items.Add(new(printer.Name, TrackedStatus(printer, observation), null));
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException
                 or TimeoutException or PluginServiceException or System.Text.Json.JsonException)
@@ -75,6 +75,14 @@ internal partial class PrinterCommands(PrinterRegistry registry, IOutputFormatte
     public async Task Inspect(string printername, CancellationToken cancellationToken, string section = "")
     {
         var printer = registry.Get(printername);
+        if (section is "storage" or "print-options")
+        {
+            var json = await session.RunAsync(printer, async (bound, ct) => section == "storage"
+                ? System.Text.Json.JsonSerializer.Serialize(await (bound.Storage ?? throw new InvalidOperationException("当前驱动不支持文件存储。")).GetStorageAsync(ct), JobJson.Default.PrinterStorage)
+                : System.Text.Json.JsonSerializer.Serialize(await JobCommands.RequireJobs(bound).GetOptionsAsync(ct), JobJson.Default.PrintOptionArray), cancellationToken);
+            ObservationOutput.WriteInspection(json, output);
+            return;
+        }
         if (section.Length == 0)
         {
             var discovery = await Read(printer, [], cancellationToken);
@@ -118,16 +126,27 @@ internal partial class PrinterCommands(PrinterRegistry registry, IOutputFormatte
     /// <summary>持续显示打印状态、温度和设备告警的变化。按 Ctrl+C 结束。</summary>
     /// <param name="printername">已登记的打印机别名。</param>
     [Command("watch"), CommandFilter<PrinterNameFilter>]
-    public Task<int> Watch(string printername, CancellationToken cancellationToken) =>
-        session.RunAsync<int>(registry.Get(printername), async (target, ct) =>
+    public Task<int> Watch(string printername, CancellationToken cancellationToken)
+    {
+        var printer = registry.Get(printername);
+        return session.RunAsync<int>(printer, async (target, ct) =>
         {
             var writer = openWatchOutput?.Invoke() ?? Console.Out;
             await foreach (var frame in PrinterWatch.ObserveAsync(target.Driver, target.Watch, Task.Delay, ct))
             {
-                await PrinterWatch.WriteAsync(writer, frame, output.Format == "markdown", ct);
+                var summary = ObservationOutput.OptionalSummary(frame);
+                var jobId = summary is null ? null : registry.Track(printer, summary, frame.ObservedAt);
+                await PrinterWatch.WriteAsync(writer, frame, output.Format == "markdown", ct, jobId);
             }
             return 0;
         }, cancellationToken);
+    }
+
+    private PrinterStatus TrackedStatus(RegisteredPrinter printer, PrinterObservation observation)
+    {
+        var data = ObservationOutput.Summary(observation);
+        return ObservationOutput.Status(printer, observation) with { JobId = registry.Track(printer, data, observation.ObservedAt), DeviceTaskId = data.DeviceTaskId };
+    }
 
     private Task<PrinterObservation> Read(RegisteredPrinter printer, string[] sections, CancellationToken token) =>
         session.RunAsync(printer, async (target, ct) =>
@@ -213,4 +232,4 @@ internal partial class PrinterCommands(PrinterRegistry registry, IOutputFormatte
 [Output]
 internal sealed record PrinterStatus(string PrinterName, string Source, string ObservedAt, string? State,
     string? JobName, int? ProgressPercent, int? Layer, int? TotalLayers, int? RemainingMinutes,
-    double? NozzleCelsius, double? BedCelsius);
+    double? NozzleCelsius, double? BedCelsius, string? JobId = null, string? DeviceTaskId = null);

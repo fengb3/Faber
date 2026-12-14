@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Threading.Channels;
 using MQTTnet;
 using MQTTnet.Formatter;
 using MQTTnet.Protocol;
@@ -27,6 +28,7 @@ internal sealed class BrokerPrinter : IAsyncDisposable
     public int ConnectCount => Volatile.Read(ref connectCount);
     public int RequestCount => Volatile.Read(ref requestCount);
     public bool ReceivedConnect => ConnectCount > 0;
+    internal Channel<MqttApplicationMessage> JobRequests { get; } = Channel.CreateUnbounded<MqttApplicationMessage>();
     public TaskCompletionSource<string> Subscription { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource<MqttApplicationMessage> Request { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource<MqttApplicationMessage> SecondRequest { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -73,6 +75,7 @@ internal sealed class BrokerPrinter : IAsyncDisposable
                     _ => null,
                 };
                 request?.TrySetResult(publish.ApplicationMessage);
+                JobRequests.Writer.TryWrite(publish.ApplicationMessage);
             }
             return Task.CompletedTask;
         };

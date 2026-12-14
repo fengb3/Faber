@@ -1,0 +1,165 @@
+using System.Globalization;
+using System.IO.Compression;
+using System.Xml;
+using System.Xml.Linq;
+using Faber.Sdk;
+
+namespace Faber.Drivers.Bambu;
+
+internal sealed record SliceFilament(int Id, string? Material, string? Color);
+internal sealed record BambuSlice(int Plate, SliceFilament[] Filaments)
+{
+    internal static BambuSlice Read(StorageRequest request, int? selected)
+    {
+        using var input = File.OpenRead(request.Source);
+        if (request.Name.EndsWith(".gcode.3mf", StringComparison.OrdinalIgnoreCase))
+            return ReadPackage(input, selected);
+        if (!request.Name.EndsWith(".gcode", StringComparison.OrdinalIgnoreCase) || selected is not (null or 1))
+            throw new InvalidOperationException("裸 G-code 只有一盘。请确认文件类型和盘号。");
+        return ReadGcode(input);
+    }
+
+    internal static BambuSlice ReadPackage(Stream input, int? selected)
+    {
+        using var zip = new ZipArchive(input, ZipArchiveMode.Read, leaveOpen: true);
+        var plates = Plates(Member(zip, "Metadata/slice_info.config")).ToDictionary(p => PlateId(p, "index"));
+        var ids = plates.Keys.ToHashSet();
+        if (zip.GetEntry("Metadata/model_settings.config") is not null)
+            ids.UnionWith(Plates(Member(zip, "Metadata/model_settings.config")).Select(p => PlateId(p, "plater_id")));
+        int id = selected ?? (ids.Count == 1 ? ids.Single() : throw new InvalidOperationException("多盘文件需要 --plate 指定一盘。"));
+        if (!plates.TryGetValue(id, out var plate)) throw new InvalidOperationException("指定盘不存在或尚未切片。");
+        string gcode = string.Create(CultureInfo.InvariantCulture, $"Metadata/plate_{id}.gcode");
+        if (zip.Entries.SingleOrDefault(e => e.FullName == gcode) is not { Length: > 0 } member)
+            throw new InvalidOperationException("指定盘尚未切片。");
+        using (var reader = new StreamReader(member.Open())) RequireToolpath(reader);
+        CheckModel(Meta(plate, "printer_model_id"));
+        var materials = plate.Elements("filament").Select(f => new SliceFilament(ParseId((string?)f.Attribute("id")),
+            (string?)f.Attribute("type"), (string?)f.Attribute("color"))).ToArray();
+        return new(id, materials);
+    }
+
+    private static XElement Member(ZipArchive zip, string name)
+    {
+        var entry = zip.Entries.SingleOrDefault(e => e.FullName == name) ?? throw new InvalidOperationException("缺少切片元数据。");
+        using var data = entry.Open();
+        return Xml(data);
+    }
+
+    internal static XElement Xml(Stream stream)
+    {
+        using var reader = XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, MaxCharactersInDocument = 16 * 1024 * 1024 });
+        return XElement.Load(reader);
+    }
+
+    internal static IEnumerable<XElement> Plates(XElement root) => root.Elements("plate");
+    internal static int PlateId(XElement plate, string key) => ParseId(Meta(plate, key));
+    internal static string? Meta(XElement plate, string key) => (string?)plate.Elements("metadata")
+        .SingleOrDefault(m => (string?)m.Attribute("key") == key)?.Attribute("value");
+
+    internal static int ParseId(string? text) => int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int value) && value > 0
+        ? value : throw new InvalidOperationException("切片包含无效的编号。");
+
+    private static void CheckModel(string? model)
+    {
+        if (model is not ("N6" or "N6-V2" or "Bambu Lab X2D" or "X2D"))
+            throw new InvalidOperationException("无法确认切片的目标机型为 X2D。");
+    }
+
+    internal static BambuSlice ReadGcode(Stream input)
+    {
+        using var reader = new StreamReader(input, leaveOpen: true);
+        Dictionary<string, string> fields = new(StringComparer.Ordinal);
+        bool header = false;
+        bool config = false;
+        bool complete = false;
+        while (reader.ReadLine() is { } line)
+        {
+            if (line == "; CONFIG_BLOCK_END") { complete = config; break; }
+            if (line == "; HEADER_BLOCK_START") header = true;
+            else if (line == "; HEADER_BLOCK_END") header = false;
+            else if (line == "; CONFIG_BLOCK_START") config = true;
+            else if (header && line.StartsWith("; filament:", StringComparison.Ordinal))
+                fields.Add("ids", line[11..].Trim());
+            else if (config && line.StartsWith("; ", StringComparison.Ordinal))
+                AddConfig(fields, line);
+        }
+        if (!complete || !fields.TryGetValue("ids", out var used)) throw new InvalidOperationException("裸 G-code 缺少可核实的切片耗材编号。");
+        RequireToolpath(reader);
+        CheckModel(fields.GetValueOrDefault("printer_model"));
+        var types = FieldList(fields, "filament_type");
+        var colors = FieldList(fields, "filament_colour");
+        return new(1, used.Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries)
+            .Select(ParseId).Select(id => new SliceFilament(id, types.ElementAtOrDefault(id - 1), colors.ElementAtOrDefault(id - 1))).ToArray());
+    }
+
+    private static void RequireToolpath(StreamReader reader)
+    {
+        while (reader.ReadLine() is { } line)
+        {
+            var instruction = line.AsSpan();
+            int comment = instruction.IndexOf(';');
+            if (comment >= 0) instruction = instruction[..comment];
+            instruction = instruction.Trim();
+            bool move = instruction.StartsWith("G1 ", StringComparison.Ordinal) || instruction.StartsWith("G2 ", StringComparison.Ordinal)
+                || instruction.StartsWith("G3 ", StringComparison.Ordinal);
+            if (move && instruction.Contains(" E", StringComparison.Ordinal)
+                && (instruction.Contains(" X", StringComparison.Ordinal) || instruction.Contains(" Y", StringComparison.Ordinal))) return;
+        }
+        throw new InvalidOperationException("所选盘没有可核实的切片打印路径。");
+    }
+
+    private static void AddConfig(Dictionary<string, string> fields, string line)
+    {
+        int equals = line.IndexOf(" = ", StringComparison.Ordinal);
+        if (equals < 2) return;
+        var key = line[2..equals];
+        if (key is "printer_model" or "filament_type" or "filament_colour") fields.Add(key, line[(equals + 3)..].Trim());
+    }
+
+    private static string[] FieldList(Dictionary<string, string> fields, string key) =>
+        fields.GetValueOrDefault(key)?.Split([';', ','], StringSplitOptions.TrimEntries) ?? [];
+
+    internal int[] Map(JobSetting[] assignments, IReadOnlyDictionary<string, FilamentSlot> slots, bool allowMismatch)
+    {
+        var used = Filaments.ToDictionary(f => f.Id);
+        var requested = assignments.ToDictionary(x => ParseId(x.Name), x => x.Value);
+        if (used.Count == 0 || !used.Keys.ToHashSet().SetEquals(requested.Keys) || used.Keys.Max() > 256)
+            throw new InvalidOperationException("请为所选盘的每种实际使用耗材各指定一次映射。");
+        var result = Enumerable.Repeat(-1, used.Keys.Max()).ToArray();
+        foreach (var filament in Filaments)
+        {
+            string id = requested[filament.Id];
+            if (!slots.TryGetValue(id, out var slot) || slot.Occupied != true) throw new InvalidOperationException($"料槽 {id} 不存在、为空或占用状态未知。");
+            if (!Known(filament.Material) || !Known(slot.Material) || !string.Equals(filament.Material, slot.Material, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"耗材 {filament.Id} 与料槽 {id} 的材质未知或不同。");
+            string color = Color(slot.Color);
+            if (Color(filament.Color) != color && !allowMismatch) throw new InvalidOperationException($"耗材 {filament.Id} 与料槽 {id} 颜色不同。");
+            result[filament.Id - 1] = SlotNumber(id);
+        }
+        return result;
+    }
+
+    private static bool Known(string? value) => !string.IsNullOrWhiteSpace(value) && !value.Equals("unknown", StringComparison.OrdinalIgnoreCase)
+        && !value.Equals("generic", StringComparison.OrdinalIgnoreCase) && value != "N/A";
+
+    private static string Color(string? value)
+    {
+        string? hex = value?.StartsWith('#') == true ? value[1..] : value;
+        if (hex?.Length is not (6 or 8) || !hex.All(char.IsAsciiHexDigit))
+            throw new InvalidOperationException("切片或料槽的颜色未知。");
+        return (hex.Length == 6 ? hex + "FF" : hex).ToUpperInvariant();
+    }
+
+    private static int SlotNumber(string id)
+    {
+        var parts = id.Split('/');
+        if (parts.Length == 2 && parts[0].StartsWith("ams-", StringComparison.Ordinal) && parts[1].StartsWith("slot-", StringComparison.Ordinal)
+            && int.TryParse(parts[0].AsSpan(4), NumberStyles.None, CultureInfo.InvariantCulture, out int unit)
+            && int.TryParse(parts[1].AsSpan(5), NumberStyles.None, CultureInfo.InvariantCulture, out int slot))
+        {
+            if (unit is >= 0 and < 4 && slot is >= 0 and < 4) return (unit * 4) + slot;
+            if (unit is >= 128 and <= 135 && slot == 0) return unit;
+        }
+        throw new InvalidOperationException($"无法核实 {id} 的协议料槽编号。");
+    }
+}

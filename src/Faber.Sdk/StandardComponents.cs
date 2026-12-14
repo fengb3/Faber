@@ -62,12 +62,14 @@ public sealed record PrinterCamera(string? Name, string? Resolution, bool? Curre
 public sealed record Temperature(double Celsius);
 
 /// <summary>Filament slot state. Unknown occupancy and material are independently nullable.</summary>
-public sealed record FilamentSlot(bool? Occupied, string? Material);
+public sealed record FilamentSlot(bool? Occupied, string? Material, string? Color = null);
 
 /// <summary>The printer's summary fields. Unavailable readings are null.</summary>
 public sealed record PrintStatus(
     string? State, string? JobName, int? ProgressPercent, int? Layer, int? TotalLayers,
-    int? RemainingMinutes, double? NozzleCelsius, double? BedCelsius);
+    int? RemainingMinutes, double? NozzleCelsius, double? BedCelsius,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DeviceTaskId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Active = null);
 
 /// <summary>Source-generated JSON metadata for the standard v1 component payloads.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
