@@ -13,6 +13,37 @@ Faber registers printers and reads status through Native AOT driver plugins. In 
 - Keep ideas without an agreed version in [unscheduled.md](docs/versions/unscheduled.md). Once scheduled, move the detail into the owning plan and update the roadmap. If scope moves between releases, update both affected sections or plans and their roadmap entries together.
 - When moving or renaming a document, update incoming references and relative links inside the moved file. Check that local links and section anchors resolve, including those in the README, roadmap and historical records.
 
+## GitHub Project
+
+Check [fengb3’s personal Faber Project #4](https://github.com/users/fengb3/projects/4/views/2) at the start of each task. Update `Status` yourself as work changes. Do not assume a background sync.
+
+```sh
+gh project view 4 --owner fengb3 --format json
+gh project field-list 4 --owner fengb3 --limit 100 --format json
+gh project item-list 4 --owner fengb3 --limit 100 --format json
+```
+
+Increase `--limit` until each list covers its `totalCount` (the default 30 misses cards). Match one primary card by `fengb3/Faber` issue or PR URL, version, title and scope. Include drafts without URLs. Reuse the card without duplicating it or automatically converting a draft to an issue. Ask before writing if the match is ambiguous.
+
+If a new task has no match and you have permission, link an existing issue or PR with `gh project item-add 4 --owner fengb3 --url "$url"` or create one draft with `gh project item-create 4 --owner fengb3 --title "$title"`. Keep `版本` and `类别` current using existing options. Check the board if `gh` garbles field names.
+
+| Status | When to use it |
+| --- | --- |
+| 待排期 | Scope or scheduling is still open. |
+| 待开发 | Scope and acceptance criteria are agreed and work has yet to start. |
+| 开发中 | Work on the deliverable starts or resumes for fixes. Planning alone leaves the feature card unchanged. |
+| 待验收 | The work awaits required acceptance, such as printer or platform verification. |
+| 评审中 | A PR is ready and submitted for review. Opening a draft PR alone does not qualify. |
+| 已完成 | The deliverable meets its criteria and all required acceptance and merges are complete. A merged planning PR completes only the plan. Track publication separately. |
+
+Recheck the card before writing. Skip unchanged values and resolve conflicts before overwriting anyone’s updates. Use the project `.id`, the matched item’s `.id` (distinct from `.content.id`), and the field and option IDs looked up by name in `field-list`. Change one field at a time.
+
+```sh
+gh project item-edit --project-id "$projectId" --id "$itemId" --field-id "$fieldId" --single-select-option-id "$optionId"
+```
+
+Rerun `item-list` after each change and verify the value by item ID. At handoff or completion, report the card and confirmed status. If access is missing or a step fails, report what remains unsynced and why without exposing credentials.
+
 ## Build, Test, and Run
 
 From the root, use the .NET 10 SDK selected by `global.json` (10.0.405 or later in the 10.0 line).
