@@ -12,4 +12,8 @@ namespace Faber.Sdk;
 /// <param name="ObservedAt">The time at which the status was observed.</param>
 public sealed record PrinterSnapshot(
     string? State, string? JobName, int? ProgressPercent, int? Layer, int? TotalLayers,
-    int? RemainingMinutes, double? NozzleCelsius, double? BedCelsius, DateTimeOffset ObservedAt);
+    int? RemainingMinutes, double? NozzleCelsius, double? BedCelsius, DateTimeOffset ObservedAt)
+{
+    /// <summary>Nonzero device task identifier, which can persist after printing.</summary>
+    public string? DeviceTaskId { get; init; }
+}

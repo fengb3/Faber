@@ -14,6 +14,12 @@ public sealed class PluginDirectoryTests
     }
 
     [Theory]
+    [InlineData("IPrinterStorageDriver", "foreign/lan", false)]
+    [InlineData("IPrinterStorageDriver", "fixture/lan", true)]
+    [InlineData("IPrinterJobDriver", "foreign/lan", false)]
+    [InlineData("IPrinterJobDriver", "fixture/lan", true)]
+    [InlineData("IPrinterJobObjectDriver", "foreign/lan", false)]
+    [InlineData("IPrinterJobObjectDriver", "fixture/lan", true)]
     [InlineData("IPrinterCameraDriver", "foreign/lan", false)]
     [InlineData("IPrinterCameraStreamDriver", "foreign/lan", false)]
     [InlineData("IPrinterWatchDriver", "foreign/lan", false)]

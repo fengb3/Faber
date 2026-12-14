@@ -11,9 +11,12 @@ internal static partial class PluginServices
         services.ImportService<ICurrentPrinter>();
         services.ImportService<IPrinterCommandHost>();
         services.AddScoped<StatusDriver>();
+        services.AddScoped<JobDriver>();
+        services.ExportScoped<IPrinterStorageDriver>(sp => sp.GetRequiredService<JobDriver>(), key: "fixture/lan");
         services.ExportScoped<IPrinterDriver>(sp => sp.GetRequiredService<StatusDriver>(), key: "fixture/lan");
         services.ExportScoped<IPrinterCameraDriver>(sp => sp.GetRequiredService<StatusDriver>(), key: "fixture/lan");
 #if !LEGACY_CAMERA_ONLY
+        services.ExportScoped<IPrinterJobDriver>(sp => sp.GetRequiredService<JobDriver>(), key: "fixture/lan");
         services.ExportScoped<IPrinterCameraStreamDriver>(sp => sp.GetRequiredService<StatusDriver>(), key: "fixture/lan");
         services.ExportScoped<IPrinterControlDriver>(sp => sp.GetRequiredService<StatusDriver>(), key: "fixture/lan");
 #endif
@@ -80,7 +83,15 @@ internal sealed class StatusDriver(ICurrentPrinter current) :
         var camera = Camera(target);
         string coverage = target.Connection.Host == "unknown.local" ? "partial" : "complete";
         if (request.Sections.Length == 0)
-            snapshot.SetAvailableSections(camera is null ? ["status", "fixture.channel"] : ["status", "fixture.channel", "cameras"], coverage);
+        {
+            List<string> sections = ["status", "fixture.channel"];
+            if (camera is not null) sections.Add("cameras");
+            sections.Add("storage");
+#if !LEGACY_CAMERA_ONLY
+            sections.Add("print-options");
+#endif
+            snapshot.SetAvailableSections(sections.ToArray(), coverage);
+        }
 
         foreach (var section in request.Sections)
         {

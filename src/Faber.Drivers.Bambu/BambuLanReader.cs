@@ -31,27 +31,30 @@ internal static class BambuLanReader
                 .WithTargetHost(deviceId)
                 .WithTrustChain(trustedRoots)
                 .WithRevocationMode(X509RevocationMode.NoCheck)
-                .WithCertificateValidationHandler(certificate =>
-                {
-                    if (certificate.SslPolicyErrors != SslPolicyErrors.None
-                        || certificate.Certificate is not X509Certificate2 leaf
-                        || !leaf.MatchesHostname(deviceId, allowWildcards: false, allowCommonName: true))
-                        return false;
-
-                    // Some X2D camera endpoints send only the leaf. Keep issuer candidates from
-                    // this verified MQTT session, without granting trust to any additional root.
-                    if (intermediates is not null && certificate.Chain is { } chain)
-                    {
-                        for (int i = 1; i < chain.ChainElements.Count - 1; i++)
-                            intermediates.Add(X509CertificateLoader.LoadCertificate(chain.ChainElements[i].Certificate.RawData));
-                    }
-                    return true;
-                }))
+                .WithCertificateValidationHandler(certificate => ValidatePrinterCertificate(deviceId, certificate.Certificate,
+                    certificate.Chain, certificate.SslPolicyErrors, intermediates)))
             .WithProtocolVersion(MqttProtocolVersion.V311)
             .WithClientId($"faber-{Guid.NewGuid():N}"[..22])
             .WithCredentials("bblp", accessCode)
             .WithCleanSession()
             .Build();
+    }
+
+    internal static bool ValidatePrinterCertificate(string deviceId, X509Certificate? certificate, X509Chain? chain,
+        SslPolicyErrors errors, X509Certificate2Collection? intermediates, Action? incomplete = null)
+    {
+        if (certificate is not X509Certificate2 leaf || !leaf.MatchesHostname(deviceId, allowWildcards: false, allowCommonName: true))
+            return false;
+        if (errors == SslPolicyErrors.RemoteCertificateChainErrors && chain?.ChainStatus is [{ Status: X509ChainStatusFlags.PartialChain }])
+            incomplete?.Invoke();
+        if (errors != SslPolicyErrors.None) return false;
+        // Keep only intermediate issuers from a verified connection, never a new trust anchor.
+        if (intermediates is not null && chain is not null)
+        {
+            for (int i = 1; i < chain.ChainElements.Count - 1; i++)
+                intermediates.Add(X509CertificateLoader.LoadCertificate(chain.ChainElements[i].Certificate.RawData));
+        }
+        return true;
     }
 
     internal static bool IsReport(MqttApplicationMessage message, string deviceId) =>

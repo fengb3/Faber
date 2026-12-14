@@ -5,11 +5,11 @@ using Faber.Sdk;
 
 namespace Faber.Drivers.Bambu;
 
-internal sealed class BambuReports
+internal sealed partial class BambuReports
 {
     private static readonly string[] ReportFields =
     [
-        "gcode_state", "subtask_name", "gcode_file", "mc_percent", "layer_num", "total_layer_num",
+        "job_attr", "s_obj", "plate_idx", "print_type", "support_bed_leveling", "support_timelapse", "aux", "task_id", "gcode_state", "subtask_name", "gcode_file", "mc_percent", "layer_num", "total_layer_num",
         "mc_remaining_time", "nozzle_temper", "bed_temper", "bed_target_temper", "chamber_temper", "ctt",
         "ams", "lights_report", "home_flag", "print_error", "mc_print_error_code", "hms",
         "support_chamber", "support_chamber_temp_display", "support_chamber_temp_edit",
@@ -38,6 +38,7 @@ internal sealed class BambuReports
 
     internal BambuCameraState Cameras { get; } = new();
     public PrinterSnapshot? Latest { get; private set; }
+    internal long FullRevision { get; private set; }
     public bool HasFullReport { get; private set; }
     internal bool SupportsAxisControl => (functions & (1UL << 38)) != 0;
     internal bool SupportsBedControl => (functions & (1UL << 39)) != 0;
@@ -120,7 +121,10 @@ internal sealed class BambuReports
         hasFullReadings |= full;
         if (full && !hasFunctions)
             functions = 0;
+        var previousProject = ProjectFields;
         MergeReadings(print, full, receivedAt);
+        if (ProjectFields != previousProject) projectRevision++;
+        if (full) FullRevision++;
         return true;
     }
 
@@ -138,7 +142,7 @@ internal sealed class BambuReports
         if (sections.Contains("status", StringComparer.Ordinal))
             builder.Root.Add(FaberComponents.PrintStatus, new PrintStatus(status.State, status.JobName,
                 status.ProgressPercent, status.Layer, status.TotalLayers, status.RemainingMinutes,
-                status.NozzleCelsius, status.BedCelsius));
+                status.NozzleCelsius, status.BedCelsius, status.DeviceTaskId, JobActive(status.State)));
 
         var chamberNode = hardware.AddEntities(builder, sections);
         airduct.AddEntities(builder, sections, model, chamberNode);
@@ -209,6 +213,7 @@ internal sealed class BambuReports
 
     private void MergeReadings(JsonElement print, bool full, DateTimeOffset receivedAt)
     {
+        MergeJob(print, full);
         var previous = full ? null : Latest;
         subtaskName = ReadString(print, "subtask_name", full ? null : subtaskName);
         gcodeFile = ReadString(print, "gcode_file", full ? null : gcodeFile);
@@ -221,7 +226,7 @@ internal sealed class BambuReports
             ReadInt(print, "mc_remaining_time", previous?.RemainingMinutes),
             ReadTemperature(print, "nozzle_temper", previous?.NozzleCelsius),
             ReadTemperature(print, "bed_temper", previous?.BedCelsius),
-            receivedAt);
+            receivedAt) { DeviceTaskId = ReadTaskId(print, previous?.DeviceTaskId) };
 
         if (full)
         {
@@ -248,6 +253,7 @@ internal sealed class BambuReports
         AddWhenSupported("motion", motion.HasEvidence);
         AddWhenSupported("errors", errors.HasEvidence);
         AddWhenSupported("cameras", Cameras.HasEvidence);
+        if (isX2D) available.AddRange(["storage", "print-options"]);
         builder.SetAvailableSections(available.ToArray(), isX2D && HasFullReport ? "complete" : "partial");
 
         void AddWhenSupported(string section, bool hasEvidence)
@@ -285,6 +291,20 @@ internal sealed class BambuReports
         ReportFields.Any(name => print.TryGetProperty(name, out _))
         || (print.TryGetProperty("device", out var device) && device.ValueKind == JsonValueKind.Object
             && DeviceFields.Any(name => device.TryGetProperty(name, out _)));
+
+    internal static bool? JobActive(string? state) => state switch
+    {
+        "RUNNING" or "PAUSE" or "PREPARE" or "SLICING" => true,
+        "IDLE" or "FINISH" or "FAILED" => false,
+        _ => null,
+    };
+
+    private static string? ReadTaskId(JsonElement print, string? previous)
+    {
+        if (!print.TryGetProperty("task_id", out var field)) return previous;
+        string value = field.ToString();
+        return ulong.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var id) && id != 0 ? value : null;
+    }
 
     private static string? ReadString(JsonElement print, string name, string? previous)
     {

@@ -19,6 +19,7 @@ CHAMBER_FIELDS = (
     "support_chamber_temp_display",
     "support_chamber_temp_edit",
 )
+PRINT_FIELDS = CHAMBER_FIELDS + ("support_bed_leveling",)
 FAN_LABELS = {
     "Left(Aux)": ("Left", "Auxiliary"),
     "Left(Heating)": ("Left", "Heating"),
@@ -55,6 +56,7 @@ class Model:
     supports_fdm: bool | None
     fans: list
     chamber: tuple
+    bed_leveling: int | None
 
 
 def require_object(value, field):
@@ -131,7 +133,7 @@ def changed_field(overlay):
     for capabilities in overlay.values_for("print"):
         if not isinstance(capabilities, dict):
             return "print"
-        for field in CHAMBER_FIELDS:
+        for field in PRINT_FIELDS:
             if field in capabilities:
                 return f"print.{field}"
     for fan in overlay.values_for("fan"):
@@ -170,11 +172,14 @@ def read_model(document):
         supports_fdm = "fdm" in identifier_list(modes, "printer_modes")
 
     capabilities = require_object(baseline.get("print", {}), "print")
-    reject_duplicate_keys(capabilities, "print", CHAMBER_FIELDS.__contains__)
+    reject_duplicate_keys(capabilities, "print", PRINT_FIELDS.__contains__)
     for field in CHAMBER_FIELDS:
         if field in capabilities and not isinstance(capabilities[field], bool):
             raise ValueError(f"print.{field}: expected a boolean")
     chamber = tuple(capabilities.get(field) for field in CHAMBER_FIELDS)
+    leveling = capabilities.get("support_bed_leveling")
+    if "support_bed_leveling" in capabilities and (type(leveling) is not int or leveling not in (0, 1, 2)):
+        raise ValueError("print.support_bed_leveling: expected 0, 1 or 2")
     fans = list(fan_mappings(baseline.get("fan", {})))
 
     for version in versions:
@@ -187,7 +192,8 @@ def read_model(document):
     if supports_fdm is False:
         fans = []
         chamber = (None, None, None)
-    return Model(model_id, printer_type, prefix, sorted(set(subseries)), supports_fdm, fans, chamber)
+        leveling = None
+    return Model(model_id, printer_type, prefix, sorted(set(subseries)), supports_fdm, fans, chamber, leveling)
 
 
 def read_models(directory):
@@ -218,7 +224,8 @@ def render_model(model):
     subseries = ", ".join(map(json.dumps, model.subseries))
     chamber = ", ".join(map(nullable_bool, model.chamber))
     yield f'        new("{model.id}", "{model.printer_type}", "{model.prefix}", [{subseries}],'
-    yield f"            {nullable_bool(model.supports_fdm)}, new({chamber}),"
+    leveling = "null" if model.bed_leveling is None else model.bed_leveling
+    yield f"            {nullable_bool(model.supports_fdm)}, new({chamber}), {leveling},"
     if not model.fans:
         yield "            []),"
         return

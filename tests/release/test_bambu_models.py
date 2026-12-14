@@ -107,6 +107,21 @@ class BambuModelsImporterTests(unittest.TestCase):
         self.assertNotIn(b"BambuFanPurpose", generated)
         self.assertNotIn(b"laser", generated)
 
+    def test_bed_leveling_rejects_unknown_modes_and_firmware_overrides(self):
+        config = model()
+        config[BASELINE]["print"]["support_bed_leveling"] = 2
+        self.write_json("invalid.json", config)
+        previous = self.successful_import()
+        for mode in (True, -1, 3, "2", None):
+            with self.subTest(mode=mode):
+                config[BASELINE]["print"]["support_bed_leveling"] = mode
+                self.write_json("invalid.json", config)
+                self.assert_failed_import("print.support_bed_leveling", previous)
+        config[BASELINE]["print"]["support_bed_leveling"] = 2
+        config["01.02.03.04"] = {"print": {"support_bed_leveling": 1}}
+        self.write_json("invalid.json", config)
+        self.assert_failed_import("01.02.03.04.print.support_bed_leveling", previous)
+
     def test_invalid_inputs_leave_the_previous_table_intact(self):
         self.write_json("base.json", model())
         previous = self.successful_import()

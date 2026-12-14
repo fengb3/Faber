@@ -131,8 +131,8 @@ public sealed class CliTests : IDisposable
         string observedAt = actual.RootElement.GetProperty("observedAt").GetString()!;
         Assert.InRange(DateTimeOffset.ParseExact(observedAt, "O", CultureInfo.InvariantCulture), startedAt, DateTimeOffset.UtcNow);
         string expected = requiresKey
-            ? $$"""{"printerName":"klipper","source":"lan","observedAt":"{{observedAt}}","state":"printing","jobName":"bracket.gcode","progressPercent":38,"layer":17,"totalLayers":63,"remainingMinutes":null,"nozzleCelsius":217.5,"bedCelsius":59.25}"""
-            : $$"""{"printerName":"klipper","source":"lan","observedAt":"{{observedAt}}","state":"paused","jobName":"bracket.gcode","progressPercent":13,"layer":null,"totalLayers":null,"remainingMinutes":null,"nozzleCelsius":null,"bedCelsius":null}""";
+            ? $$"""{"printerName":"klipper","source":"lan","observedAt":"{{observedAt}}","state":"printing","jobName":"bracket.gcode","progressPercent":38,"layer":17,"totalLayers":63,"remainingMinutes":null,"nozzleCelsius":217.5,"bedCelsius":59.25,"jobId":null,"deviceTaskId":null}"""
+            : $$"""{"printerName":"klipper","source":"lan","observedAt":"{{observedAt}}","state":"paused","jobName":"bracket.gcode","progressPercent":13,"layer":null,"totalLayers":null,"remainingMinutes":null,"nozzleCelsius":null,"bedCelsius":null,"jobId":null,"deviceTaskId":null}""";
         using var wanted = JsonDocument.Parse(expected);
         Assert.True(JsonElement.DeepEquals(wanted.RootElement, actual.RootElement), status.Output);
         var bambu = await Success("info", "--printerName", "old");

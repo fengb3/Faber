@@ -8,6 +8,9 @@ internal sealed record DriverCatalog(IReadOnlySet<string> Keys)
     // SuperCli contract identity consists of the assembly name, public key token and metadata name.
     private const string DriverContract = "Faber.Sdk::Faber.Sdk.IPrinterDriver";
 
+    private const string StorageContract = "Faber.Sdk::Faber.Sdk.IPrinterStorageDriver";
+    private const string JobContract = "Faber.Sdk::Faber.Sdk.IPrinterJobDriver";
+    private const string JobObjectContract = "Faber.Sdk::Faber.Sdk.IPrinterJobObjectDriver";
     private const string WatchContract = "Faber.Sdk::Faber.Sdk.IPrinterWatchDriver";
     private const string ControlContract = "Faber.Sdk::Faber.Sdk.IPrinterControlDriver";
     private const string CameraContract = "Faber.Sdk::Faber.Sdk.IPrinterCameraDriver";
@@ -62,7 +65,8 @@ internal sealed record DriverCatalog(IReadOnlySet<string> Keys)
         foreach (var export in exports.EnumerateArray())
         {
             var contract = export.GetProperty("contractId").GetString();
-            if (contract is not (DriverContract or WatchContract or ControlContract or CameraContract or CameraStreamContract)) continue;
+            if (contract is not (DriverContract or WatchContract or ControlContract or CameraContract or CameraStreamContract
+                or StorageContract or JobContract or JobObjectContract)) continue;
             string? key = export.TryGetProperty("key", out var field) ? field.GetString() : null;
             if (key is null || key.Split('/') is not [{ Length: > 0 }, { Length: > 0 }]
                 || !string.Equals(key, key.ToLowerInvariant(), StringComparison.Ordinal) || key.Any(char.IsWhiteSpace))

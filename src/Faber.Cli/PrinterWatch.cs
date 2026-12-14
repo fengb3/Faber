@@ -63,9 +63,9 @@ internal static class PrinterWatch
         return true;
     }
 
-    internal static async Task WriteAsync(TextWriter output, PrinterObservation frame, bool markdown, CancellationToken token)
+    internal static async Task WriteAsync(TextWriter output, PrinterObservation frame, bool markdown, CancellationToken token, string? jobId = null)
     {
-        var line = Format(frame, markdown);
+        var line = Format(frame, markdown, jobId);
         // Console.Out synchronizes writes and can block before WriteLineAsync even returns a task.
         // Keep a single write in flight and let cancellation release the printer independently.
         var write = Task.Run(async () =>
@@ -85,9 +85,9 @@ internal static class PrinterWatch
             throw new IOException("打印机监看输出失败，请检查终端或输出管道。");
     }
 
-    internal static string Format(PrinterObservation observation, bool markdown)
+    internal static string Format(PrinterObservation observation, bool markdown, string? jobId = null)
     {
-        var details = ObservationOutput.Details(observation);
+        var details = ObservationOutput.Details(observation) with { JobId = jobId };
         if (!markdown) return JsonSerializer.Serialize(details, WatchJson.Default.Inspection);
 
         var status = details.Entities.Single(e => e.Id == "printer").Components

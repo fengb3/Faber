@@ -2,6 +2,8 @@
 
 Faber CLI 可以在本机登记 3D 打印机，通过局域网查询部件、持续监看打印状态，并从支持的相机获取单帧或连续的 H.264 数据。每个平台的安装包均附带拓竹 LAN 和 Klipper / Moonraker 两个驱动，也可以安装第三方驱动。
 
+**0.2.0** 新增[单机打印任务](#单机打印任务)。X2D 支持从本机发送切片、显式开打和控制当前任务。正式 CLI 已在一台 X2D 上实测五项主流程，详见[真机记录与限制](docs/versions/0.2.x-print-jobs.md#x2d-真机验收清单)。
+
 **0.1.5** 新增[部件设置和一次性动作](#部件设置和一次性动作)，首个适配机型为拓竹 X2D。已在一台 X2D 上逐项核对温度目标、四路风扇档位、舱温模式和舱灯。点动已验证驱动拦截，实际位移待[机旁验收](docs/versions/0.1.x-printer-routes.md#v015-hardware)。
 
 ## 从源码运行
@@ -50,9 +52,46 @@ faber printer inspect --printerName home --section toolheads
 faber printer inspect --printerName home --section errors
 ```
 
-单查返回 `observedAt`、`sections`、`entities` 和 `relations`。`sections` 中的 `complete` 表示已取得所查范围的清单或摘要，`partial` 表示只确认了部分信息，`unsupported` 表示驱动无法提供该范围。用 `--section feeders` 查看供料器，拓竹用户也可运行 `faber bambu ams list --printerName home --output markdown`。Moonraker 支持 `status` 和 `toolheads`。
+部件单查返回 `observedAt`、`sections`、`entities` 和 `relations`。`sections` 中的 `complete` 表示已取得所查范围的清单或摘要，`partial` 表示只确认了部分信息，`unsupported` 表示驱动无法提供该范围。用 `--section feeders` 查看供料器，拓竹用户也可运行 `faber bambu ams list --printerName home --output markdown`。Moonraker 支持 `status` 和 `toolheads`。
 
 拓竹新增 `temperatures`、`fans`、`chamber`、`lights`、`motion` 和 `errors`。`errors` 按来源列出设备上报的错误和 HMS 记录，查询失败仍通过命令的错误通道返回。HMS 的 `active` 表示设备仍在上报，可能包含面板不显示的内部项。已在一台 X2D 上读到完整清单并逐项查询，运动和报错数据仅部分可用。[查询范围、样本与验收](docs/versions/0.1.x-printer-routes.md#v012)
+
+### 单机打印任务
+
+从 0.1.5 升级后可沿用原有登记和凭据。第三方驱动要提供任务命令，请引用 Faber.Sdk 0.2.0，按目标平台重新构建，并一起替换原生库和清单。X2D 使用 MQTT/TLS 8883 查询状态和发送控制，通过 TLS 6000 探测存储、传输文件和读取当前工程。Moonraker 提供只读查询。
+
+```powershell
+faber printer inspect --printerName home --section storage
+faber printer inspect --printerName home --section feeders
+faber printer inspect --printerName home --section print-options
+
+faber job send --printerName home --file ./parts.gcode.3mf
+faber job send --printerName home --file ./parts.gcode.3mf --print --plate 2 --filament 1=ams-0/slot-1 --filament 2=ams-0/slot-0
+```
+
+第一条发送命令只传文件。X2D 默认存到 USB，支持 `.gcode.3mf` 和 `.gcode`。内置历史区只开放切片包存储，写入可能挤出旧记录，使用 USB 开打也可能更新内置历史。驱动按完整路径回读校验，同内容复用，不同内容保留原件并在复合扩展名前加序号。
+
+开打时，单盘自动选择，多盘用 `--plate`。每种实际使用的切片耗材都要指定完整料槽 ID。材质、颜色或占用情况未知时无法开打。只放宽本次已知颜色差异可加 `--allow-color-mismatch`。X2D 额外开打选项目前仅用于切片包。裸 G-code 需要 Studio 的机型、实际使用的耗材编号、材质、颜色及打印路径。
+
+部分 Bambu Studio 切片包的盘级机型编号为空。这时 Faber 会查验项目配置和所选盘的 G-code，两者均须明确指向 X2D，并且所用耗材的编号、材质和颜色须一致。
+
+`job defaults --printerName home` 查看该机默认值，用 `--storage usb` 和可重复的 `--option 名称=值` 保存，用 `--clear` 清除。选项按本次命令、该机配置、驱动默认值的顺序逐项取值。可设置的名称、值和当前限制以 `print-options` 为准。存储详情的 `writable` 和 `printable` 列出已支持的后缀，其余组合的能力待核实。
+
+发送回执的 `success` 为 `true`、`false` 或 `null`（发出后结果未知）。加 `--print` 时成功表示设备接受了开打请求。每次发送都有独立 `jobId`，只传文件或尚未核实设备编号时 `deviceTaskId` 为空。用 `printer status` 和 `watch` 查看设备报告及任务关联。切片包开打标题带本次发送编号，便于后续进程核对延迟到达的设备编号。
+
+```powershell
+faber job objects --printerName home
+faber job skip --printerName home --object-id 444
+faber job pause --printerName home
+faber job resume --printerName home
+faber job terminate --printerName home
+```
+
+这些命令直接操作所选打印机的当前任务。本轮实测的外部任务由机身面板和 OrcaSlicer 发起。跳件使用当前盘的对象标识，需要保留至少一件。若 `image` 可用，按原分辨率解码其 `pngBase64`，左上角为原点，背景编号为 0。裸 G-code 任务无法核实设备缓存清单的归属。暂停、继续、跳件和终止的回执与后续状态读回分别报告。[0.2.0 范围与真机验收](docs/versions/0.2.x-print-jobs.md#v020)
+
+X2D 固件 `01.03.00.00` 在本次裸 G-code 试打中拒绝了暂停请求。若遇到“打印机拒绝”，用 `faber printer inspect --printerName home --section errors` 查看设备错误，并用 `printer status` 确认打印是否仍在继续。错误码 `84066322`（`0502C012`）表示当前任务无法暂停。
+
+`outcome=accepted` 表示设备已受理。若 `readback=null`，等待期间未取得可用读回。若 `readback.matches=false`，当时读到的状态尚未符合预期。先用 `printer status` 核对是否仍是同一单，再用 `job objects` 查看已跳清单，或用 `printer inspect --section errors` 核对终止后的取消码。查询时都要指定 `--printerName`。不要仅因读回滞后就重复发送控制请求。
 
 ### 部件设置和一次性动作
 
@@ -161,6 +200,11 @@ faber printer watch --printerName home --output markdown
 | `printer camera snapshot --printerName home [--camera <镜头ID>]` | 向标准输出写入一个 H.264 关键帧 |
 | `printer camera live --printerName home [--camera <镜头ID>]` | 向标准输出连续写入所选镜头的 H.264 数据 |
 | `printer watch --printerName home` | 持续监看进度、温度和告警 |
+| `job send --printerName home --file <文件> [--print]` | 发送文件，可选存储、打印盘、料槽映射和驱动选项 |
+| `job defaults --printerName home [--clear] [--storage <目标>] [--option <名称=值>]` | 查看或更新该机默认值 |
+| `job pause / resume / terminate --printerName home` | 暂停、继续或终止当前打印 |
+| `job objects --printerName home` | 列出已核实的当前盘对象及可用的选件图 |
+| `job skip --printerName home --object-id <编号>` | 跳过当前盘中指定的打印件 |
 | `bambu ams list --printerName home` | 读取拓竹打印机报告的 AMS 和槽位 |
 | `moonraker server-info --printerName klipper` | 读取 Moonraker 版本和 Klipper 连接状态 |
 
@@ -187,7 +231,7 @@ faber printer watch --printerName home --output markdown
 ```powershell
 dotnet test tests/Faber.Tests
 python -B scripts/publish_bundle.py --rid win-x64 --verify
-dotnet tool install Faber.Cli --version 0.1.5 --framework net10.0 --add-source ./artifacts/release/win-x64/packages --tool-path ./artifacts/tools
+dotnet tool install Faber.Cli --version 0.2.0 --framework net10.0 --add-source ./artifacts/release/win-x64/packages --tool-path ./artifacts/tools
 .\artifacts\tools\faber printer --help
 ```
 
@@ -203,7 +247,7 @@ dotnet tool install Faber.Cli --version 0.1.5 --framework net10.0 --add-source .
 
 ### 编写驱动
 
-插件项目面向 `net10.0`，设置 `PublishAot=true`，引用 `Faber.Sdk` 0.1.5 和 `SuperCli.PluginSdk` 0.2.2。实现 `IPrinterDriver` 后，在 `SuperCli.PluginServices.Configure` 中注册客户端。以下代码用 `AcmeDriver` 演示 `acme/lan` 的按设备作用域注册。
+插件项目面向 `net10.0`，设置 `PublishAot=true`，引用 `Faber.Sdk` 0.2.0 和 `SuperCli.PluginSdk` 0.2.2。实现 `IPrinterDriver` 后，在 `SuperCli.PluginServices.Configure` 中注册客户端。以下代码用 `AcmeDriver` 演示 `acme/lan` 的按设备作用域注册。
 
 ```csharp
 services.ImportService<ICurrentPrinter>();

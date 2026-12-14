@@ -14,6 +14,7 @@ internal sealed class BambuHardware
     {
         public ulong? Info;
         public bool HasTrayList;
+        public readonly Dictionary<int, string?> Colors = [];
         public readonly SortedDictionary<int, string?> Materials = [];
     }
 
@@ -215,7 +216,10 @@ internal sealed class BambuHardware
             {
                 var bit = SlotIndex(id, slot, unit.Info);
                 if (bit.HasValue && Bit(occupiedMask, bit.Value) != Bit(newOccupied, bit.Value))
+                {
                     unit.Materials[slot] = null;
+                    unit.Colors.Remove(slot);
+                }
             }
         }
         occupiedMask = newOccupied;
@@ -261,15 +265,23 @@ internal sealed class BambuHardware
                 validSlots = false;
                 continue;
             }
-            unit.Materials.TryAdd(slot, null);
-            if (tray.TryGetProperty("tray_type", out var material))
-            {
-                string? name = material.ValueKind == JsonValueKind.String ? material.GetString() : null;
-                unit.Materials[slot] = string.IsNullOrWhiteSpace(name) ? null : name;
-            }
+            MergeTray(unit, slot, tray);
         }
         if (full || !validSlots)
             unit.HasTrayList = full && validSlots && unit.Materials.Count > 0;
+    }
+
+    private static void MergeTray(Unit unit, int slot, JsonElement tray)
+    {
+        unit.Materials.TryAdd(slot, null);
+        if (tray.TryGetProperty("tray_type", out var material))
+        {
+            string? name = material.ValueKind == JsonValueKind.String ? material.GetString() : null;
+            if (unit.Materials[slot] != name) unit.Colors.Remove(slot);
+            unit.Materials[slot] = string.IsNullOrWhiteSpace(name) ? null : name;
+        }
+        if (tray.TryGetProperty("tray_color", out var color))
+            unit.Colors[slot] = color.ValueKind == JsonValueKind.String ? color.GetString() : null;
     }
 
     public SnapshotBuilder.Node? AddEntities(SnapshotBuilder snapshot, string[] sections)
@@ -365,7 +377,7 @@ internal sealed class BambuHardware
                 int? bit = SlotIndex(id, slot, unit.Info);
                 bool? occupied = bit.HasValue ? Bit(occupiedMask, bit.Value) : null;
                 feeder.AddChild($"ams-{id}/slot-{slot}", FaberComponents.Slot,
-                    new FilamentSlot(occupied, occupied == false ? null : material));
+                    new FilamentSlot(occupied, occupied == false ? null : material, occupied == false ? null : unit.Colors.GetValueOrDefault(slot)));
             }
             // Successive hops are directly observed: AMS binding -> extruder -> mounted nozzle.
             // 0xE is an indirect binding (switch/rack); never guess its wiring.

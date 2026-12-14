@@ -10,12 +10,17 @@ namespace Faber.Registry;
 internal sealed record RegisteredPrinter(Guid Id, string Name, string Driver, string Via, string Host,
     string? DeviceId, bool HasSavedAccessCode = false)
 {
+    [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal JobDefaults? Defaults { get; init; }
+    [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal JobAssociation? Association { get; init; }
+
     // Detect a serial that changed away and back while a status command was reading its credential.
     [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     internal Guid ConnectionRevision { get; init; }
 }
 
-internal sealed class PrinterRegistry
+internal sealed partial class PrinterRegistry
 {
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -134,6 +139,8 @@ internal sealed class PrinterRegistry
             {
                 Via = registration.Via, Host = connection.Host, DeviceId = connection.DeviceId,
                 HasSavedAccessCode = current.HasSavedAccessCode && !identityChanged,
+                Association = identityChanged ? null : current.Association,
+                Defaults = identityChanged ? null : current.Defaults,
                 ConnectionRevision = identityChanged ? Guid.NewGuid() : current.ConnectionRevision
             };
             printers[printers.IndexOf(current)] = updated;

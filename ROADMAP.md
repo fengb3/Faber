@@ -40,7 +40,7 @@
 
 ### 0.2.0 · 发送、暂停、继续、终止与跳过打印件
 
-规划中。`job send` 可只把文件传到一台打印机的存储，或从本地切片文件发起打印。暂停、继续、终止和跳件直接操作所选打印机的当前任务，无需传任务编号。通过 `printer status` 和 `watch` 核对打印状态。[命令提案与验收标准](docs/versions/0.2.x-print-jobs.md#v020) · [X2D 发送与开打](docs/research/2026-12-13-bambu-job-send.md) · [任务编号与控制](docs/research/2026-12-13-bambu-job-identity.md)
+已实现，正式 CLI 已在 X2D 上实测[五项主流程](docs/versions/0.2.x-print-jobs.md#x2d-真机验收清单)，外部任务覆盖机身面板和 OrcaSlicer。Moonraker 保持只读。`job send` 默认只传文件，加 `--print` 后按所选打印盘和手动耗材映射开打。驱动探测存储目标和打印选项，用户可为每台机器保存默认值。暂停、继续、终止和跳件直接操作当前任务，无需传任务编号。通过 `printer status` 和 `watch` 核对状态。[命令与验收标准](docs/versions/0.2.x-print-jobs.md#v020) · [X2D 发送与开打](docs/research/2026-12-13-bambu-job-send.md) · [任务编号与控制](docs/research/2026-12-13-bambu-job-identity.md)
 
 <a id="v03"></a>
 

@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Threading.Channels;
 using MQTTnet;
 using MQTTnet.Formatter;
 using MQTTnet.Protocol;
@@ -27,6 +28,7 @@ internal sealed class BrokerPrinter : IAsyncDisposable
     public int ConnectCount => Volatile.Read(ref connectCount);
     public int RequestCount => Volatile.Read(ref requestCount);
     public bool ReceivedConnect => ConnectCount > 0;
+    internal Channel<MqttApplicationMessage> JobRequests { get; } = Channel.CreateUnbounded<MqttApplicationMessage>();
     public TaskCompletionSource<string> Subscription { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource<MqttApplicationMessage> Request { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource<MqttApplicationMessage> SecondRequest { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -73,6 +75,7 @@ internal sealed class BrokerPrinter : IAsyncDisposable
                     _ => null,
                 };
                 request?.TrySetResult(publish.ApplicationMessage);
+                JobRequests.Writer.TryWrite(publish.ApplicationMessage);
             }
             return Task.CompletedTask;
         };
@@ -149,7 +152,8 @@ internal sealed class BrokerPrinter : IAsyncDisposable
     public static X509Certificate2 CreateRoot()
     {
         using var key = RSA.Create(2048);
-        var request = new CertificateRequest("CN=Faber test CA", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        // The MQTT and RTSP fixtures share a trust store. OpenSSL may select the first root with a matching subject.
+        var request = new CertificateRequest($"CN=Faber test CA {Guid.NewGuid():N}", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
         request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true));
         var now = DateTimeOffset.UtcNow;

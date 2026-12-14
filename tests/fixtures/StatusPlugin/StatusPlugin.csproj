@@ -6,7 +6,7 @@
     <PublishAot>true</PublishAot>
     <DefineConstants Condition="'$(LegacyCameraOnly)' == 'true'">$(DefineConstants);LEGACY_CAMERA_ONLY</DefineConstants>
     <SuperCliInstallSkill>false</SuperCliInstallSkill>
-    <FaberSdkPackageVersion Condition="'$(FaberSdkPackageVersion)' == '' and !Exists('../../../src/Faber.Sdk/Faber.Sdk.csproj')">0.1.5</FaberSdkPackageVersion>
+    <FaberSdkPackageVersion Condition="'$(FaberSdkPackageVersion)' == '' and !Exists('../../../src/Faber.Sdk/Faber.Sdk.csproj')">0.2.0</FaberSdkPackageVersion>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../../src/Faber.Sdk/Faber.Sdk.csproj" Condition="'$(FaberSdkPackageVersion)' == ''" />
