@@ -1,6 +1,6 @@
 # Faber 已知问题与待验证事项
 
-截至 2026-12-14，已核对到 [0.2.0 单机打印任务的 X2D 真机测试](versions/0.2.x-print-jobs.md#x2d-真机验收清单)。以下事项尚未安排修复版本。
+截至 2026-12-15，[0.2.0 实现](https://github.com/fengb3/Faber/pull/12)已合并，正式 CLI 在一台 X2D 上完成[五项主流程实测](versions/0.2.x-print-jobs.md#x2d-真机验收清单)。下列问题和补验事项尚未安排修复版本。[发布决定与分发记录](versions/0.2.x-print-jobs.md#合并与发布记录)单独跟踪。
 
 ## 已观察到的异常
 
@@ -29,11 +29,14 @@
 | 舱灯现场对照 | 面板开灯已对照画面。Faber 开关舱灯已核对状态与相机亮度。[相机与面板](versions/0.1.x-printer-routes.md#机旁对照与并行复测) · [控制实测](versions/0.1.x-printer-routes.md#v015-hardware) | 补充由 Faber 开关舱灯时的机旁目视确认。 |
 | HMS 告警出现与解除 | 回环测试覆盖出现、重排、解除和再次出现。真机上读到两条面板未显示的内部记录。[HMS 记录](../src/Faber.Drivers.Bambu/hardware-reports.md#hms-记录与界面显示) | 待正常使用中自然出现可见告警时，对照出现与解除前后的面板、设备码、`inspect` 和 `watch`。 |
 | 固件拒绝与授权条件 | 回环 MQTT 已验证拒绝、超时和未知回执。真机控制仅覆盖一台 X2D 在任务结束后的 LAN 配置。[控制条件](versions/0.1.x-printer-routes.md#操作锁定与命令回执) | 在正常使用中遇到拒绝时，记录机型、固件、授权条件和脱敏回执，区分驱动拦截与设备拒绝。 |
-| 跨平台原生包 | 0.1.5 已核对 Windows x64。此前 WSL 上的输出组件测试只覆盖了部分路径。[平台记录](versions/0.1.x-printer-routes.md#自动化与原生包回归) | 对同一提交补跑 [Driver bundles](../.github/workflows/driver-bundles.yml)，核对 Linux x64、macOS arm64 的原生包、工具安装和插件加载。 |
+| Bambu Studio 发起的任务 | 0.2.0 正式 CLI 已验证面板和 OrcaSlicer 发起的任务。Studio 发起的任务仅有[临时程序记录](research/2026-12-13-bambu-job-identity.md#verification)。 | 用正式 CLI 核对任务识别、选件图、暂停、继续、跳件及运行中和暂停后两种终止路径。分开记录请求受理和后续取消码。[补验步骤](versions/0.2.x-print-jobs.md#x2d-待补验项目) |
+| X2D 同单多耗材 | 棕色和透明 PETG 已分单验证实际进料。同单组合仅有[回环与回放证据](versions/0.2.x-print-jobs.md#本机自动验证)。 | 用同一盘实际使用两种耗材的切片，逐项核对槽位映射、设备报告、实际进料和成品位置。[补验步骤](versions/0.2.x-print-jobs.md#x2d-待补验项目) |
+| USB 文件可见性与内置区开打 | 面板可打开 USB 双盘包，裸 G-code 经 CLI 传输并自然打完。内置历史区仅验证切片包写入和完整回读。 | 核对面板是否列出 USB 裸文件、内置区能否读写裸文件及支持哪些开打格式。[存储限制](versions/0.2.x-print-jobs.md#x2d-待补验项目) |
+| 跨平台原生包 | [0.1.5](versions/0.1.x-printer-routes.md#自动化与原生包回归) 已核对 Windows x64。[0.2.0](versions/0.2.x-print-jobs.md#本机自动验证) 在 Windows x64 和 Linux x64（WSL）均验证过原生包、工具安装和第三方插件。Windows 最终 Debug、Release 各通过 925 项，WSL 较早阶段 Release 通过 921 项。 | 对同一提交运行 [Driver bundles](../.github/workflows/driver-bundles.yml)，补齐本版 macOS arm64 首验和 Linux 新增用例，逐平台记录提交、产物、测试、工具安装及插件加载结果。 |
 
 ## 开发与测试环境
 
-- **相机回环测试。** 0.2.0 在 WSL 首次执行时，模拟 MQTT 和相机的两个测试根证书同名，OpenSSL 选错签发者。给测试根分配独立名称后，Linux x64 Release 完整复跑通过。Windows 上 `BambuRtspTests` 的 `early-overflow` 在 Release 和 Debug 全套并发执行时各有一次超过 12 秒。保留原超时限制，单独复跑该组 17 项、完整 Release 和串行 Debug 各 921 项均通过。超时原因仍待核对。[0.2.0 验证记录](versions/0.2.x-print-jobs.md#x2d-真机验收清单)
+- **相机回环测试。** 0.2.0 在 WSL 首次执行时，模拟 MQTT 和相机的两个测试根证书同名，OpenSSL 选错签发者。给测试根分配独立名称后，Linux x64 Release 完整复跑通过。Windows 上 `BambuRtspTests` 的 `early-overflow` 在 Release 和 Debug 全套并发执行时各有一次超过 12 秒。保留原超时限制，单独复跑该组 17 项通过，当时完整 Release 和串行 Debug 各 921 项也通过。后续新增同名重打和跳件用例的[两轮串行测试](versions/0.2.x-print-jobs.md#本机自动验证)分别通过 922、925 项。并发超时原因仍待核对。
 
 - **PowerShell 实况管道。** Windows 上使用 PowerShell 7.7.0 和测试插件时，接收方提前退出可能触发 `NativeCommandFailed`，即使发送方已成功。改用 `cmd /d /c` 或直接连接进程已通过复测。后续按终端版本对照两端退出码。[管道实测](versions/0.1.x-printer-routes.md#自动化与原生包回归)
 

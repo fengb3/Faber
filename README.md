@@ -91,7 +91,18 @@ faber job terminate --printerName home
 
 X2D 固件 `01.03.00.00` 在本次裸 G-code 试打中拒绝了暂停请求。若遇到“打印机拒绝”，用 `faber printer inspect --printerName home --section errors` 查看设备错误，并用 `printer status` 确认打印是否仍在继续。错误码 `84066322`（`0502C012`）表示当前任务无法暂停。
 
-`outcome=accepted` 表示设备已受理。若 `readback=null`，等待期间未取得可用读回。若 `readback.matches=false`，当时读到的状态尚未符合预期。先用 `printer status` 核对是否仍是同一单，再用 `job objects` 查看已跳清单，或用 `printer inspect --section errors` 核对终止后的取消码。查询时都要指定 `--printerName`。不要仅因读回滞后就重复发送控制请求。
+`outcome=accepted` 只表示设备已受理请求。判断控制是否生效时，请区分以下读回结果。
+
+| 结果 | 含义 |
+|---|---|
+| `readback=null` | 等待期间未取得可用读回。 |
+| `readback.matches=false` | 有读回，当时的状态尚未符合预期。 |
+| `readback.matches=null` | 有读回，但无法判断是否生效。例如跳件后缺少可用的已跳清单，或[无法核实清单归属](docs/versions/0.2.x-print-jobs.md#external-jobs)。 |
+| `readback.matches=true` | 读回结果与请求相符。 |
+
+X2D 受理跳件后，若任务、盘号、工程路径或本次连接内的工程修订号发生变化，驱动保留 `accepted`，并在读回时返回 `readback.matches=null`。即使换盘后又切回，已跳清单里也有同一对象编号，仍无法确认原盘跳件成功。
+
+先用 `printer status` 核对是否仍是同一单。跳件时再用 `job objects` 核对盘号、对象和已跳清单，终止后用 `printer inspect --section errors` 核对取消码。查询时都要指定 `--printerName`。不要因读回滞后或归属不明就重复发送控制请求。
 
 ### 部件设置和一次性动作
 
