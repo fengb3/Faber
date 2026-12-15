@@ -73,6 +73,24 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(len([name for name in files if name.endswith(".nupkg")]), 5)
         self.assertEqual(len([name for name in files if name.endswith(".tgz")]), 4)
         self.assertEqual(len([name for name in files if name.endswith(".whl")]), 3)
+        groups = [preview.delivery_files(rid, self.root) for rid in preview.native.SUPPORTED]
+        self.assertEqual([len(group) for group in groups], [4, 7, 4])
+        self.assertEqual(set.union(*groups), files)
+        self.assertIn(preview.tarball(), groups[1])
+        self.assertIn("packages/Faber.Sdk.0.2.0-rc.1.nupkg", groups[1])
+
+    def test_unexpected_native_file_must_not_be_distributed(self):
+        (self.root / "local.log").touch()
+        with self.assertRaisesRegex(RuntimeError, "Unexpected file"):
+            preview.check_native_files(self.root, "win-x64")
+
+    def test_verify_requires_the_manifest_from_collection_before_installing(self):
+        (self.root / "SHA256SUMS").write_bytes(b"tampered")
+        with patch.object(preview, "revision", return_value="a" * 40), \
+                patch.object(preview.native, "verify_archive") as install:
+            with self.assertRaisesRegex(RuntimeError, "manifest differs"):
+                preview.verify(self.root, "0" * 64)
+            install.assert_not_called()
 
     def test_reject_missing_foreign_or_extra_packages(self):
         for name in ("other.nupkg", "Faber.Sdk.0.2.0.nupkg"):

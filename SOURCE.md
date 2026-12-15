@@ -20,4 +20,4 @@ SPDX-License-Identifier: AGPL-3.0-only
 
 上述归档仅含 Faber 仓库。按 `LICENSE` 第 1、4–6 节核对修改记录、声明和完整对应源码，包括构建、安装和运行所需脚本、接口定义、生成输入及应覆盖的链接组件。对每个分发渠道，应在二进制下载处清楚标明如何免费取得匹配源码，验证匿名访问并持续维护。若修改版支持通过计算机网络远程交互，须按第 13 节向远程交互用户显著提供免费获取该版本对应源码的机会。
 
-原生 CLI 和驱动还需核实 SuperCli 0.2.2 的对应源码可得性、生成所需材料、Native AOT 链接依赖及 Bambu 资源的分发依据。公开的 NuGet 二进制和本文件本身均不足以证明对应源码完整。发行前应补齐缺失材料或替换相关依赖。
+原生 CLI 和驱动使用的 [SuperCli 0.2.2 对应源码](https://github.com/fengb3/SuperCli/archive/0e03e172f4396391d9a31fbf76db3fd8b217fe36.tar.gz) 包含 SuperCli、SuperCli.SourceGenerator、SuperCli.PluginSdk 和 `SuperCli.slnx`。其生成代码保留 MIT 条款。另须核实 Native AOT 实际链接依赖和所需生成材料。Bambu 机型表及 CA 证书的资源级许可尚未单独确认，详见第三方声明。

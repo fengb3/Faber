@@ -3,6 +3,7 @@
 import base64
 import csv
 import hashlib
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -53,6 +54,40 @@ class RehearsalTests(unittest.TestCase):
         self.assertEqual(env["NPM_CONFIG_USERCONFIG"], str(self.root / "user.npmrc"))
         self.assertNotIn("PIP_INDEX_URL", env)
         self.assertEqual(env["PIP_CONFIG_FILE"], os.devnull)
+
+    def test_npm_install_never_walks_up_to_an_existing_parent_project(self):
+        parent = self.root / "package.json"
+        parent.write_text('{"private": true, "name": "parent"}', encoding="utf-8")
+        lock = self.root / "package-lock.json"
+        lock.write_bytes(b"preserve")
+        work = self.root / "work"
+        work.mkdir()
+        package = work / "fixture.tgz"
+        package.touch()
+        with patch.object(release.shutil, "which", return_value="npm"), \
+                patch.object(release.subprocess, "run") as invoke:
+            modules = release.install_npm_tarballs(work, package)
+        cmd = invoke.call_args.args[0]
+        project = invoke.call_args.kwargs["cwd"]
+        self.assertEqual(project, modules.parent)
+        self.assertEqual(project.parent, work.resolve())
+        self.assertEqual(json.loads((project / "package.json").read_bytes()), {"private": True})
+        self.assertEqual(cmd[cmd.index("--prefix") + 1], project)
+        for option in ("--no-save", "--package-lock=false", "--offline", "--ignore-scripts"):
+            self.assertIn(option, cmd)
+        self.assertEqual(parent.read_text(encoding="utf-8"), '{"private": true, "name": "parent"}')
+        self.assertEqual(lock.read_bytes(), b"preserve")
+
+    def test_npm_install_rejects_existing_directory_and_nonlocal_inputs(self):
+        archive = self.root / "test.tgz"
+        archive.touch()
+        with patch.object(release.subprocess, "run") as invoke:
+            with self.assertRaises(ValueError):
+                release.install_npm_tarballs(self.root, self.root / "missing.tgz")
+            (self.root / "node-install").mkdir()
+            with self.assertRaises(FileExistsError):
+                release.install_npm_tarballs(self.root, archive)
+            invoke.assert_not_called()
 
     def test_npm_manifest_uses_project_license_for_each_platform(self):
         for rid in release.PLATFORMS:

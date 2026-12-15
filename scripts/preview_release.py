@@ -1,12 +1,12 @@
 """Build, collect and verify unsigned preview files. Never publish or tag."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
-import subprocess
 import tarfile
 import tempfile
 import xml.etree.ElementTree as ET
@@ -60,15 +60,6 @@ def tarball(rid=None):
     return manifest(rid)["name"][1:].replace("/", "-") + f"-{VERSION}.tgz"
 
 
-def npm(work, cwd, *args):
-    tool = shutil.which("npm.cmd" if os.name == "nt" else "npm")
-    if not tool:
-        raise RuntimeError("npm is required")
-    subprocess.run([tool, *args, "--offline", "--ignore-scripts", "--no-audit",
-                    "--no-fund", "--no-update-notifier"], check=True,
-                   cwd=cwd, env=local.packaging_env(work))
-
-
 def npm_packages(bundle, rid, work, output):
     for target in (None, rid):
         package = work / (target or "main")
@@ -81,15 +72,12 @@ def npm_packages(bundle, rid, work, output):
             (package / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(bundle / name, package / name)
         (package / "package.json").write_text(json.dumps(manifest(target)), encoding="utf-8")
-        npm(work, package, "pack", "--silent", "--pack-destination", output)
+        local.run_npm(work, package, "pack", "--silent", "--pack-destination", output)
 
 
 def install_npm(bundle, rid, work, output):
-    consumer = work / "consumer"
-    consumer.mkdir()
     # Resolve the exact optional dependency from the local tarball, without a registry.
-    npm(work, consumer, "install", "--prefix", consumer, output / tarball(), output / tarball(rid))
-    modules = consumer / "node_modules"
+    modules = local.install_npm_tarballs(work, output / tarball(), output / tarball(rid))
     launcher = modules / ".bin" / ("faber.cmd" if os.name == "nt" else "faber")
     local.verify_install(bundle, modules / manifest(rid)["name"] / "native", launcher)
 
@@ -120,6 +108,26 @@ def check_inventory(directory, expected):
     if actual != expected | {"SHA256SUMS"} or any(p.is_symlink() for p in directory.rglob("*")):
         raise RuntimeError(f"Unexpected preview inventory in {directory}")
     local.verify_checksums(directory, [directory / name for name in expected])
+
+
+def delivery_files(rid, directory):
+    selected = filenames(rid, directory)
+    if rid != COMMON_RID:
+        selected -= {tarball(), f"packages/Faber.Cli.{VERSION}.nupkg", f"packages/Faber.Sdk.{VERSION}.nupkg"}
+    return selected
+
+
+def check_native_files(bundle, rid):
+    library = {"win-x64": "dll", "linux-x64": "so", "osx-arm64": "dylib"}[rid]
+    allowed = set(native.CLI_NOTICES + native.RUNTIME_NOTICES)
+    allowed.update({"faber.exe" if rid == "win-x64" else "faber", "Faber.Sdk.xml"})
+    for brand in ("Bambu", "Moonraker"):
+        prefix = f"plugins/{brand.lower()}/"
+        allowed.update({prefix + f"Faber.Drivers.{brand}.{library}",
+                        prefix + f"Faber.Drivers.{brand}.supercli.json", prefix + "Faber.Sdk.xml"})
+    if any(p.is_symlink() or (p.is_file() and p.relative_to(bundle).as_posix() not in allowed)
+           for p in bundle.rglob("*")):
+        raise RuntimeError("Unexpected file in native distribution")
 
 
 def check_packages(directory, rid, revision):
@@ -187,6 +195,7 @@ def build(rid, output):
         work = Path(tmp)
         bundle = work / "bundle"
         shutil.unpack_archive(archive, bundle)
+        check_native_files(bundle, rid)
         npm_packages(bundle, rid, work, output)
         install_npm(bundle, rid, work, output)
         local.python_package(bundle, rid, PY_VERSION, work, output)
@@ -195,29 +204,52 @@ def build(rid, output):
         local.checksums(output, [output / name for name in expected])
 
 
-def collect(inputs, output):
+def copy_selected(chosen, output):
+    for name, source in chosen.items():
+        (output / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, output / name)
+    local.checksums(output, [output / name for name in chosen])
+    check_inventory(output, set(chosen))
+
+
+def stage_delivery(source, output):
+    rid = native.current_rid()
+    empty(output)
+    check_inventory(source, filenames(rid, source))
+    check_packages(source, rid, revision())
+    copy_selected({name: source / name for name in delivery_files(rid, source)}, output)
+
+
+def collect(inputs, output, *, delivery=False):
     empty(output)
     head = revision()
     chosen = {}
     for rid in native.SUPPORTED:
         folder = inputs / rid
-        names = filenames(rid, folder)
+        names = delivery_files(rid, folder) if delivery else filenames(rid, folder)
         check_inventory(folder, names)
-        check_packages(folder, rid, head)
+        if not delivery:
+            check_packages(folder, rid, head)
         for name in names:
             if name not in chosen or rid == COMMON_RID:
                 chosen[name] = folder / name
-    for name, source in chosen.items():
-        (output / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, output / name)
-    local.checksums(output, [output / name for name in chosen])
+    if len(chosen) != 15:
+        raise RuntimeError("Expected 15 unique release files")
+    copy_selected(chosen, output)
+    for rid in native.SUPPORTED:
+        check_packages(output, rid, head)
+    print("SHA256SUMS digest:", hashlib.sha256((output / "SHA256SUMS").read_bytes()).hexdigest())
 
 
-def verify(directory):
+def verify(directory, manifest=None):
     head = revision()
     rid = native.current_rid()
+    digest = hashlib.sha256((directory / "SHA256SUMS").read_bytes()).hexdigest()
+    if manifest is not None and digest != manifest:
+        raise RuntimeError("Combined manifest differs from the collection job")
     names = set().union(*(filenames(r, directory) for r in native.SUPPORTED))
     check_inventory(directory, names)
+    print("SHA256SUMS digest:", digest)
     for target in native.SUPPORTED:
         check_packages(directory, target, head)
     with tempfile.TemporaryDirectory(prefix="faber-verify-") as tmp:
@@ -235,15 +267,23 @@ if __name__ == "__main__":
     stage = commands.add_parser("build")
     stage.add_argument("--rid", required=True, choices=native.SUPPORTED)
     stage.add_argument("--output", required=True, type=Path)
+    delivery = commands.add_parser("stage-delivery")
+    delivery.add_argument("--source", required=True, type=Path)
+    delivery.add_argument("--output", required=True, type=Path)
     assemble = commands.add_parser("collect")
     assemble.add_argument("--inputs", required=True, type=Path)
     assemble.add_argument("--output", required=True, type=Path)
-    commands.add_parser("verify").add_argument("--directory", required=True, type=Path)
+    assemble.add_argument("--delivery", action="store_true")
+    verify_cmd = commands.add_parser("verify")
+    verify_cmd.add_argument("--directory", required=True, type=Path)
+    verify_cmd.add_argument("--manifest")
     args = parser.parse_args()
     os.environ["FaberStrictBuild"] = "true"
     if args.command == "build":
         build(args.rid, args.output.resolve())
+    elif args.command == "stage-delivery":
+        stage_delivery(args.source.resolve(), args.output.resolve())
     elif args.command == "collect":
-        collect(args.inputs.resolve(), args.output.resolve())
+        collect(args.inputs.resolve(), args.output.resolve(), delivery=args.delivery)
     else:
-        verify(args.directory.resolve())
+        verify(args.directory.resolve(), args.manifest)

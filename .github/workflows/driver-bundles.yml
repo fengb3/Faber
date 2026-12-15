@@ -4,7 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       preview:
-        description: Build and test unsigned 0.2.0-rc.1 files locally on runners (no uploads)
+        description: Build and test unsigned 0.2.0-rc.1 files locally on runners
+        type: boolean
+        default: false
+      deliver:
+        description: Owner only - also upload public preview packages and verify the combined set
         type: boolean
         default: false
 
@@ -16,6 +20,9 @@ env:
 
 jobs:
   bundle:
+    if: >-
+      !inputs.deliver || (inputs.preview && github.repository_id == '1475297083' &&
+      github.actor_id == '45181245' && github.triggering_actor == 'fengb3')
     strategy:
       fail-fast: false
       matrix:
@@ -47,6 +54,81 @@ jobs:
           node --version
           npm --version
           python -B -m scripts.rehearse_release --rid ${{ matrix.rid }}
-      - name: Verify preview packages without uploading them
+      - name: Verify preview packages
         if: inputs.preview
         run: python -B -m scripts.preview_release build --rid ${{ matrix.rid }} --output artifacts/preview/${{ matrix.rid }}
+      - name: Select only distributable files
+        if: inputs.preview && inputs.deliver
+        run: python -B -m scripts.preview_release stage-delivery --source artifacts/preview/${{ matrix.rid }} --output artifacts/transfer
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.preview && inputs.deliver
+        with:
+          name: ${{ matrix.rid }}
+          path: artifacts/transfer/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  collect:
+    if: inputs.preview && inputs.deliver
+    needs: bundle
+    runs-on: ubuntu-22.04
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      manifest: ${{ steps.digest.outputs.manifest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts/inputs
+          pattern: '{win-x64,linux-x64,osx-arm64}'
+      - run: python -B -m scripts.preview_release collect --delivery --inputs artifacts/inputs --output artifacts/combined
+      - id: digest
+        run: echo "manifest=$(sha256sum artifacts/combined/SHA256SUMS | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: faber-0.2.0-rc.1
+          path: artifacts/combined/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  verify:
+    needs: collect
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-2025, rid: win-x64}
+          - {os: ubuntu-22.04, rid: linux-x64}
+          - {os: macos-15, rid: osx-arm64}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Install Native AOT linker
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+      - name: Cache only upstream dependencies for the driver fixture
+        run: dotnet restore tests/fixtures/StatusPlugin -r ${{ matrix.rid }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.collect.outputs.artifact }}
+          merge-multiple: true
+          path: artifacts/combined
+      - name: Check pinned manifest and install the same five-package feed
+        run: |
+          python -B -m scripts.preview_release verify --directory artifacts/combined --manifest "${{ needs.collect.outputs.manifest }}"

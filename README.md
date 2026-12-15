@@ -279,7 +279,7 @@ npm 候选包设为私有，平台后缀分别为 `win32-x64`、`linux-x64`、`d
 python -B -m scripts.preview_release build --rid win-x64 --output artifacts/preview/win-x64
 ```
 
-CLI、NuGet、GitHub 归档和 npm 使用 `0.2.0-rc.1`，Python 使用 `0.2.0rc1`。npm 主包 `@fengb3/faber` 依赖对应平台的同版本可选包，安装时须保留可选依赖。上节的私有演练包不能用于分发。组合验装和各渠道检查见[预览操作说明](docs/preview-release.md)。
+CLI、NuGet、GitHub 归档和 npm 使用 `0.2.0-rc.1`，Python 使用 `0.2.0rc1`。npm 主包 `@fengb3/faber` 依赖对应平台的同版本可选包，安装时须保留可选依赖。上节的私有演练包不能用于分发。所有者可以[通过 Actions 汇集和复验](docs/preview-release.md#通过-actions-汇集和复验)。单机检查和各渠道要求见[预览操作说明](docs/preview-release.md)。
 
 预览包未做 Windows 发行者签名或 macOS Developer ID 签名与公证。系统策略可能阻止启动或加载驱动。请保留系统保护，并核对可信来源的校验清单。SHA-256 可比对文件，不能证明发行者身份。
 

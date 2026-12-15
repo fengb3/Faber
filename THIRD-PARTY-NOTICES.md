@@ -17,7 +17,7 @@ Faber 项目及其原创部分仅采用 GNU AGPL 第 3 版（`AGPL-3.0-only`）�
 
 SuperCli 包内 README 标注 MIT。两个包的作者字段均为 SuperCli，元数据无许可表达式，包内无独立版权声明。随附文本按已确认的范围列明组件，不另行推定上游版权署名。
 
-2026-12-15 可匿名下载 [SuperCli](https://www.nuget.org/packages/SuperCli/0.2.2) 和 [SuperCli.PluginSdk](https://www.nuget.org/packages/SuperCli.PluginSdk/0.2.2) 的 NuGet 包，均未包含独立的 C# 源文件。SuperCli 包记录的源码提交为 `0e03e172f4396391d9a31fbf76db3fd8b217fe36`。匿名访问该上游仓库及固定提交的 README 返回 404。发行前须落实实际链接的库及所需生成输入的匹配源码，区分构建工具与进入产物的代码。
+2026-12-15 已核对 [SuperCli](https://www.nuget.org/packages/SuperCli/0.2.2) 和 [SuperCli.PluginSdk](https://www.nuget.org/packages/SuperCli.PluginSdk/0.2.2) 的 NuGet 包。上游公开后，[v0.2.2](https://github.com/fengb3/SuperCli/tree/v0.2.2) 指向 SuperCli 包记录的提交 `0e03e172f4396391d9a31fbf76db3fd8b217fe36`。[固定源码归档](https://github.com/fengb3/SuperCli/archive/0e03e172f4396391d9a31fbf76db3fd8b217fe36.tar.gz) 可匿名下载，含运行库、源生成器、插件 SDK 和构建目标。版本文件 `src/SuperCli.Version.props` 标明 0.2.2。
 
 ## Bambu Studio
 
