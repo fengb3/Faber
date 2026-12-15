@@ -1,12 +1,60 @@
-"""Exercise temporary publish cleanup without building a native bundle."""
+"""Exercise release packaging checks without building a native bundle."""
 
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+from zipfile import ZipFile
 
 from scripts import publish_bundle
+
+
+class LicenseTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.feed = Path(directory.name)
+        self.bundle = self.feed / "bundle"
+        for name in publish_bundle.CLI_NOTICES + publish_bundle.RUNTIME_NOTICES:
+            path = self.bundle / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes((publish_bundle.ROOT / name).read_bytes()
+                             if name in publish_bundle.CLI_NOTICES else b"runtime notice")
+
+    def verify(self, expression="MIT", tool_license=None):
+        for package in ("Faber.Cli", "Faber.Cli.linux-x64", "Faber.Sdk"):
+            with ZipFile(self.feed / f"{package}.1.0.0.nupkg", "w") as archive:
+                license_id = expression if package == "Faber.Sdk" else "MIT"
+                archive.writestr(f"{package}.nuspec",
+                                 f'<package xmlns="urn:test"><metadata><license type="expression">'
+                                 f'{license_id}</license></metadata></package>')
+                for name in publish_bundle.CLI_NOTICES:
+                    if package != "Faber.Sdk" or name == "LICENSE":
+                        archive.write(self.bundle / name, name)
+                if package == "Faber.Cli.linux-x64":
+                    for name in publish_bundle.CLI_NOTICES + publish_bundle.RUNTIME_NOTICES:
+                        data = (self.bundle / name).read_bytes()
+                        if name == "LICENSE" and tool_license is not None:
+                            data = tool_license
+                        archive.writestr(f"tools/any/linux-x64/{name}", data)
+        publish_bundle.verify_licenses(self.feed, "1.0.0", "linux-x64", self.bundle)
+
+    def test_matching_bundle_and_packages_pass(self):
+        self.verify()
+
+    def test_sdk_must_declare_mit(self):
+        with self.assertRaisesRegex(RuntimeError, "Faber.Sdk must declare MIT"):
+            self.verify(expression="Apache-2.0")
+
+    def test_tool_payload_must_match_bundle_even_if_root_license_matches(self):
+        with self.assertRaisesRegex(RuntimeError, "does not match bundle: LICENSE"):
+            self.verify(tool_license=b"stale")
+
+    def test_empty_runtime_notice_fails_even_when_copies_match(self):
+        (self.bundle / "licenses/dotnet/LICENSE.TXT").write_bytes(b"")
+        with self.assertRaisesRegex(RuntimeError, "Empty runtime notice"):
+            self.verify()
 
 
 def sharing_violation():
