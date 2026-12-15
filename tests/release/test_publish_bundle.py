@@ -1,5 +1,6 @@
 """Exercise release packaging checks without building a native bundle."""
 
+import hashlib
 from pathlib import Path
 import subprocess
 import tempfile
@@ -22,15 +23,15 @@ class LicenseTests(unittest.TestCase):
             path.write_bytes((publish_bundle.ROOT / name).read_bytes()
                              if name in publish_bundle.CLI_NOTICES else b"runtime notice")
 
-    def verify(self, expression="MIT", tool_license=None):
+    def verify(self, expression="AGPL-3.0-only", tool_license=None):
         for package in ("Faber.Cli", "Faber.Cli.linux-x64", "Faber.Sdk"):
             with ZipFile(self.feed / f"{package}.1.0.0.nupkg", "w") as archive:
-                license_id = expression if package == "Faber.Sdk" else "MIT"
+                license_id = expression if package == "Faber.Sdk" else "AGPL-3.0-only"
                 archive.writestr(f"{package}.nuspec",
                                  f'<package xmlns="urn:test"><metadata><license type="expression">'
                                  f'{license_id}</license></metadata></package>')
                 for name in publish_bundle.CLI_NOTICES:
-                    if package != "Faber.Sdk" or name == "LICENSE":
+                    if package != "Faber.Sdk" or name in publish_bundle.PROJECT_NOTICES:
                         archive.write(self.bundle / name, name)
                 if package == "Faber.Cli.linux-x64":
                     for name in publish_bundle.CLI_NOTICES + publish_bundle.RUNTIME_NOTICES:
@@ -38,7 +39,7 @@ class LicenseTests(unittest.TestCase):
                         if name == "LICENSE" and tool_license is not None:
                             data = tool_license
                         archive.writestr(f"tools/any/linux-x64/{name}", data)
-        publish_bundle.verify_licenses(self.feed, "1.0.0", "linux-x64", self.bundle)
+        publish_bundle.verify_licenses(self.feed, "1.0.0", "linux-x64", self.bundle, None)
 
     def test_matching_bundle_and_packages_pass(self):
         self.verify()
@@ -47,12 +48,34 @@ class LicenseTests(unittest.TestCase):
         notice = (self.bundle / "licenses/SuperCli-MIT.txt").read_text(encoding="utf-8")
         for component in ("SuperCli 0.2.2", "SuperCli.PluginSdk 0.2.2", "generated code"):
             self.assertIn(component, notice)
-        terms = (self.bundle / "LICENSE").read_text(encoding="utf-8").split("\n\n", 2)[2]
+        terms = (self.bundle / "licenses/Faber-MIT.txt").read_text(encoding="utf-8").split("\n\n", 2)[2]
         self.assertIn(terms, notice)
 
-    def test_sdk_must_declare_mit(self):
-        with self.assertRaisesRegex(RuntimeError, "Faber.Sdk must declare MIT"):
-            self.verify(expression="Apache-2.0")
+    def test_sdk_must_declare_version_three_only(self):
+        for expression in ("MIT", "AGPL-3.0-or-later"):
+            with self.subTest(expression=expression), self.assertRaisesRegex(
+                    RuntimeError, "Faber.Sdk must declare AGPL-3.0-only"):
+                self.verify(expression=expression)
+
+    def test_official_agpl_and_historical_mit_are_preserved(self):
+        for path, digest in (
+            ("LICENSE", "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0"),
+            ("licenses/Faber-MIT.txt", "66bba3372c8c48ba2e1fee2193a62cc63d08589fedfb7d1425d50e2421498fc9"),
+        ):
+            self.assertEqual(hashlib.sha256((self.bundle / path).read_bytes()).hexdigest(), digest)
+
+    def test_source_notice_identifies_clean_revision_only(self):
+        revision = "a" * 40
+        with patch.object(publish_bundle, "ROOT", self.feed):
+            self.assertIsNone(publish_bundle.clean_revision())
+            (self.feed / ".git").touch()
+            with patch.object(subprocess, "check_output", side_effect=["", revision + "\n"]):
+                self.assertEqual(publish_bundle.clean_revision(), revision)
+            with patch.object(subprocess, "check_output", return_value=" M scripts/publish_bundle.py"):
+                self.assertIsNone(publish_bundle.clean_revision())
+        self.assertIn(f"/archive/{revision}.tar.gz".encode(), publish_bundle.source_notice(revision))
+        self.assertIn(b"AGPL-3.0-only", publish_bundle.source_notice(None))
+        self.assertNotIn(revision.encode(), publish_bundle.source_notice(None))
 
     def test_tool_payload_must_match_bundle_even_if_root_license_matches(self):
         with self.assertRaisesRegex(RuntimeError, "does not match bundle: LICENSE"):

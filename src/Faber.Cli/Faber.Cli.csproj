@@ -11,7 +11,8 @@
     <ToolCommandName>faber</ToolCommandName>
     <ToolPackageRuntimeIdentifiers>win-x64;linux-x64;osx-arm64</ToolPackageRuntimeIdentifiers>
     <PackageId>Faber.Cli</PackageId>
-    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageLicenseExpression>AGPL-3.0-only</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/fengb3/Faber</RepositoryUrl>
     <Copyright>Copyright (c) 2026 Bohan Feng</Copyright>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <Version>0.2.0</Version>
@@ -21,7 +22,7 @@
   <ItemGroup>
     <CompilerVisibleProperty Include="Version" />
     <None Include="../../README.md" Pack="true" PackagePath="/" />
-    <None Include="../../LICENSE;../../THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="/"
+    <None Include="../../LICENSE;$(FaberSourceNotice);../../THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="/"
           Link="%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
     <None Include="../../licenses/*.txt" Pack="true" PackagePath="licenses/"
           Link="licenses/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />

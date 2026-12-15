@@ -1,0 +1,21 @@
+# Faber 许可与对应源码
+
+Copyright (c) 2026 Bohan Feng
+
+SPDX-License-Identifier: AGPL-3.0-only
+
+自 2026-12-15 本次许可变更起，Faber 项目及其原创部分（包括 CLI、SDK、官方驱动、脚本、包装器和文档）仅按 GNU Affero General Public License 第 3 版提供，允许依该版条款修改和再分发，不提供担保。完整条款见同包的 `LICENSE`。许可附录中的示例不授予使用后续版本的选项。
+
+此前以 MIT 提供的副本仍可按原条款使用。保留的 `licenses/Faber-MIT.txt` 是[变更前的完整声明](https://github.com/fengb3/Faber/blob/47928737916292994f937c01f1545b7d39c29848/LICENSE)，仅适用于此前获得 MIT 授权的内容。第三方组件和资源保留各自条款，详见源码中的 `THIRD-PARTY-NOTICES.md`。
+
+## 取得与构建
+
+从本文件末尾的提交归档获取 [Faber 源码](https://github.com/fengb3/Faber)，或在仓库检出该完整提交。若没有提交号、链接不可用或构建含本地修改，请向提供该副本的分发者索取匹配源码。相同版本号可能对应多个构建。
+
+解压后在根目录按 `global.json` 和 `README.md` 准备 .NET 10 SDK、Native AOT 工具链和包装工具。用 `dotnet pack src/Faber.Sdk -c Release` 构建 SDK。用 `python -B -m scripts.rehearse_release --rid win-x64` 构建并离线试装四种候选包，Linux 和 macOS 分别换成 `linux-x64` 和 `osx-arm64`。依赖还原需要联网。包装器源码在 `scripts/rehearse_release.py`，驱动构建见 `scripts/Faber.DriverBundles.targets`，机型转换见 `scripts/import_bambu_models.py`。
+
+## 分发前核查
+
+上述归档仅含 Faber 仓库。按 `LICENSE` 第 1、4–6 节核对修改记录、声明和完整对应源码，包括构建、安装和运行所需脚本、接口定义、生成输入及应覆盖的链接组件。对每个分发渠道，应在二进制下载处清楚标明如何免费取得匹配源码，验证匿名访问并持续维护。若修改版支持通过计算机网络远程交互，须按第 13 节向远程交互用户显著提供免费获取该版本对应源码的机会。
+
+原生 CLI 和驱动还需核实 SuperCli 0.2.2 的对应源码可得性、生成所需材料、Native AOT 链接依赖及 Bambu 资源的分发依据。公开的 NuGet 二进制和本文件本身均不足以证明对应源码完整。发行前应补齐缺失材料或替换相关依赖。

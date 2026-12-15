@@ -16,15 +16,46 @@ ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "src/Faber.Cli/Faber.Cli.csproj"
 SDK = ROOT / "src/Faber.Sdk/Faber.Sdk.csproj"
 SUPPORTED = ("win-x64", "linux-x64", "osx-arm64")
-CLI_NOTICES = ("LICENSE", "THIRD-PARTY-NOTICES.md", "licenses/MQTTnet.txt",
-               "licenses/BambuStudio-AGPL-3.0.txt", "licenses/SuperCli-MIT.txt")
+LICENSE_EXPRESSION = "AGPL-3.0-only"
+PROJECT_NOTICES = ("LICENSE", "SOURCE.md", "licenses/Faber-MIT.txt")
+CLI_NOTICES = PROJECT_NOTICES + (
+    "THIRD-PARTY-NOTICES.md", "licenses/MQTTnet.txt",
+    "licenses/BambuStudio-AGPL-3.0.txt", "licenses/SuperCli-MIT.txt",
+)
 RUNTIME_NOTICES = ("licenses/dotnet/LICENSE.TXT", "licenses/dotnet/THIRD-PARTY-NOTICES.TXT",
                    "licenses/Microsoft.Extensions/THIRD-PARTY-NOTICES.TXT")
 
 
-def verify_licenses(feed, version, rid, unpacked):
+def clean_revision():
+    # A local or modified checkout cannot be identified by a published version alone.
+    if not (ROOT / ".git").exists():
+        return None
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=ROOT, text=True, stderr=subprocess.DEVNULL)
+
+    try:
+        if not git("status", "--porcelain", "--untracked-files=normal"):
+            return git("rev-parse", "--verify", "HEAD").strip()
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        pass
+    return None
+
+
+def source_notice(revision):
+    data = (ROOT / "SOURCE.md").read_bytes()
+    if revision:
+        data += (f"\nFaber revision: `{revision}`\n\n"
+                 f"Faber source: https://github.com/fengb3/Faber/archive/{revision}.tar.gz\n").encode()
+    return data
+
+
+def verify_licenses(feed, version, rid, unpacked, revision):
+    def expected(name):
+        return source_notice(revision) if name == "SOURCE.md" else (ROOT / name).read_bytes()
+
     for name in CLI_NOTICES:
-        if (unpacked / name).read_bytes() != (ROOT / name).read_bytes():
+        if (unpacked / name).read_bytes() != expected(name):
             raise RuntimeError(f"Bundle does not match repository: {name}")
     for name in RUNTIME_NOTICES:
         if not (unpacked / name).read_bytes().strip():
@@ -33,10 +64,10 @@ def verify_licenses(feed, version, rid, unpacked):
     for package in ("Faber.Cli", f"Faber.Cli.{rid}", "Faber.Sdk"):
         with ZipFile(feed / f"{package}.{version}.nupkg") as archive:
             spec = ET.fromstring(archive.read(f"{package}.nuspec"))
-            if spec.findtext("{*}metadata/{*}license[@type='expression']") != "MIT":
-                raise RuntimeError(f"{package} must declare MIT in its nuspec")
-            for name in (("LICENSE",) if package == "Faber.Sdk" else CLI_NOTICES):
-                if archive.read(name) != (ROOT / name).read_bytes():
+            if spec.findtext("{*}metadata/{*}license[@type='expression']") != LICENSE_EXPRESSION:
+                raise RuntimeError(f"{package} must declare {LICENSE_EXPRESSION} in its nuspec")
+            for name in (PROJECT_NOTICES if package == "Faber.Sdk" else CLI_NOTICES):
+                if archive.read(name) != expected(name):
                     raise RuntimeError(f"{package} does not match repository: {name}")
             if package == f"Faber.Cli.{rid}":
                 for name in CLI_NOTICES + RUNTIME_NOTICES:
@@ -115,6 +146,10 @@ def build(rid, output, verify):
     directory = tempfile.TemporaryDirectory(prefix="faber-publish-")
     try:
         temp = Path(directory.name)
+        revision = clean_revision()
+        notice = temp / "SOURCE.md"
+        notice.write_bytes(source_notice(revision))
+        common += (f"-p:FaberSourceNotice={notice}",)
         publish = temp / "bundle"
         # The SDK packs the content of PublishDir. Archive exactly that native installation.
         run("dotnet", "pack", CLI, *common, "-r", rid, f"-p:PublishDir={publish}{os.sep}",
@@ -133,7 +168,7 @@ def build(rid, output, verify):
         if verify:
             unpacked = temp / "unpacked"
             shutil.unpack_archive(archive, unpacked)
-            verify_licenses(feed, version, rid, unpacked)
+            verify_licenses(feed, version, rid, unpacked, revision)
             smoke = ROOT / "scripts/smoke_bundle.py"
             run(sys.executable, "-B", smoke, unpacked / exe, "--bundle")
             tools = temp / "installed-tools"
