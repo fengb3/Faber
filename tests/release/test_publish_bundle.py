@@ -106,6 +106,7 @@ class PublishCleanupTests(unittest.TestCase):
                 publish_bundle.build(publish_bundle.current_rid(), Path(directory.name), verify=True)
         self.assertIs(raised.exception, failure)
         run.assert_called_once()
+        self.assertIn("-p:CopyOutputSymbolsToPublishDirectory=false", run.call_args.args)
         self.assertEqual(cleanup.call_count, 2)
         sleep.assert_called_once()
 

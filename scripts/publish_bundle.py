@@ -50,7 +50,7 @@ def source_notice(revision):
     return data
 
 
-def verify_licenses(feed, version, rid, unpacked, revision):
+def verify_licenses(feed, version, rid, unpacked, revision, *, combined=False):
     def expected(name):
         return source_notice(revision) if name == "SOURCE.md" else (ROOT / name).read_bytes()
 
@@ -67,7 +67,12 @@ def verify_licenses(feed, version, rid, unpacked, revision):
             if spec.findtext("{*}metadata/{*}license[@type='expression']") != LICENSE_EXPRESSION:
                 raise RuntimeError(f"{package} must declare {LICENSE_EXPRESSION} in its nuspec")
             for name in (PROJECT_NOTICES if package == "Faber.Sdk" else CLI_NOTICES):
-                if archive.read(name) != expected(name):
+                # The common index and SDK may come from a checkout with different line endings.
+                actual, wanted = archive.read(name), expected(name)
+                if combined and package in ("Faber.Cli", "Faber.Sdk"):
+                    actual = actual.replace(b"\r\n", b"\n")
+                    wanted = wanted.replace(b"\r\n", b"\n")
+                if actual != wanted:
                     raise RuntimeError(f"{package} does not match repository: {name}")
             if package == f"Faber.Cli.{rid}":
                 for name in CLI_NOTICES + RUNTIME_NOTICES:
@@ -130,30 +135,79 @@ def cleanup_publish_directory(directory):
     directory.cleanup()
 
 
-def build(rid, output, verify):
+def verify_archive(archive, feed, version, rid, revision, temp, *, combined=False):
+    framework = ET.parse(CLI).findtext("PropertyGroup/TargetFramework")
+    exe = "faber.exe" if rid.startswith("win-") else "faber"
+    unpacked = temp / "unpacked"
+    if archive.suffix == ".zip":
+        shutil.unpack_archive(archive, unpacked)
+    else:
+        shutil.unpack_archive(archive, unpacked, filter="data")
+    verify_licenses(feed, version, rid, unpacked, revision, combined=combined)
+    actual = subprocess.check_output([unpacked / exe, "--version"], text=True,
+                                     env={**os.environ, "FABER_HOME": str(temp / "version-home")})
+    if actual.strip() != version:
+        raise RuntimeError(f"CLI reports {actual.strip()!r}, expected {version}")
+    smoke = ROOT / "scripts/smoke_bundle.py"
+    run(sys.executable, "-B", smoke, unpacked / exe, "--bundle")
+    tools = temp / "installed-tools"
+    config = temp / "NuGet.Config"
+    config.write_text("<configuration><packageSources><clear/></packageSources></configuration>",
+                      encoding="utf-8")
+    # The native RID package uses tools/any. On arm64 macOS .NET 10 otherwise
+    # interprets "any" as a legacy framework and tries to fetch an x64 apphost.
+    run("dotnet", "tool", "install", "Faber.Cli", "--version", version, "--tool-path", tools,
+        "--framework", framework,
+        "--configfile", config, "--add-source", feed,
+        env={**os.environ, "NUGET_PACKAGES": str(temp / "nuget-cache")})
+    # A native .NET 10 tool can be launched through faber.cmd on Windows.
+    launcher = shutil.which("faber", path=str(tools))
+    if not launcher:
+        raise RuntimeError(f"dotnet tool install did not create a faber launcher in {tools}")
+    run(sys.executable, "-B", smoke, launcher)
+    installed, = tools.rglob(f"tools/any/{rid}/{exe}")
+    for path in unpacked.rglob("*"):
+        if path.is_file() and (installed.parent / path.relative_to(unpacked)).read_bytes() != path.read_bytes():
+            raise RuntimeError(f"Installed .NET tool differs from bundle: {path.relative_to(unpacked)}")
+    fixtures = publish_test_drivers(rid, feed, version, temp)
+    run(sys.executable, "-B", ROOT / "tests/plugins/third_party_smoke.py", unpacked / exe, *fixtures)
+
+    return unpacked
+
+
+def build(rid, output, verify, *, preview_version=None):
     if rid != current_rid():
         raise SystemExit(f"Native AOT release for {rid} must run on that platform (current {current_rid()}).")
     project = ET.parse(CLI)
     version = project.findtext("PropertyGroup/Version")
-    framework = project.findtext("PropertyGroup/TargetFramework")
-    exe = "faber.exe" if rid.startswith("win-") else "faber"
+    if preview_version:
+        if preview_version != version + "-rc.1":
+            raise ValueError("Preview must be the first release candidate for the project version")
+        version = preview_version
     feed = output / "packages"
     feed.mkdir(parents=True, exist_ok=True)
     intermediates = ROOT / "artifacts" / "bundle-build" / rid
     if os.environ.get("FaberStrictBuild", "").lower() == "true":
         intermediates /= "strict"
+    if preview_version:
+        intermediates /= version
     common = ("-c", "Release", "--artifacts-path", intermediates, "-o", feed)
+    if preview_version:
+        common += (f"-p:Version={version}", "-p:FaberPreview=true")
     directory = tempfile.TemporaryDirectory(prefix="faber-publish-")
     try:
         temp = Path(directory.name)
         revision = clean_revision()
+        if preview_version and not revision:
+            raise SystemExit("Preview builds require a clean Git checkout")
         notice = temp / "SOURCE.md"
         notice.write_bytes(source_notice(revision))
         common += (f"-p:FaberSourceNotice={notice}",)
         publish = temp / "bundle"
-        # The SDK packs the content of PublishDir. Archive exactly that native installation.
+        # Apple's Native AOT linker can produce a .dSYM directory even with DebugType=none.
+        # Exclude it before the SDK packs PublishDir so every wrapper sees the same payload.
         run("dotnet", "pack", CLI, *common, "-r", rid, f"-p:PublishDir={publish}{os.sep}",
-            "-p:DebugType=none")
+            "-p:DebugType=none", "-p:CopyOutputSymbolsToPublishDirectory=false")
         run("dotnet", "pack", CLI, *common, "-p:FaberBuildPlugins=false")
         run("dotnet", "pack", SDK, *common)
         for package in (f"Faber.Cli.{rid}", "Faber.Cli", "Faber.Sdk"):
@@ -166,32 +220,7 @@ def build(rid, output, verify):
                                       "zip" if rid.startswith("win-") else "gztar", publish)
         print(f"Bundle: {archive}", flush=True)
         if verify:
-            unpacked = temp / "unpacked"
-            shutil.unpack_archive(archive, unpacked)
-            verify_licenses(feed, version, rid, unpacked, revision)
-            smoke = ROOT / "scripts/smoke_bundle.py"
-            run(sys.executable, "-B", smoke, unpacked / exe, "--bundle")
-            tools = temp / "installed-tools"
-            config = temp / "NuGet.Config"
-            config.write_text("<configuration><packageSources><clear/></packageSources></configuration>",
-                              encoding="utf-8")
-            # The native RID package uses tools/any. On arm64 macOS .NET 10 otherwise
-            # interprets "any" as a legacy framework and tries to fetch an x64 apphost.
-            run("dotnet", "tool", "install", "Faber.Cli", "--version", version, "--tool-path", tools,
-                "--framework", framework,
-                "--configfile", config, "--add-source", feed,
-                env={**os.environ, "NUGET_PACKAGES": str(temp / "nuget-cache")})
-            # A native .NET 10 tool can be launched through faber.cmd on Windows.
-            launcher = shutil.which("faber", path=str(tools))
-            if not launcher:
-                raise RuntimeError(f"dotnet tool install did not create a faber launcher in {tools}")
-            run(sys.executable, "-B", smoke, launcher)
-            installed, = tools.rglob(f"tools/any/{rid}/{exe}")
-            for path in unpacked.rglob("*"):
-                if path.is_file() and (installed.parent / path.relative_to(unpacked)).read_bytes() != path.read_bytes():
-                    raise RuntimeError(f"Installed .NET tool differs from bundle: {path.relative_to(unpacked)}")
-            fixtures = publish_test_drivers(rid, feed, version, temp)
-            run(sys.executable, "-B", ROOT / "tests/plugins/third_party_smoke.py", unpacked / exe, *fixtures)
+            verify_archive(Path(archive), feed, version, rid, revision, temp)
         return Path(archive)
     finally:
         cleanup_publish_directory(directory)

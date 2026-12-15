@@ -80,6 +80,31 @@ def npm_manifest(rid, version):
             "os": [system], "cpu": [cpu], "bin": {"faber": "faber.cjs"}}
 
 
+def run_npm(work, project, *args):
+    tool = shutil.which("npm.cmd" if os.name == "nt" else "npm")
+    if not tool:
+        raise RuntimeError("npm is required")
+    project = project.resolve(strict=True)
+    if project.parent != work.resolve(strict=True) or not (project / "package.json").is_file():
+        raise ValueError("npm requires an isolated temporary project")
+    subprocess.run([tool, *args, "--prefix", project, "--offline", "--ignore-scripts",
+                    "--no-audit", "--no-fund", "--no-update-notifier"],
+                   check=True, cwd=project, env=packaging_env(work))
+
+
+def install_npm_tarballs(work, *archives):
+    if not archives or any(p.suffix != ".tgz" or not p.is_file() or p.is_symlink() for p in archives):
+        raise ValueError("Expected local npm tarballs")
+    consumer = work.resolve(strict=True) / "node-install"
+    consumer.mkdir()
+    # Anchor npm's project discovery even if a parent of the OS temp directory is a project.
+    with (consumer / "package.json").open("x", encoding="utf-8") as marker:
+        json.dump({"private": True}, marker)
+    run_npm(work, consumer, "install", "--no-save", "--package-lock=false",
+            *(p.resolve(strict=True) for p in archives))
+    return consumer / "node_modules"
+
+
 def npm_package(bundle, rid, version, work, output):
     manifest = npm_manifest(rid, version)
     name = manifest["name"]
@@ -91,18 +116,9 @@ def npm_package(bundle, rid, version, work, output):
         shutil.copyfile(bundle / filename, target)
     (package / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
     (package / "faber.cjs").write_text(NPM_LAUNCHER, encoding="utf-8", newline="\n")
-    npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
-    if not npm:
-        raise RuntimeError("npm is required for the release rehearsal")
-    flags = ("--offline", "--ignore-scripts", "--no-audit", "--no-fund", "--no-update-notifier")
-    subprocess.run([npm, "pack", *flags, "--silent", "--pack-destination", output],
-                   cwd=package, env=packaging_env(work), check=True)
+    run_npm(work, package, "pack", "--silent", "--pack-destination", output)
     tarball = output / f"{name}-{version}.tgz"
-    consumer = work / "node-install"
-    consumer.mkdir()
-    subprocess.run([npm, "install", *flags, "--prefix", consumer, tarball],
-                   cwd=consumer, env=packaging_env(work), check=True)
-    modules = consumer / "node_modules"
+    modules = install_npm_tarballs(work, tarball)
     installed = json.loads((modules / name / "package.json").read_text(encoding="utf-8"))
     if installed.get("license") != native.LICENSE_EXPRESSION:
         raise RuntimeError("Installed npm package has an incorrect license")
@@ -164,6 +180,11 @@ def python_package(bundle, rid, version, work, output):
             raise RuntimeError("No confirmed manylinux tag for this payload")
         tag = compatible.group(1)
     wheel = write_wheel(bundle, version, tag, output)
+    install_wheel(bundle, wheel, work)
+    return wheel
+
+
+def install_wheel(bundle, wheel, work):
     env = work / "venv"
     native.run(sys.executable, "-m", "venv", env, env=packaging_env(work))
     scripts = env / ("Scripts" if os.name == "nt" else "bin")
@@ -175,7 +196,6 @@ def python_package(bundle, rid, version, work, output):
                                        "import sysconfig;print(sysconfig.get_path('platlib'))"], text=True)
     verify_install(bundle, Path(install.strip()) / "faber_cli/native",
                    scripts / ("faber.exe" if os.name == "nt" else "faber"))
-    return wheel
 
 
 def checksums(output, artifacts):
