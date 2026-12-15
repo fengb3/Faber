@@ -204,9 +204,10 @@ def build(rid, output, verify, *, preview_version=None):
         notice.write_bytes(source_notice(revision))
         common += (f"-p:FaberSourceNotice={notice}",)
         publish = temp / "bundle"
-        # The SDK packs the content of PublishDir. Archive exactly that native installation.
+        # Apple's Native AOT linker can produce a .dSYM directory even with DebugType=none.
+        # Exclude it before the SDK packs PublishDir so every wrapper sees the same payload.
         run("dotnet", "pack", CLI, *common, "-r", rid, f"-p:PublishDir={publish}{os.sep}",
-            "-p:DebugType=none")
+            "-p:DebugType=none", "-p:CopyOutputSymbolsToPublishDirectory=false")
         run("dotnet", "pack", CLI, *common, "-p:FaberBuildPlugins=false")
         run("dotnet", "pack", SDK, *common)
         for package in (f"Faber.Cli.{rid}", "Faber.Cli", "Faber.Sdk"):

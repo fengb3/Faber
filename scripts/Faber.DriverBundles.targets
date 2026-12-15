@@ -52,7 +52,7 @@
           Inputs="@(_FaberDriverInput);$(_FaberStage)/inputs.txt"
           Outputs="$(_FaberStage)/%(_FaberDriver.Id).stamp">
     <Exec WorkingDirectory="$(_FaberRoot)" EnvironmentVariables="FaberStrictBuild=$(FaberStrictBuild)"
-          Command="dotnet publish &quot;src/Faber.Drivers.%(_FaberDriver.Identity)/Faber.Drivers.%(_FaberDriver.Identity).csproj&quot; -c Release -r $(_FaberRid) --artifacts-path &quot;$(_FaberStage)/build/%(_FaberDriver.Id)&quot; -o &quot;$(_FaberStage)/plugins/%(_FaberDriver.Id)&quot; -p:SuperCliInstallSkill=false $(_FaberVersionArg)" />
+          Command="dotnet publish &quot;src/Faber.Drivers.%(_FaberDriver.Identity)/Faber.Drivers.%(_FaberDriver.Identity).csproj&quot; -c Release -r $(_FaberRid) --artifacts-path &quot;$(_FaberStage)/build/%(_FaberDriver.Id)&quot; -o &quot;$(_FaberStage)/plugins/%(_FaberDriver.Id)&quot; -p:SuperCliInstallSkill=false -p:CopyOutputSymbolsToPublishDirectory=false $(_FaberVersionArg)" />
     <Touch Files="$(_FaberStage)/%(_FaberDriver.Id).stamp" AlwaysCreate="true" />
   </Target>
 

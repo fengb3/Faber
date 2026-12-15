@@ -125,9 +125,10 @@ def check_native_files(bundle, rid):
         prefix = f"plugins/{brand.lower()}/"
         allowed.update({prefix + f"Faber.Drivers.{brand}.{library}",
                         prefix + f"Faber.Drivers.{brand}.supercli.json", prefix + "Faber.Sdk.xml"})
-    if any(p.is_symlink() or (p.is_file() and p.relative_to(bundle).as_posix() not in allowed)
-           for p in bundle.rglob("*")):
-        raise RuntimeError("Unexpected file in native distribution")
+    for path in bundle.rglob("*"):
+        relative = path.relative_to(bundle).as_posix()
+        if path.is_symlink() or (path.is_file() and relative not in allowed):
+            raise RuntimeError(f"Unexpected file in native distribution: {relative}")
 
 
 def check_packages(directory, rid, revision):

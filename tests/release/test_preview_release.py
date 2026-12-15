@@ -84,6 +84,13 @@ class PreviewTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Unexpected file"):
             preview.check_native_files(self.root, "win-x64")
 
+    def test_macos_debug_bundle_is_rejected_before_upload(self):
+        symbols = self.root / "faber.dSYM/Contents/Info.plist"
+        symbols.parent.mkdir(parents=True)
+        symbols.touch()
+        with self.assertRaisesRegex(RuntimeError, "faber.dSYM/Contents/Info.plist"):
+            preview.check_native_files(self.root, "osx-arm64")
+
     def test_verify_requires_the_manifest_from_collection_before_installing(self):
         (self.root / "SHA256SUMS").write_bytes(b"tampered")
         with patch.object(preview, "revision", return_value="a" * 40), \
