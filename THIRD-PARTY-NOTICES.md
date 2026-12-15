@@ -1,6 +1,6 @@
 # Faber 0.2.0 第三方声明
 
-根目录的 `LICENSE` 适用于 Faber 的原创部分。以下组件和数据的权利归各自权利人所有。原生压缩包和 .NET Tool 平台实现包在可执行文件旁的 `licenses/` 目录附带许可文本及上游声明。工具索引包只负责选择平台，独立的 Faber.Sdk 包只提供驱动契约。
+Faber 项目及其原创部分仅采用 GNU AGPL 第 3 版（`AGPL-3.0-only`）。历史 MIT 声明和对应源码说明见 [SOURCE.md](SOURCE.md)。以下组件和数据的权利归各自权利人所有。各渠道的原生程序旁均保留 `licenses/` 目录。工具索引包只负责选择平台，独立的 Faber.Sdk 包只提供驱动契约。
 
 ## .NET 和 Microsoft.Extensions
 
@@ -15,7 +15,9 @@
 
 宿主和驱动使用 SuperCli 0.2.2。SuperCli.PluginSdk 0.2.2 在构建时生成插件清单。权利人已于 2026-12-15 确认 Faber 可以按 MIT 使用和分发这两个版本及其生成代码。[随附的 MIT 条款](licenses/SuperCli-MIT.txt)适用于上述范围。
 
-[该版本的项目说明](https://github.com/fengb3/SuperCli/blob/0e03e172f4396391d9a31fbf76db3fd8b217fe36/README.md#license)和 SuperCli 包内 README 标注 MIT。两个包的作者字段均为 SuperCli，元数据无许可表达式，包内无独立版权声明。随附文本按已确认的范围列明组件，不另行推定上游版权署名。
+SuperCli 包内 README 标注 MIT。两个包的作者字段均为 SuperCli，元数据无许可表达式，包内无独立版权声明。随附文本按已确认的范围列明组件，不另行推定上游版权署名。
+
+2026-12-15 可匿名下载 [SuperCli](https://www.nuget.org/packages/SuperCli/0.2.2) 和 [SuperCli.PluginSdk](https://www.nuget.org/packages/SuperCli.PluginSdk/0.2.2) 的 NuGet 包，均未包含独立的 C# 源文件。SuperCli 包记录的源码提交为 `0e03e172f4396391d9a31fbf76db3fd8b217fe36`。匿名访问该上游仓库及固定提交的 README 返回 404。发行前须落实实际链接的库及所需生成输入的匹配源码，区分构建工具与进入产物的代码。
 
 ## Bambu Studio
 
@@ -32,6 +34,9 @@
 | printer.cer | `36f2bcee347ec7adce719b5fd350099591a4d3d0ec4e039c7019890d78e152a0` |
 | Bambu Studio LICENSE | `57c8ff33c9c0cfc3ef00e650a1cc910d7ee479a8bc509f6c9209a7c2a11399d6` |
 
-在上游 `resources/`、`resources/printers/` 和 [证书目录](https://github.com/bambulab/BambuStudio/tree/58a36385bf78ae1583071c22d962dd5bc1c915c7/resources/cert) 的直接文件中未找到这两类资源的单独授权。仓库已公开。仍须分别确认配置字段的选择与编排、转换后的数据及证书集合是否受保护，适用何种再分发条款，以及与驱动、宿主组合后许可范围如何划分。公开可读、拆分插件或附上游许可均不能单独证明可按 MIT 分发这些资源。
+该提交的 [README](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/README.md#license) 声明 Bambu Studio 采用 GNU AGPL 第 3 版，根目录 [LICENSE](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/LICENSE) 提供条款。在上游 `resources/`、`resources/printers/` 和[证书目录](https://github.com/bambulab/BambuStudio/tree/58a36385bf78ae1583071c22d962dd5bc1c915c7/resources/cert) 的直接文件中未找到这两类资源的单独许可或例外。Faber 采用同版许可不改变上游各项资源的权属及许可范围。
+
+- 机型数据：18 份机型 JSON 未见独立许可声明。2026-12-14 生成的机型表经过字段筛选和转换。应确认所用字段的选择与编排及衍生表是否涵盖在上游授权内，保留适用声明、输入和转换脚本。若范围无法确认，可改用自行采集并留存依据的数据。
+- CA 证书：PEM 文件提供的是公钥证书。证书可用于验证设备身份，文件内容一致也只能证明来源。需核实签发者及集合编排的再分发条件，取得明确依据或改用有分发权的信任材料，并保留设备证书校验。
 
 若涉及 AGPL 覆盖的作品，须据实核对第 4、5 节的声明、修改标记及整体授权范围，第 6 节的二进制与对应源码提供方式，以及修改版支持远程交互时第 13 节的源码提供要求。应立即复核现有公开源码，二进制发行前取得适用授权并落实相应义务，或改用有明确分发依据的资源。

@@ -61,17 +61,34 @@ def verify_install(bundle, installed, launcher):
     native.run(sys.executable, "-B", native.ROOT / "scripts/smoke_bundle.py", launcher)
 
 
-def npm_package(bundle, rid, version, work, output):
+def packaging_env(work):
+    # Local tarballs and wheels need no registry credentials or user configuration.
+    allowed = {"PATH", "PATHEXT", "SYSTEMROOT", "COMSPEC", "WINDIR", "TEMP", "TMP",
+               "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE"}
+    env = {key: value for key, value in os.environ.items() if key.upper() in allowed}
+    env.update(HOME=str(work), USERPROFILE=str(work), PIP_CONFIG_FILE=os.devnull,
+               NPM_CONFIG_USERCONFIG=str(work / "user.npmrc"),
+               NPM_CONFIG_GLOBALCONFIG=str(work / "global.npmrc"),
+               NPM_CONFIG_CACHE=str(work / "npm-cache"))
+    return env
+
+
+def npm_manifest(rid, version):
     system, cpu, _ = PLATFORMS[rid]
-    name = f"faber-cli-{system}-{cpu}"
+    return {"name": f"faber-cli-{system}-{cpu}", "version": version, "private": True,
+            "license": native.LICENSE_EXPRESSION, "repository": "github:fengb3/Faber",
+            "os": [system], "cpu": [cpu], "bin": {"faber": "faber.cjs"}}
+
+
+def npm_package(bundle, rid, version, work, output):
+    manifest = npm_manifest(rid, version)
+    name = manifest["name"]
     package = work / "npm"
     shutil.copytree(bundle, package / "native")
     for filename in native.CLI_NOTICES:
         target = package / filename
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(bundle / filename, target)
-    manifest = {"name": name, "version": version, "private": True, "license": "MIT",
-                "os": [system], "cpu": [cpu], "bin": {"faber": "faber.cjs"}}
     (package / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
     (package / "faber.cjs").write_text(NPM_LAUNCHER, encoding="utf-8", newline="\n")
     npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
@@ -79,12 +96,19 @@ def npm_package(bundle, rid, version, work, output):
         raise RuntimeError("npm is required for the release rehearsal")
     flags = ("--offline", "--ignore-scripts", "--no-audit", "--no-fund", "--no-update-notifier")
     subprocess.run([npm, "pack", *flags, "--silent", "--pack-destination", output],
-                   cwd=package, check=True)
+                   cwd=package, env=packaging_env(work), check=True)
     tarball = output / f"{name}-{version}.tgz"
     consumer = work / "node-install"
     consumer.mkdir()
-    subprocess.run([npm, "install", *flags, "--prefix", consumer, tarball], cwd=consumer, check=True)
+    subprocess.run([npm, "install", *flags, "--prefix", consumer, tarball],
+                   cwd=consumer, env=packaging_env(work), check=True)
     modules = consumer / "node_modules"
+    installed = json.loads((modules / name / "package.json").read_text(encoding="utf-8"))
+    if installed.get("license") != native.LICENSE_EXPRESSION:
+        raise RuntimeError("Installed npm package has an incorrect license")
+    for filename in native.CLI_NOTICES:
+        if (modules / name / filename).read_bytes() != (bundle / filename).read_bytes():
+            raise RuntimeError(f"Installed npm notice differs from bundle: {filename}")
     launcher = modules / ".bin" / ("faber.cmd" if os.name == "nt" else "faber")
     verify_install(bundle, modules / name / "native", launcher)
     return tarball
@@ -114,7 +138,8 @@ def write_wheel(bundle, version, tag, output):
             add("faber_cli/native/" + path.relative_to(bundle).as_posix(), path)
         add(f"{info}/WHEEL", f"Wheel-Version: 1.0\nGenerator: Faber\nRoot-Is-Purelib: false\nTag: py3-none-{tag}\n")
         add(f"{info}/METADATA", "Metadata-Version: 2.4\nName: faber-cli\n"
-            f"Version: {version}\nRequires-Python: >=3.9\nLicense-Expression: MIT\n"
+            f"Version: {version}\nRequires-Python: >=3.9\nLicense-Expression: {native.LICENSE_EXPRESSION}\n"
+            "Project-URL: Source, https://github.com/fengb3/Faber\n"
             + "".join(f"License-File: {name}\n" for name in notices))
         for name in notices:
             add(f"{info}/licenses/{name}", bundle / name)
@@ -140,11 +165,12 @@ def python_package(bundle, rid, version, work, output):
         tag = compatible.group(1)
     wheel = write_wheel(bundle, version, tag, output)
     env = work / "venv"
-    native.run(sys.executable, "-m", "venv", env)
+    native.run(sys.executable, "-m", "venv", env, env=packaging_env(work))
     scripts = env / ("Scripts" if os.name == "nt" else "bin")
     python = scripts / ("python.exe" if os.name == "nt" else "python")
     native.run(python, "-I", "-m", "pip", "--isolated", "install", "--no-index",
-               "--no-deps", "--no-cache-dir", "--disable-pip-version-check", wheel)
+               "--no-deps", "--no-cache-dir", "--disable-pip-version-check", wheel,
+               env=packaging_env(work))
     install = subprocess.check_output([python, "-I", "-c",
                                        "import sysconfig;print(sysconfig.get_path('platlib'))"], text=True)
     verify_install(bundle, Path(install.strip()) / "faber_cli/native",

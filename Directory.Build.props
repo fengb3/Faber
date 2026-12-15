@@ -2,6 +2,7 @@
   <PropertyGroup>
     <AnalysisLevel>10.0-recommended</AnalysisLevel>
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <FaberSourceNotice Condition="'$(FaberSourceNotice)' == ''">$(MSBuildThisFileDirectory)SOURCE.md</FaberSourceNotice>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(FaberStrictBuild)' == 'true'">

@@ -3,6 +3,7 @@
 import base64
 import csv
 import hashlib
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -30,8 +31,10 @@ class RehearsalTests(unittest.TestCase):
         with ZipFile(wheel) as archive:
             info = "faber_cli-0.2.0.dist-info"
             self.assertIn(b"Root-Is-Purelib: false", archive.read(f"{info}/WHEEL"))
-            self.assertIn(b"License-Expression: MIT", archive.read(f"{info}/METADATA"))
+            metadata = archive.read(f"{info}/METADATA").splitlines()
+            self.assertIn(b"License-Expression: AGPL-3.0-only", metadata)
             for name in release.native.CLI_NOTICES + release.native.RUNTIME_NOTICES:
+                self.assertIn(f"License-File: {name}".encode(), metadata)
                 self.assertEqual(archive.read(f"{info}/licenses/{name}"), name.encode())
             for path in release.files(self.bundle):
                 name = path.relative_to(self.bundle).as_posix()
@@ -43,6 +46,19 @@ class RehearsalTests(unittest.TestCase):
                 data = archive.read(name)
                 sha = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
                 self.assertEqual((digest, size), ("sha256=" + sha, str(len(data))))
+
+    def test_local_install_uses_isolated_configuration(self):
+        with patch.dict(os.environ, {"NPM_CONFIG_USERCONFIG": "other", "PIP_INDEX_URL": "other"}):
+            env = release.packaging_env(self.root)
+        self.assertEqual(env["NPM_CONFIG_USERCONFIG"], str(self.root / "user.npmrc"))
+        self.assertNotIn("PIP_INDEX_URL", env)
+        self.assertEqual(env["PIP_CONFIG_FILE"], os.devnull)
+
+    def test_npm_manifest_uses_project_license_for_each_platform(self):
+        for rid in release.PLATFORMS:
+            manifest = release.npm_manifest(rid, "0.2.0")
+            self.assertEqual(manifest["license"], "AGPL-3.0-only")
+            self.assertIs(manifest["private"], True)
 
     def test_altered_or_missing_artifacts_cannot_pass_checksum_verification(self):
         paths = [self.bundle / "faber", self.bundle / "LICENSE"]

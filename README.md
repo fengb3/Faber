@@ -295,9 +295,11 @@ services.ExportScoped<IPrinterDriver>(
 
 ## 许可证
 
-Faber 的原创代码和文档采用 [MIT 许可证](LICENSE)。分发副本或其中的重要部分时，请保留版权及许可声明。
+Copyright (c) 2026 Bohan Feng。Faber 项目及其原创代码和文档仅采用 [GNU Affero General Public License 第 3 版](LICENSE)（`AGPL-3.0-only`），包括 CLI、SDK、官方驱动和各渠道包装器。此前按 MIT 授权的副本仍适用[当时的声明](licenses/Faber-MIT.txt)。
 
-随附的第三方组件和数据各自适用上游条款。原生压缩包、.NET Tool 平台实现包及 npm、Python 候选包均在原生程序旁提供 `LICENSE`、[第三方声明](THIRD-PARTY-NOTICES.md) 和 `licenses/`。SuperCli 0.2.2、SuperCli.PluginSdk 0.2.2 及其生成代码的 MIT 授权已确认。拓竹驱动机型数据及 CA 证书仍须核实授权范围。工具索引包和 `Faber.Sdk` 包在根目录附带 Faber 的 `LICENSE`。
+各渠道候选包（含工具索引包和 `Faber.Sdk`）附带 `LICENSE`、[对应源码说明](SOURCE.md) 和历史 MIT 声明。从干净 Git 工作区运行打包脚本会将完整提交号和源码归档链接写入 `SOURCE.md`。分发时须提供匹配的完整对应源码。修改版支持网络远程交互时，参见许可第 13 节。
+
+原生程序旁的[第三方声明](THIRD-PARTY-NOTICES.md)和 `licenses/` 保留各组件的条款。SuperCli 0.2.2、SuperCli.PluginSdk 0.2.2 及其生成代码仍采用 MIT。发行前仍须落实对应源码获取方式并分别核实拓竹机型数据和 CA 证书的分发依据。
 
 ## 后续版本
 

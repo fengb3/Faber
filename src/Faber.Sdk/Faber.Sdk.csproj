@@ -4,7 +4,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <PackageId>Faber.Sdk</PackageId>
-    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageLicenseExpression>AGPL-3.0-only</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/fengb3/Faber</RepositoryUrl>
     <Copyright>Copyright (c) 2026 Bohan Feng</Copyright>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <Version>0.2.0</Version>
@@ -14,6 +15,7 @@
   </PropertyGroup>
   <ItemGroup>
     <None Update="README.md" Pack="true" PackagePath="/" />
-    <None Include="../../LICENSE" Pack="true" PackagePath="/" />
+    <None Include="../../LICENSE;$(FaberSourceNotice)" Pack="true" PackagePath="/" />
+    <None Include="../../licenses/Faber-MIT.txt" Pack="true" PackagePath="licenses/" />
   </ItemGroup>
 </Project>
