@@ -1,0 +1,66 @@
+"""Offline checks for the local release rehearsal."""
+
+import base64
+import csv
+import hashlib
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+from zipfile import ZipFile
+
+from scripts import rehearse_release as release
+
+
+class RehearsalTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.bundle = self.root / "native"
+        for name in (*release.native.CLI_NOTICES, *release.native.RUNTIME_NOTICES,
+                     "faber", "plugins/bambu/driver.so", "plugins/moonraker/driver.so"):
+            path = self.bundle / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(name.encode())
+
+    def test_platform_wheel_records_all_files_and_licenses(self):
+        wheel = release.write_wheel(self.bundle, "0.2.0", "linux_x86_64", self.root)
+        self.assertEqual(wheel.name, "faber_cli-0.2.0-py3-none-linux_x86_64.whl")
+        with ZipFile(wheel) as archive:
+            info = "faber_cli-0.2.0.dist-info"
+            self.assertIn(b"Root-Is-Purelib: false", archive.read(f"{info}/WHEEL"))
+            self.assertIn(b"License-Expression: MIT", archive.read(f"{info}/METADATA"))
+            for name in release.native.CLI_NOTICES + release.native.RUNTIME_NOTICES:
+                self.assertEqual(archive.read(f"{info}/licenses/{name}"), name.encode())
+            for path in release.files(self.bundle):
+                name = path.relative_to(self.bundle).as_posix()
+                self.assertEqual(archive.read(f"faber_cli/native/{name}"), path.read_bytes())
+            rows = list(csv.reader(archive.read(f"{info}/RECORD").decode().splitlines()))
+            self.assertCountEqual([row[0] for row in rows], archive.namelist())
+            self.assertEqual(rows[-1], [f"{info}/RECORD", "", ""])
+            for name, digest, size in rows[:-1]:
+                data = archive.read(name)
+                sha = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
+                self.assertEqual((digest, size), ("sha256=" + sha, str(len(data))))
+
+    def test_altered_or_missing_artifacts_cannot_pass_checksum_verification(self):
+        paths = [self.bundle / "faber", self.bundle / "LICENSE"]
+        release.checksums(self.root, paths)
+        paths[0].write_bytes(b"changed")
+        with self.assertRaisesRegex(RuntimeError, "Checksum mismatch"):
+            release.verify_checksums(self.root, paths)
+        (self.root / "SHA256SUMS").write_bytes(b"")
+        with self.assertRaisesRegex(RuntimeError, "Missing checksums"):
+            release.verify_checksums(self.root, paths)
+
+    def test_rehearsal_rejects_existing_files_before_build(self):
+        with patch.object(release.native, "build") as build:
+            with self.assertRaisesRegex(SystemExit, "empty output"):
+                release.rehearse(release.native.current_rid(), self.root)
+            build.assert_not_called()
+
+    def test_linux_wheel_needs_a_confirmed_manylinux_tag(self):
+        with patch.object(release.subprocess, "check_output", return_value='platform tag: "linux_x86_64"'):
+            with self.assertRaisesRegex(RuntimeError, "No confirmed manylinux"):
+                release.python_package(self.bundle, "linux-x64", "0.2.0", self.root, self.root)

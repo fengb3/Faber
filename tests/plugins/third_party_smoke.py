@@ -54,15 +54,24 @@ def verify_pipe(args, options, prefix, stop, code, message=""):
 
 
 def install_media_probes(tools, env, marker):
-    # The .NET 10 host records startup even under another executable name.
-    # Prove the marker works on this platform before exercising Faber.
-    host = shutil.which("dotnet")
-    env.update(DOTNET_HOST_TRACE="1", DOTNET_HOST_TRACEFILE=str(marker))
+    if os.name == "nt":
+        env.update(DOTNET_HOST_TRACE="1", DOTNET_HOST_TRACEFILE=str(marker))
+    else:
+        env["FABER_MEDIA_PROBE_LOG"] = str(marker)
     for name in ("ffmpeg", "ffplay"):
-        probe = tools / (name + (".exe" if os.name == "nt" else ""))
-        shutil.copy2(host, probe)
-        subprocess.run([probe], env=env, capture_output=True, timeout=10)
-        assert marker.stat().st_size > 0
+        if os.name == "nt":
+            # Windows needs an executable for direct process launches.
+            probe = tools / (name + ".exe")
+            shutil.copy2(shutil.which("dotnet"), probe)
+        else:
+            # A renamed dotnet launcher on PATH may not implement .NET 10 tracing.
+            probe = tools / name
+            probe.write_text('#!/bin/sh\nprintf "%s\\n" "$0" >> "$FABER_MEDIA_PROBE_LOG"\n', encoding="ascii")
+            probe.chmod(0o755)
+        # Prove that each tool records a launch before checking that Faber never calls it.
+        result = subprocess.run([probe], env=env, capture_output=True, timeout=10)
+        if not marker.is_file() or not marker.stat().st_size:
+            raise RuntimeError(f"{name} probe failed to record startup (exit {result.returncode})")
         marker.unlink()
 
 

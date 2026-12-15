@@ -17,7 +17,7 @@ CLI = ROOT / "src/Faber.Cli/Faber.Cli.csproj"
 SDK = ROOT / "src/Faber.Sdk/Faber.Sdk.csproj"
 SUPPORTED = ("win-x64", "linux-x64", "osx-arm64")
 CLI_NOTICES = ("LICENSE", "THIRD-PARTY-NOTICES.md", "licenses/MQTTnet.txt",
-               "licenses/BambuStudio-AGPL-3.0.txt")
+               "licenses/BambuStudio-AGPL-3.0.txt", "licenses/SuperCli-MIT.txt")
 RUNTIME_NOTICES = ("licenses/dotnet/LICENSE.TXT", "licenses/dotnet/THIRD-PARTY-NOTICES.TXT",
                    "licenses/Microsoft.Extensions/THIRD-PARTY-NOTICES.TXT")
 
@@ -151,8 +151,13 @@ def build(rid, output, verify):
             if not launcher:
                 raise RuntimeError(f"dotnet tool install did not create a faber launcher in {tools}")
             run(sys.executable, "-B", smoke, launcher)
+            installed, = tools.rglob(f"tools/any/{rid}/{exe}")
+            for path in unpacked.rglob("*"):
+                if path.is_file() and (installed.parent / path.relative_to(unpacked)).read_bytes() != path.read_bytes():
+                    raise RuntimeError(f"Installed .NET tool differs from bundle: {path.relative_to(unpacked)}")
             fixtures = publish_test_drivers(rid, feed, version, temp)
             run(sys.executable, "-B", ROOT / "tests/plugins/third_party_smoke.py", unpacked / exe, *fixtures)
+        return Path(archive)
     finally:
         cleanup_publish_directory(directory)
 

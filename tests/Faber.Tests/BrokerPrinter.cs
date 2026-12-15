@@ -119,12 +119,28 @@ internal sealed class BrokerPrinter : IAsyncDisposable
         var brokerStream = broker.GetStream();
         try
         {
-            await Task.WhenAll(readerStream.CopyToAsync(brokerStream, token), brokerStream.CopyToAsync(readerStream, token));
+            await CompleteRelayAsync(
+                readerStream.CopyToAsync(brokerStream, token), brokerStream.CopyToAsync(readerStream, token), token);
         }
         finally
         {
             reader.Client.LingerState = new LingerOption(true, 0);
             reader.Client.Close(0);
+        }
+    }
+
+    internal static async Task CompleteRelayAsync(Task toBroker, Task toReader, CancellationToken token)
+    {
+        try
+        {
+            await Task.WhenAll(toBroker, toReader);
+        }
+        catch (IOException error) when (token.IsCancellationRequested &&
+            (toBroker.IsCanceled || toReader.IsCanceled) &&
+            error.InnerException is SocketException { SocketErrorCode: SocketError.ConnectionReset })
+        {
+            // A closing camera client can reset one direction while teardown cancels
+            // the opposite copy. WhenAll prioritizes that reset over cancellation.
         }
     }
 
