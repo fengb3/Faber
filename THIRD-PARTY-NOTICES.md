@@ -13,7 +13,9 @@
 
 ## SuperCli
 
-宿主和驱动使用 SuperCli 0.2.2。SuperCli.PluginSdk 0.2.2 在构建时生成插件清单。两者的包作者均为 SuperCli。[该版本的项目说明](https://github.com/fengb3/SuperCli/blob/0e03e172f4396391d9a31fbf76db3fd8b217fe36/README.md#license)和 SuperCli 包内 README 标注 MIT，许可条款见随附 `LICENSE`。两个包的元数据均未声明许可证，未附独立版权及许可文本。公开发行前须向上游确认两包及生成代码的授权范围和应保留的版权声明。
+宿主和驱动使用 SuperCli 0.2.2。SuperCli.PluginSdk 0.2.2 在构建时生成插件清单。权利人已于 2026-12-15 确认 Faber 可以按 MIT 使用和分发这两个版本及其生成代码。[随附的 MIT 条款](licenses/SuperCli-MIT.txt)适用于上述范围。
+
+[该版本的项目说明](https://github.com/fengb3/SuperCli/blob/0e03e172f4396391d9a31fbf76db3fd8b217fe36/README.md#license)和 SuperCli 包内 README 标注 MIT。两个包的作者字段均为 SuperCli，元数据无许可表达式，包内无独立版权声明。随附文本按已确认的范围列明组件，不另行推定上游版权署名。
 
 ## Bambu Studio
 
@@ -22,4 +24,14 @@
 - `scripts/import_bambu_models.py` 从 [打印机配置](https://github.com/bambulab/BambuStudio/tree/58a36385bf78ae1583071c22d962dd5bc1c915c7/resources/printers) 提取机型标识、别名、序列号前缀、风扇映射和舱体能力等字段，归一化后生成 `src/Faber.Drivers.Bambu/BambuModels.g.cs`，随驱动编译。
 - 驱动嵌入 [printer.cer](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/resources/cert/printer.cer) 中的打印机 CA 证书集合，用于核验局域网设备证书。仓库文件与该版本按 LF 统一换行后内容一致。
 
-上游仓库的 [GNU AGPL v3 许可全文](licenses/BambuStudio-AGPL-3.0.txt) 随包提供。公开源码或分发二进制前须分别核实机型数据和证书的再分发依据、适用条款，以及对驱动和组合发行物的影响。若适用 AGPL，须核实对应源码的提供方式及其他义务。仅附上许可文本不能解决这些问题。
+2026-12-15 对照上述提交，核对了 18 份机型 JSON、5 张证书组成的 PEM 文件及上游根目录的 [GNU AGPL v3 许可全文](licenses/BambuStudio-AGPL-3.0.txt)。机型表还包含 FDM 模式和调平能力。重新生成后与仓库内容一致。以下 SHA-256 均按 LF 换行计算。
+
+| 文件 | SHA-256 |
+| --- | --- |
+| BambuModels.g.cs | `be8ae4ca6877f8a0c2e68f9767df756750ca0e33518c5bda1256610fb61169c9` |
+| printer.cer | `36f2bcee347ec7adce719b5fd350099591a4d3d0ec4e039c7019890d78e152a0` |
+| Bambu Studio LICENSE | `57c8ff33c9c0cfc3ef00e650a1cc910d7ee479a8bc509f6c9209a7c2a11399d6` |
+
+在上游 `resources/`、`resources/printers/` 和 [证书目录](https://github.com/bambulab/BambuStudio/tree/58a36385bf78ae1583071c22d962dd5bc1c915c7/resources/cert) 的直接文件中未找到这两类资源的单独授权。仓库已公开。仍须分别确认配置字段的选择与编排、转换后的数据及证书集合是否受保护，适用何种再分发条款，以及与驱动、宿主组合后许可范围如何划分。公开可读、拆分插件或附上游许可均不能单独证明可按 MIT 分发这些资源。
+
+若涉及 AGPL 覆盖的作品，须据实核对第 4、5 节的声明、修改标记及整体授权范围，第 6 节的二进制与对应源码提供方式，以及修改版支持远程交互时第 13 节的源码提供要求。应立即复核现有公开源码，二进制发行前取得适用授权并落实相应义务，或改用有明确分发依据的资源。

@@ -43,6 +43,13 @@ class LicenseTests(unittest.TestCase):
     def test_matching_bundle_and_packages_pass(self):
         self.verify()
 
+    def test_supercli_notice_covers_both_packages_and_generated_code(self):
+        notice = (self.bundle / "licenses/SuperCli-MIT.txt").read_text(encoding="utf-8")
+        for component in ("SuperCli 0.2.2", "SuperCli.PluginSdk 0.2.2", "generated code"):
+            self.assertIn(component, notice)
+        terms = (self.bundle / "LICENSE").read_text(encoding="utf-8").split("\n\n", 2)[2]
+        self.assertIn(terms, notice)
+
     def test_sdk_must_declare_mit(self):
         with self.assertRaisesRegex(RuntimeError, "Faber.Sdk must declare MIT"):
             self.verify(expression="Apache-2.0")

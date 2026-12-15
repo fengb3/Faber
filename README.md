@@ -231,7 +231,7 @@ faber printer watch --printerName home --output markdown
 
 从 0.1.2 升级时，现有登记与凭据可继续使用。`inspect` 可能多出 `cameras`，脚本请按名称读取。已在 Windows x64 用 0.1.2 的 Moonraker 插件验证单查兼容性。其他第三方插件请按各自版本核对，增加可选服务时使用与宿主匹配的 SDK 重新构建。
 
-状态查询会验证拓竹的设备证书和机身序列号，并通过 MQTT 请求一份状态报告。证书来自 [Bambu Studio 的打印机 CA 集合](https://github.com/bambulab/BambuStudio/blob/master/resources/cert/printer.cer)。
+状态查询会验证拓竹的设备证书和机身序列号，并通过 MQTT 请求一份状态报告。证书来自 [Bambu Studio 的打印机 CA 集合](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/resources/cert/printer.cer)。
 
 ## 打包和安装
 
@@ -247,6 +247,29 @@ dotnet tool install Faber.Cli --version 0.2.0 --framework net10.0 --add-source .
 ```
 
 脚本在 `artifacts/release/<rid>/` 输出 ZIP（Windows）或 tar.gz（Linux、macOS）。其中的 `packages/` 包含 `Faber.Sdk`、.NET tool 索引包 `Faber.Cli` 和对应的 `Faber.Cli.<rid>` 实现包。工具安装需要 .NET 10 SDK 和本机对应的实现包。三个平台的包进入同一包源后，`dotnet tool install Faber.Cli --framework net10.0` 会按平台选择实现包。在 Apple Silicon 上显式指定框架可避免 .NET 10 SDK 尝试从包源下载旧的 x64 启动器。已有安装使用 `dotnet tool update`。构建和验证不会向任何包源发布。
+
+### 在本机演练四种发行包
+
+以下是 **0.2.0 本地候选包** 的构建与安装方法。仓库公开不代表已经发布软件。包名尚待确认，请勿从公共包源按候选名安装。
+
+在上述工具之外准备 Python 3.13（含 pip 和 venv）、Node.js 22 和 npm。Linux x64 先在专用 Python 环境运行 `python -m pip install --only-binary=:all: --require-hashes -r scripts/auditwheel-requirements.txt`。从仓库根目录运行以下命令，替换为当前平台的 RID，每次使用新的空输出目录。
+
+```powershell
+python -B -m scripts.rehearse_release --rid win-x64 --output ./artifacts/candidate
+```
+
+脚本先验证原生包和 .NET Tool，再把同一份原生文件封装到 npm 和 Python 包。它在临时目录离线安装本次生成的包，逐文件核对主程序、驱动、清单和许可，运行回环冒烟测试，最后写入并复核 `SHA256SUMS`。构建工具和依赖还原可能联网。演练不创建标签、Release 或上传包。
+
+| 渠道 | 候选文件 | 本地安装或检查 |
+| --- | --- | --- |
+| GitHub Release | `faber-0.2.0-<rid>.zip` 或 `.tar.gz` | 核对 SHA-256，完整解压，按上文运行。 |
+| NuGet | `packages/` 中的索引包、RID 包和 SDK | 使用上文的工具安装命令，包源改为本次输出的 `packages/`。演练使用隔离的 NuGet 配置和缓存。 |
+| npm | `faber-cli-<os>-<cpu>-0.2.0.tgz` | 在空目录执行 `npm install --offline --ignore-scripts --no-audit <本地tgz路径>`，运行 `node_modules/.bin/faber printer --help`，Windows 使用 `faber.cmd`。 |
+| PyPI | `faber_cli-0.2.0-py3-none-<平台>.whl` | 在新虚拟环境执行 `python -m pip install --no-index --no-deps <本地whl路径>`，运行 `faber printer --help`。 |
+
+npm 候选包设为私有，平台后缀分别为 `win32-x64`、`linux-x64`、`darwin-arm64`。wheel 使用 `win_amd64`、由 [auditwheel](https://pypi.org/project/auditwheel/) 检出的 manylinux 标签或构建机 macOS 主版本的 arm64 标签。安装脚本不下载原生文件。每个 RID 单独保留校验清单。在该输出目录用 `sha256sum -c SHA256SUMS` 或 `shasum -a 256 -c SHA256SUMS` 复核，Windows 可用 `Get-FileHash -Algorithm SHA256` 逐项比对。
+
+跨平台汇总前，需从同一提交选择一份公共索引包及一份 SDK，配齐三个 RID 实现包，验证这组包的安装。渠道、包名归属、签名和最终发行决定见[发布记录](docs/versions/0.2.x-print-jobs.md#合并与发布记录)。
 
 ## 安装第三方驱动
 
@@ -274,7 +297,7 @@ services.ExportScoped<IPrinterDriver>(
 
 Faber 的原创代码和文档采用 [MIT 许可证](LICENSE)。分发副本或其中的重要部分时，请保留版权及许可声明。
 
-随附的第三方组件和数据各自适用上游条款。原生压缩包和 .NET Tool 平台实现包在可执行文件旁提供 `LICENSE`、[第三方声明](THIRD-PARTY-NOTICES.md) 和 `licenses/`。其中列出了拓竹驱动机型数据和 CA 证书的来源与公开发行前仍须确认的事项。工具索引包和 `Faber.Sdk` 包在根目录附带 Faber 的 `LICENSE`。
+随附的第三方组件和数据各自适用上游条款。原生压缩包、.NET Tool 平台实现包及 npm、Python 候选包均在原生程序旁提供 `LICENSE`、[第三方声明](THIRD-PARTY-NOTICES.md) 和 `licenses/`。SuperCli 0.2.2、SuperCli.PluginSdk 0.2.2 及其生成代码的 MIT 授权已确认。拓竹驱动机型数据及 CA 证书仍须核实授权范围。工具索引包和 `Faber.Sdk` 包在根目录附带 Faber 的 `LICENSE`。
 
 ## 后续版本
 

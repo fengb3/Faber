@@ -29,10 +29,15 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.13'
-      - name: Install Native AOT linker dependencies
+      - name: Install Native AOT linker and wheel inspection tools
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+        run: |
+          sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+          python -m pip install --only-binary=:all: --require-hashes -r scripts/auditwheel-requirements.txt
       - name: Test CLI, SDK and drivers
         run: dotnet test tests/Faber.Tests -c Release
-      - name: Publish and smoke-test bundle and .NET tool
-        run: python -B scripts/publish_bundle.py --rid ${{ matrix.rid }} --verify
+      - name: Rehearse local packages and verify installed payloads
+        run: |
+          node --version
+          npm --version
+          python -B -m scripts.rehearse_release --rid ${{ matrix.rid }}
