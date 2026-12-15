@@ -271,6 +271,18 @@ npm 候选包设为私有，平台后缀分别为 `win32-x64`、`linux-x64`、`d
 
 跨平台汇总前，需从同一提交选择一份公共索引包及一份 SDK，配齐三个 RID 实现包，验证这组包的安装。渠道、包名归属、签名和最终发行决定见[发布记录](docs/versions/0.2.x-print-jobs.md#合并与发布记录)。
 
+### 单独准备未签名预览包
+
+在同一提交的干净工作区，按当前平台运行下列命令。将两处 `win-x64` 一起换成 `linux-x64` 或 `osx-arm64`。工具要求和上节相同。此路径只生成本地文件，覆盖本次构建的版本，不改项目的正式版本。
+
+```powershell
+python -B -m scripts.preview_release build --rid win-x64 --output artifacts/preview/win-x64
+```
+
+CLI、NuGet、GitHub 归档和 npm 使用 `0.2.0-rc.1`，Python 使用 `0.2.0rc1`。npm 主包 `@fengb3/faber` 依赖对应平台的同版本可选包，安装时须保留可选依赖。上节的私有演练包不能用于分发。组合验装和各渠道检查见[预览操作说明](docs/preview-release.md)。
+
+预览包未做 Windows 发行者签名或 macOS Developer ID 签名与公证。系统策略可能阻止启动或加载驱动。请保留系统保护，并核对可信来源的校验清单。SHA-256 可比对文件，不能证明发行者身份。
+
 ## 安装第三方驱动
 
 将同一次发布的原生库、`*.supercli.json` 和随附依赖一起解压到 `~/.faber/plugins/<插件 ID>/`（Windows 为 `%USERPROFILE%\.faber\plugins\<插件 ID>\`）。如果设置了 `FABER_HOME`，则使用 `$FABER_HOME/plugins/<插件 ID>/`。只安装信任的插件，原生库以当前用户的权限运行。插件须匹配 Faber 的 RID 和 SDK 服务契约。

@@ -2,6 +2,11 @@ name: Driver bundles
 
 on:
   workflow_dispatch:
+    inputs:
+      preview:
+        description: Build and test unsigned 0.2.0-rc.1 files locally on runners (no uploads)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -37,7 +42,11 @@ jobs:
       - name: Test CLI, SDK and drivers
         run: dotnet test tests/Faber.Tests -c Release
       - name: Rehearse local packages and verify installed payloads
+        if: ${{ !inputs.preview }}
         run: |
           node --version
           npm --version
           python -B -m scripts.rehearse_release --rid ${{ matrix.rid }}
+      - name: Verify preview packages without uploading them
+        if: inputs.preview
+        run: python -B -m scripts.preview_release build --rid ${{ matrix.rid }} --output artifacts/preview/${{ matrix.rid }}

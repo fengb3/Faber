@@ -8,6 +8,9 @@ on:
       - '.githooks/**'
       - '.github/workflows/release-*.yml'
       - 'tests/release/**'
+      - 'scripts/preview_release.py'
+      - 'scripts/publish_bundle.py'
+      - 'scripts/rehearse_release.py'
       - 'src/Faber.Cli/Faber.Cli.csproj'
 
 permissions:

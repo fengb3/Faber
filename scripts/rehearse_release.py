@@ -164,6 +164,11 @@ def python_package(bundle, rid, version, work, output):
             raise RuntimeError("No confirmed manylinux tag for this payload")
         tag = compatible.group(1)
     wheel = write_wheel(bundle, version, tag, output)
+    install_wheel(bundle, wheel, work)
+    return wheel
+
+
+def install_wheel(bundle, wheel, work):
     env = work / "venv"
     native.run(sys.executable, "-m", "venv", env, env=packaging_env(work))
     scripts = env / ("Scripts" if os.name == "nt" else "bin")
@@ -175,7 +180,6 @@ def python_package(bundle, rid, version, work, output):
                                        "import sysconfig;print(sysconfig.get_path('platlib'))"], text=True)
     verify_install(bundle, Path(install.strip()) / "faber_cli/native",
                    scripts / ("faber.exe" if os.name == "nt" else "faber"))
-    return wheel
 
 
 def checksums(output, artifacts):
