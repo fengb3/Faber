@@ -270,6 +270,12 @@ services.ExportScoped<IPrinterDriver>(
 
 插件在 `printer register` 下提供自己的子命令，将别名、连接参数及是否提示输入凭据传给 `IPrinterCommandHost.RegisterAsync`。宿主负责登记和保存凭据。品牌命令通过构造函数接收 `IPrinterCommandHost` 和同一作用域中的 `AcmeDriver`，先调用 `SelectPrinter("acme/lan", printerName)` 绑定本次命令的设备。实际查询时，客户端调用 `ICurrentPrinter.GetTarget("acme/lan")` 取得目标，按需调用 `ReadCredential("acme/lan")`。用 `dotnet publish -c Release -r <rid>` 为各目标分别生成原生库和清单。可从 [Moonraker 注册入口](src/Faber.Drivers.Moonraker/Registration.cs)、[品牌命令](src/Faber.Drivers.Moonraker/MoonrakerCommands.cs)和 [SDK 组件示例](src/Faber.Sdk/README.md)开始。
 
+## 许可证
+
+Faber 的原创代码和文档采用 [MIT 许可证](LICENSE)。分发副本或其中的重要部分时，请保留版权及许可声明。
+
+随附的第三方组件和数据各自适用上游条款。原生压缩包和 .NET Tool 平台实现包在可执行文件旁提供 `LICENSE`、[第三方声明](THIRD-PARTY-NOTICES.md) 和 `licenses/`。其中列出了拓竹驱动机型数据和 CA 证书的来源与公开发行前仍须确认的事项。工具索引包和 `Faber.Sdk` 包在根目录附带 Faber 的 `LICENSE`。
+
 ## 后续版本
 
 各版本的规划与进度见[项目路线图](ROADMAP.md)。开发和实机验收中发现的异常、能力限制与复测记录见[已知问题与待验证事项](docs/known-issues.md)。0.1.x 的命令和 X2D 验收步骤见[打印机路由](docs/versions/0.1.x-printer-routes.md)。

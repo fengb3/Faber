@@ -10,11 +10,38 @@ import sys
 import tempfile
 import time
 import xml.etree.ElementTree as ET
+from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "src/Faber.Cli/Faber.Cli.csproj"
 SDK = ROOT / "src/Faber.Sdk/Faber.Sdk.csproj"
 SUPPORTED = ("win-x64", "linux-x64", "osx-arm64")
+CLI_NOTICES = ("LICENSE", "THIRD-PARTY-NOTICES.md", "licenses/MQTTnet.txt",
+               "licenses/BambuStudio-AGPL-3.0.txt")
+RUNTIME_NOTICES = ("licenses/dotnet/LICENSE.TXT", "licenses/dotnet/THIRD-PARTY-NOTICES.TXT",
+                   "licenses/Microsoft.Extensions/THIRD-PARTY-NOTICES.TXT")
+
+
+def verify_licenses(feed, version, rid, unpacked):
+    for name in CLI_NOTICES:
+        if (unpacked / name).read_bytes() != (ROOT / name).read_bytes():
+            raise RuntimeError(f"Bundle does not match repository: {name}")
+    for name in RUNTIME_NOTICES:
+        if not (unpacked / name).read_bytes().strip():
+            raise RuntimeError(f"Empty runtime notice: {name}")
+
+    for package in ("Faber.Cli", f"Faber.Cli.{rid}", "Faber.Sdk"):
+        with ZipFile(feed / f"{package}.{version}.nupkg") as archive:
+            spec = ET.fromstring(archive.read(f"{package}.nuspec"))
+            if spec.findtext("{*}metadata/{*}license[@type='expression']") != "MIT":
+                raise RuntimeError(f"{package} must declare MIT in its nuspec")
+            for name in (("LICENSE",) if package == "Faber.Sdk" else CLI_NOTICES):
+                if archive.read(name) != (ROOT / name).read_bytes():
+                    raise RuntimeError(f"{package} does not match repository: {name}")
+            if package == f"Faber.Cli.{rid}":
+                for name in CLI_NOTICES + RUNTIME_NOTICES:
+                    if archive.read(f"tools/any/{rid}/{name}") != (unpacked / name).read_bytes():
+                        raise RuntimeError(f"{package} does not match bundle: {name}")
 
 
 def run(*args, env=None):
@@ -106,6 +133,7 @@ def build(rid, output, verify):
         if verify:
             unpacked = temp / "unpacked"
             shutil.unpack_archive(archive, unpacked)
+            verify_licenses(feed, version, rid, unpacked)
             smoke = ROOT / "scripts/smoke_bundle.py"
             run(sys.executable, "-B", smoke, unpacked / exe, "--bundle")
             tools = temp / "installed-tools"

@@ -11,6 +11,8 @@
     <ToolCommandName>faber</ToolCommandName>
     <ToolPackageRuntimeIdentifiers>win-x64;linux-x64;osx-arm64</ToolPackageRuntimeIdentifiers>
     <PackageId>Faber.Cli</PackageId>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <Copyright>Copyright (c) 2026 Bohan Feng</Copyright>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <Version>0.2.0</Version>
     <Description>登记 3D 打印机，通过局域网查询拓竹和 Klipper 打印状态。</Description>
@@ -19,6 +21,10 @@
   <ItemGroup>
     <CompilerVisibleProperty Include="Version" />
     <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <None Include="../../LICENSE;../../THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="/"
+          Link="%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../../licenses/*.txt" Pack="true" PackagePath="licenses/"
+          Link="licenses/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
     <ProjectReference Include="../Faber.Sdk/Faber.Sdk.csproj" />
     <PackageReference Include="SuperCli" Version="[0.2.2]" />
     <InternalsVisibleTo Include="Faber.Tests" />
