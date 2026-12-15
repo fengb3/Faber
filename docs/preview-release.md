@@ -37,3 +37,11 @@ python -B -m scripts.preview_release verify --directory artifacts/combined
 - **npm** 三个同版本 `@fengb3/faber-{win32-x64,linux-x64,darwin-arm64}` 就绪后再放出 `@fengb3/faber`。先核实 `@fengb3` 作用域的写入权限，逐件确认公开访问和 [rc 标签](https://docs.npmjs.com/cli/v11/commands/npm-dist-tag/)，不移动 `latest`。用空缓存仅安装主包验证可选依赖分派，不省略可选包。手工试装必须在新建临时目录内先创建独立的私有 `package.json`，显式指定该目录为 `--prefix`，使用 `--no-save --package-lock=false --ignore-scripts`。禁止依赖 npm 自动寻找上层项目。Linux x64 面向 glibc，其他架构及 musl 未验收。
 - **PyPI** 仅选择 `faber-cli` 的三个 `0.2.0rc1` wheel。Windows 使用 win_amd64，Linux 按本次 auditwheel 输出，macOS 以实测主版本标记 arm64。复测限定版本的安装。
 - **GitHub** 预览标识为 `v0.2.0-rc.1`。核对目标提交、三份原生归档、对应源码、各渠道版本和校验清单，显著注明未签名与公证限制。标记为预发布，不替代正式最新版。记录实发文件与下载位置，任何文件变化都需重新验包。
+
+## PyPI 受信发布入口
+
+首次创建项目时，按 [PyPI 的 Pending Publisher 指引](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/) 设置项目 `faber-cli`、GitHub 所有者 `fengb3`、仓库 `Faber`、工作流文件名 `publish-pypi.yml`、环境 `pypi`。项目已存在时由项目所有者设置同样的 Trusted Publisher。保留 GitHub 环境的 `main` 分支限制及所有者审批。
+
+[发布工作流](../.github/workflows/publish-pypi.yml) 只接受仓库所有者在 `main` 手动发起的新运行。入口无参数，禁止选择其他运行或任意文件。[审核清单](../.github/pypi-preview.json) 固定构建运行、提交、附件 ID、附件散列及三个 wheel 的文件名和 SHA-256。变更清单需要重新审核。来源必须是同仓库由所有者触发的 Driver bundles，首次运行的三项构建、一次汇集及三项复验须全部成功。
+
+准备作业只读取并校验已固定的附件。清单中附件 ID 或哈希为空时禁止发布。只有审批后的发布作业可申请 [OIDC 令牌](https://docs.pypi.org/trusted-publishers/using-a-publisher/)，该作业不检出仓库或执行包内代码。触发前须核对环境、发行决定、附件有效期和目标版本状态。若运行中途失败，先查 PyPI 实际已有文件，禁止盲目重试或重用已有版本号。
