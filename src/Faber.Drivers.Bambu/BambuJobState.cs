@@ -12,6 +12,8 @@ internal sealed partial class BambuReports
     private int? plateId;
     private int? jobAttributes;
     private int[]? skipped;
+    private bool sawStop;
+    private bool sawFinish;
     internal int? JobError { get; private set; }
     private bool? hasTimelapse;
     private int? levelingModes;
@@ -46,8 +48,23 @@ internal sealed partial class BambuReports
         return new(phase, plate, project ? skipped : null, JobError, EndEvidence(status.State));
     }
 
+    // A pushall replaces readings, but cannot erase a contradictory delta for the same print.
+    private void TrackTerminalStates(string? task, string? state, bool changed)
+    {
+        if (changed || state == "IDLE" || JobActive(state) == true)
+        {
+            sawStop = false;
+            sawFinish = false;
+        }
+        if (task is null) return;
+        sawStop |= state == "FAILED";
+        sawFinish |= state == "FINISH";
+    }
+
     private string? EndEvidence(string? state)
     {
+        if (sawStop && sawFinish) return "conflict";
+
         // Only classify documented X2D print_error values, never HMS or a command reply.
         // See docs/versions/0.3.x-serve.md#v033 for the pinned Studio code table.
         string? evidence = JobError switch

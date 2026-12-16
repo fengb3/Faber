@@ -242,10 +242,12 @@ internal sealed partial class BambuReports
     private void MergeReadings(JsonElement print, bool full, DateTimeOffset receivedAt)
     {
         var task = ReadTaskId(print, full ? null : Latest?.DeviceTaskId);
-        bool reset = full || (IncludeJob && (task != Latest?.DeviceTaskId || ProjectChanged(print)));
+        bool changed = IncludeJob && (task != Latest?.DeviceTaskId || ProjectChanged(print));
+        bool reset = full || changed;
         if (IncludeJob)
         {
             var state = ReadString(print, "gcode_state", null);
+            TrackTerminalStates(task, state, changed);
             if (full) hasJobBaseline = task is not null && state != "IDLE" && JobActive(state).HasValue;
             else if (reset || state == "IDLE") hasJobBaseline = false;
         }

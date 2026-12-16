@@ -178,6 +178,36 @@ public sealed class JobMonitorTests
         Assert.Null(Read("FINISH").Result);
     }
 
+    [Theory]
+    [InlineData("""{"msg":1,"gcode_state":"FAILED","task_id":71}""", null, "endedUnknown")]
+    [InlineData("""{"msg":1,"gcode_state":"FAILED","task_id":71,"print_error":50348044}""", null, "endedUnknown")]
+    [InlineData("""{"msg":1,"gcode_state":"FAILED","task_id":72}""", "completed", "completed")]
+    [InlineData("""{"msg":1,"gcode_state":"FAILED"}""", "completed", "completed")]
+    [InlineData("""{"msg":1,"gcode_state":"FAILED","task_id":71,"plate_idx":2}""", "completed", "completed")]
+    public async Task Single_probe_preserves_a_stop_only_for_the_same_print(
+        string delta, string? firstResult, string recheckedResult)
+    {
+        Read("RUNNING");
+        await using var broker = await BrokerPrinter.StartAsync("TEST123", "testcode");
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var read = BambuLanReader.ReadObservationAsync("127.0.0.1", "TEST123", "testcode", broker.Port,
+            [broker.Root], ["status"], limit.Token);
+        await broker.Request.Task.WaitAsync(limit.Token);
+        await broker.ReportAsync("{\"print\":" + delta + "}", limit.Token);
+        await broker.ReportAsync("""
+            {"print":{"command":"push_status","msg":0,"printer_type":"N6","task_id":71,"plate_idx":1,"gcode_state":"FINISH","print_error":0}}
+            """, limit.Token);
+
+        var status = ObservationOutput.Summary(await read);
+        var end = monitor.Observe(new(status, null), time.AddSeconds(1));
+        Assert.Equal("ended", end.Phase);
+        Assert.Equal("job-a", end.JobId);
+        Assert.Equal(0, end.ErrorCode);
+        Assert.Equal(firstResult, end.Result);
+        Assert.Equal(firstResult is null ? "conflict" : "finish", status.Job!.EndEvidence);
+        Assert.Equal(recheckedResult, Read("FINISH").Result);
+    }
+
     [Fact]
     public void Changed_plate_in_a_delta_cannot_keep_a_previous_job_even_during_pause()
     {
