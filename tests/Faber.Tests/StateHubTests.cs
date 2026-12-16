@@ -72,8 +72,7 @@ public sealed class StateHubTests
     public async Task Wildcard_matches_new_printers_and_unsubscribe_is_a_final_barrier()
     {
         Subscribe(first);
-        hub.Apply(first, new("subscribe", "2", SubId: "all", Topics: ["printer.progress"]));
-        Assert.Equal("subscribed", Next(first).Type);
+        SubscribeAll(first);
         await SampleAsync(initial);
         var frames = new[] { Next(first), Next(first), Next(first) };
         Assert.All(frames, f => Assert.Equal("snapshot", f.Type));
@@ -87,6 +86,121 @@ public sealed class StateHubTests
         Assert.False(first.Queue.Reader.TryPeek(out _));
         Poll([], (_, _) => throw new InvalidOperationException(), CancellationToken.None);
         Assert.Empty(Next(first).Data!);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Removal_after_switch_clears_only_subscriptions_that_saw_the_old_id(bool blockFirstRead)
+    {
+        SubscribeAll(first);
+        Poll([desk], (_, _) => Task.FromResult<ProgressReading?>(initial), CancellationToken.None);
+        await hub.DrainAsync();
+        Assert.Equal(30, Progress(Next(first)).GetProperty("percent").GetInt32());
+        Subscribe(first); // A second subscription gets its snapshot from cache.
+        Assert.Equal("snapshot", Next(first).Type);
+
+        var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var late = new TaskCompletionSource<ProgressReading?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        printers = [desk with { ConnectionRevision = Guid.NewGuid() }];
+        if (blockFirstRead)
+        {
+            hub.Poll((_, token) =>
+            {
+                started.SetResult(token);
+                return late.Task;
+            }, CancellationToken.None);
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+        }
+        SubscribeAll(second); // Also detects a switch between polls.
+        foreach (var frame in new[] { Next(first), Next(first) })
+        {
+            Assert.Equal("update", frame.Type);
+            Assert.Null(frame.Data!["progress"]);
+        }
+        Assert.False(second.Queue.Reader.TryPeek(out _));
+        // Even on the same connection, a new subscription hasn't seen this printer.
+        hub.Apply(first, new("subscribe", "3", SubId: "late", Topics: ["printer.progress"], PrinterIds: [desk.Id]));
+        Assert.Equal("subscribed", Next(first).Type);
+
+        var fresh = desk with { Id = Guid.NewGuid() };
+        if (blockFirstRead)
+        {
+            Poll([], (_, _) => throw new InvalidOperationException(), CancellationToken.None);
+            Poll([], (_, _) => throw new InvalidOperationException(), CancellationToken.None);
+            Assert.True((await started.Task).IsCancellationRequested);
+        }
+        Poll([fresh], (_, _) => Task.FromResult<ProgressReading?>(initial), CancellationToken.None);
+        late.SetResult(initial with { Percent = 41 });
+        await hub.DrainAsync();
+
+        AssertRemovals();
+        Poll([fresh], (_, _) => Task.FromResult<ProgressReading?>(initial with { Percent = 42 }), CancellationToken.None);
+        await hub.DrainAsync();
+        AssertReplacement(first, fresh.Id);
+        AssertReplacement(second, fresh.Id);
+    }
+
+    private static void AssertReplacement(Subscriber client, Guid id)
+    {
+        var snapshot = Next(client);
+        Assert.Equal("snapshot", snapshot.Type);
+        Assert.Equal("all", snapshot.SubId);
+        Assert.Equal(id, snapshot.PrinterId);
+        Assert.Equal(30, Progress(snapshot).GetProperty("percent").GetInt32());
+        var update = Next(client);
+        Assert.Equal("update", update.Type);
+        Assert.Equal("all", update.SubId);
+        Assert.Equal(id, update.PrinterId);
+        Assert.Equal(42, Progress(update).GetProperty("percent").GetInt32());
+        Assert.False(client.Queue.Reader.TryPeek(out _));
+    }
+
+    private void AssertRemovals()
+    {
+        var removals = new[] { Next(first), Next(first) };
+        Assert.Contains(removals, frame => frame.SubId == "all");
+        Assert.Contains(removals, frame => frame.SubId == "desk");
+        Assert.All(removals, frame =>
+        {
+            Assert.Equal("snapshot", frame.Type);
+            Assert.Equal(desk.Id, frame.PrinterId);
+            Assert.Empty(frame.Data!);
+        });
+    }
+
+    [Fact]
+    public async Task Reused_subscription_ids_do_not_inherit_visibility_after_cancel_or_disconnect()
+    {
+        SubscribeAll(first);
+        SubscribeAll(second);
+        Poll([desk], (_, _) => Task.FromResult<ProgressReading?>(initial), CancellationToken.None);
+        await hub.DrainAsync();
+        Next(first);
+        Next(second);
+        printers = [desk with { ConnectionRevision = Guid.NewGuid() }];
+        hub.Apply(first, new("subscribe", "4", SubId: "late", Topics: ["printer.progress"]));
+        Assert.Null(Next(first).Data!["progress"]);
+        Assert.Equal("subscribed", Next(first).Type);
+        Assert.Null(Next(second).Data!["progress"]);
+        hub.Apply(first, new("unsubscribe", "5", SubId: "all"));
+        Assert.Equal("unsubscribed", Next(first).Type);
+        SubscribeAll(first);
+        hub.Disconnect(second);
+        SubscribeAll(second);
+        Poll([], (_, _) => throw new InvalidOperationException(), CancellationToken.None);
+        Assert.False(first.Queue.Reader.TryPeek(out _));
+        Assert.False(second.Queue.Reader.TryPeek(out _));
+        hub.Disconnect(first);
+        hub.Disconnect(second);
+        Assert.Empty(first.Filters);
+        Assert.Empty(second.Filters);
+    }
+
+    private void SubscribeAll(Subscriber client)
+    {
+        hub.Apply(client, new("subscribe", "2", SubId: "all", Topics: ["printer.progress"]));
+        Assert.Equal("subscribed", Next(client).Type);
     }
 
     [Fact]

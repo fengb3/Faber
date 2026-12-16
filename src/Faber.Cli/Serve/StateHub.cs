@@ -16,10 +16,7 @@ internal sealed record ProgressReading(DateTime ObservedAt, int? Percent, int? L
 }
 
 internal sealed record Command(string Op, string RequestId, string? AccessToken = null, string? SubId = null,
-    string[]? Topics = null, Guid[]? PrinterIds = null)
-{
-    internal bool Matches(Guid printer) => PrinterIds is null || PrinterIds.Contains(printer);
-}
+    string[]? Topics = null, Guid[]? PrinterIds = null);
 
 internal sealed record Frame(string Type, string? RequestId = null, string? SubId = null, Guid? PrinterId = null,
     Dictionary<string, JsonElement?>? Data = null, Guid? ClientId = null, string? Code = null, string? Message = null);
@@ -31,16 +28,34 @@ internal sealed record Frame(string Type, string? RequestId = null, string? SubI
 [JsonSerializable(typeof(TopicList))]
 internal sealed partial class EventJson : JsonSerializerContext;
 
+internal sealed class Subscription(string key, Guid[]? printerIds)
+{
+    // A target switch invalidates the shared sample, but clients still display the registration.
+    private readonly HashSet<Guid> displayed = [];
+
+    internal bool Matches(Guid printer) => printerIds is null || printerIds.Contains(printer);
+
+    internal void Publish(Subscriber client, string type, Guid printer, Dictionary<string, JsonElement?> data)
+    {
+        if (!Matches(printer)) return;
+        if (data.Count == 0 && !displayed.Remove(printer)) return;
+        if (client.Offer(new(type, SubId: key, PrinterId: printer, Data: data)) && type == "snapshot" && data.Count != 0)
+            displayed.Add(printer);
+    }
+}
+
 internal sealed class Subscriber
 {
     internal Channel<Frame> Queue { get; } = Channel.CreateBounded<Frame>(64);
-    internal Dictionary<string, Command> Filters { get; } = new(StringComparer.Ordinal);
+    internal Dictionary<string, Subscription> Filters { get; } = new(StringComparer.Ordinal);
 
     internal TaskCompletionSource Overflow { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    internal void Offer(Frame frame)
+    internal bool Offer(Frame frame)
     {
-        if (!Queue.Writer.TryWrite(frame)) Overflow.TrySetResult();
+        if (Queue.Writer.TryWrite(frame)) return true;
+        Overflow.TrySetResult();
+        return false;
     }
 }
 
@@ -121,11 +136,11 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
             // A local connection edit may have happened since the previous poll.
             if (feeds.Count != 0) RefreshTargets();
             listeners.Add(client);
-            client.Filters.Add(key, command);
+            var subscription = new Subscription(key, command.PrinterIds);
+            client.Filters.Add(key, subscription);
             client.Offer(new("subscribed", id, key));
             foreach (var (printer, feed) in feeds)
-                if (feed.Data is not null && command.Matches(printer))
-                    client.Offer(new("snapshot", SubId: key, PrinterId: printer, Data: feed.Data));
+                if (feed.Data is not null) subscription.Publish(client, "snapshot", printer, feed.Data);
         }
     }
 
@@ -153,7 +168,7 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
         {
             if (!current.TryGetValue(id, out var printer) || !Wanted(id))
             {
-                if (feed.Data is not null) Broadcast("snapshot", id, new(StringComparer.Ordinal));
+                if (printer is null) Broadcast("snapshot", id, new(StringComparer.Ordinal));
                 feed.Reset();
                 if (feed.Worker.IsCompleted) feeds.Remove(id);
             }
@@ -241,7 +256,7 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
     private void Broadcast(string type, Guid id, Dictionary<string, JsonElement?> data)
     {
         foreach (var client in listeners)
-            foreach (var (key, filter) in client.Filters)
-                if (filter.Matches(id)) client.Offer(new(type, SubId: key, PrinterId: id, Data: data));
+            foreach (var subscription in client.Filters.Values)
+                subscription.Publish(client, type, id, data);
     }
 }
