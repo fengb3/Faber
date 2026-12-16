@@ -18,6 +18,12 @@ internal sealed record RegisteredPrinter(Guid Id, string Name, string Driver, st
     // Detect a serial that changed away and back while a status command was reading its credential.
     [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     internal Guid ConnectionRevision { get; init; }
+
+    internal bool HasSameConnection(RegisteredPrinter other) =>
+        Id == other.Id && ConnectionRevision == other.ConnectionRevision
+        && string.Equals(Driver, other.Driver, StringComparison.OrdinalIgnoreCase)
+        && string.Equals(Via, other.Via, StringComparison.OrdinalIgnoreCase)
+        && Host == other.Host && DeviceId == other.DeviceId;
 }
 
 internal sealed partial class PrinterRegistry
@@ -161,9 +167,7 @@ internal sealed partial class PrinterRegistry
     private static RegisteredPrinter FindUnchangedConnection(List<RegisteredPrinter> printers, RegisteredPrinter expected)
     {
         var current = printers.Find(p => p.Id == expected.Id);
-        if (current is null || !Names.Equals(current.Driver, expected.Driver) || !Names.Equals(current.Via, expected.Via) ||
-            current.Host != expected.Host || current.DeviceId != expected.DeviceId ||
-            current.ConnectionRevision != expected.ConnectionRevision)
+        if (current is null || !current.HasSameConnection(expected))
             throw new InvalidOperationException("打印机登记或连接已更改，请确认目标后重试。");
         return current;
     }

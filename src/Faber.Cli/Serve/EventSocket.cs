@@ -7,7 +7,9 @@ namespace Faber.Serve;
 internal sealed class EventSocket(StateHub hub, ClientGrants grants)
 {
     private readonly Subscriber client = new();
-    private readonly byte[] buffer = new byte[16384];
+    private const int MessageLimit = 16 * 1024;
+    // An empty final fragment is legal even after exactly MessageLimit bytes.
+    private readonly byte[] buffer = new byte[MessageLimit + 1];
 
     internal async Task RunAsync(HttpContext context, CancellationToken stopping)
     {
@@ -54,10 +56,12 @@ internal sealed class EventSocket(StateHub hub, ClientGrants grants)
             try
             {
                 await socket.CloseOutputAsync(WebSocketCloseStatus.PolicyViolation, "认证超时", token);
+                // An immediate abort can reset TCP before the client receives 1008.
+                await Task.WhenAny(pending, Task.Delay(TimeSpan.FromSeconds(1), token));
             }
             finally
             {
-                socket.Abort();
+                if (!pending.IsCompleted) socket.Abort();
                 await ((Task)pending).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             }
             return null;
@@ -94,8 +98,8 @@ internal sealed class EventSocket(StateHub hub, ClientGrants grants)
             if (result.MessageType == WebSocketMessageType.Close) return null;
             if (result.MessageType != WebSocketMessageType.Text) throw new InvalidDataException();
             count += result.Count;
+            if (count > MessageLimit) throw new InvalidDataException();
             if (result.EndOfMessage) break;
-            if (count >= buffer.Length) throw new InvalidDataException();
         }
         return Parse(buffer.AsMemory(0, count));
     }
@@ -109,7 +113,17 @@ internal sealed class EventSocket(StateHub hub, ClientGrants grants)
             var root = json.RootElement;
             if (root.ValueKind != JsonValueKind.Object) return null;
             if (root.TryGetProperty("requestId", out var id) && id.ValueKind == JsonValueKind.String)
-                requestId = id.GetString();
+            {
+                try
+                {
+                    requestId = id.GetString();
+                }
+                catch (InvalidOperationException)
+                {
+                    // JsonDocument defers decoding escaped UTF-16 until GetString.
+                    return null;
+                }
+            }
             // In particular, printerIds:null must not silently become a wildcard.
             if (root.EnumerateObject().Any(p => p.Value.ValueKind == JsonValueKind.Null))
                 return new("", requestId ?? "");

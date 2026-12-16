@@ -8,10 +8,13 @@ public sealed class StateHubTests
 {
     private readonly RegisteredPrinter desk = new(Guid.NewGuid(), "desk", "moonraker", "lan", "127.0.0.1", null);
     private readonly RegisteredPrinter other = new(Guid.NewGuid(), "other", "moonraker", "lan", "127.0.0.1", null);
-    private readonly StateHub hub = new();
+    private readonly StateHub hub;
+    private RegisteredPrinter[] printers = [];
     private readonly Subscriber first = new();
     private readonly Subscriber second = new();
     private readonly ProgressReading initial = new(DateTime.UnixEpoch, 30, 6, 20, 10);
+
+    public StateHubTests() => hub = new(() => printers);
 
     [Fact]
     public async Task Subscription_during_shared_read_starts_with_cached_snapshot_and_preserves_order()
@@ -26,9 +29,9 @@ public sealed class StateHubTests
             Interlocked.Increment(ref calls);
             return pending.Task.WaitAsync(token);
         }
-        hub.Poll([desk, other], Read, CancellationToken.None);
+        Poll([desk, other], Read, CancellationToken.None);
         Subscribe(second);
-        hub.Poll([desk, other], Read, CancellationToken.None);
+        Poll([desk, other], Read, CancellationToken.None);
         pending.SetResult(initial with { Percent = 31, Layer = null });
         await hub.DrainAsync();
         Assert.Equal(1, calls);
@@ -82,7 +85,7 @@ public sealed class StateHubTests
         Assert.Equal(desk.Id, update.PrinterId);
         Assert.Equal("desk", update.SubId);
         Assert.False(first.Queue.Reader.TryPeek(out _));
-        hub.Poll([], (_, _) => throw new InvalidOperationException(), CancellationToken.None);
+        Poll([], (_, _) => throw new InvalidOperationException(), CancellationToken.None);
         Assert.Empty(Next(first).Data!);
     }
 
@@ -92,7 +95,7 @@ public sealed class StateHubTests
         Subscribe(first);
         var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
         var finish = new TaskCompletionSource<ProgressReading?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        hub.Poll([desk], (_, token) =>
+        Poll([desk], (_, token) =>
         {
             started.SetResult(token);
             return finish.Task;
@@ -109,6 +112,110 @@ public sealed class StateHubTests
         Assert.Equal(65, Progress(snapshot).GetProperty("percent").GetInt32());
         Assert.False(second.Queue.Reader.TryPeek(out _));
         Assert.False(first.Queue.Reader.TryPeek(out _));
+    }
+
+    [Theory]
+    [InlineData(80)]
+    [InlineData(30)]
+    public async Task Connection_switch_invalidates_the_cache_and_rejects_late_results(int percent)
+    {
+        Subscribe(first);
+        await SampleAsync(initial);
+        Assert.Equal(30, Progress(Next(first)).GetProperty("percent").GetInt32());
+        var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource<ProgressReading?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Poll([desk], (_, token) =>
+        {
+            started.SetResult(token);
+            return finish.Task;
+        }, CancellationToken.None);
+        var oldToken = await started.Task.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+        int reads = 0;
+        var replacement = desk with { Host = "127.0.0.1:9999", ConnectionRevision = Guid.NewGuid() };
+        Task<ProgressReading?> Read(RegisteredPrinter printer, CancellationToken token)
+        {
+            Interlocked.Increment(ref reads);
+            return Task.FromResult<ProgressReading?>(initial with { Percent = percent });
+        }
+        Poll([replacement], Read, CancellationToken.None);
+        Subscribe(second);
+        Poll([replacement], Read, CancellationToken.None);
+        finish.SetResult(initial with { Percent = 41 });
+        await hub.DrainAsync();
+        Assert.True(oldToken.IsCancellationRequested);
+        Assert.Equal(0, reads);
+        var unavailable = Next(first);
+        Assert.Equal("update", unavailable.Type);
+        Assert.Null(unavailable.Data!["progress"]);
+        Assert.False(first.Queue.Reader.TryPeek(out _));
+        Assert.False(second.Queue.Reader.TryPeek(out _));
+        Poll([replacement], Read, CancellationToken.None);
+        await hub.DrainAsync();
+        Assert.Equal(1, reads);
+        foreach (var client in new[] { first, second })
+        {
+            var snapshot = Next(client);
+            Assert.Equal("snapshot", snapshot.Type);
+            Assert.Equal(percent, Progress(snapshot).GetProperty("percent").GetInt32());
+            Assert.False(client.Queue.Reader.TryPeek(out _));
+            hub.Disconnect(client);
+        }
+        Poll([replacement], Read, CancellationToken.None);
+        await hub.DrainAsync();
+        Assert.Equal(1, reads);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Between_polls_a_new_subscription_or_a_late_read_can_detect_the_switch(bool joinFirst)
+    {
+        Subscribe(first);
+        await SampleAsync(initial);
+        Next(first);
+        var pending = new TaskCompletionSource<ProgressReading?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Poll([desk], (_, _) => pending.Task, CancellationToken.None);
+        printers = [desk with { ConnectionRevision = Guid.NewGuid() }];
+        if (joinFirst) Subscribe(second);
+        pending.SetResult(initial with { Percent = 41 });
+        await hub.DrainAsync();
+        if (!joinFirst) Subscribe(second);
+        Assert.Null(Next(first).Data!["progress"]);
+        Assert.False(first.Queue.Reader.TryPeek(out _));
+        Assert.False(second.Queue.Reader.TryPeek(out _));
+        hub.Poll((_, _) => Task.FromResult<ProgressReading?>(initial), CancellationToken.None);
+        await hub.DrainAsync();
+        Assert.Equal("snapshot", Next(first).Type);
+        Assert.Equal("snapshot", Next(second).Type);
+    }
+
+    [Fact]
+    public async Task Rename_keeps_the_snapshot_but_revision_or_target_alone_resets_it()
+    {
+        Subscribe(first);
+        await SampleAsync(initial);
+        Next(first);
+        var renamed = desk with { Name = "new-name" };
+        Poll([renamed], (_, _) => Task.FromResult<ProgressReading?>(initial), CancellationToken.None);
+        await hub.DrainAsync();
+        Assert.False(first.Queue.Reader.TryPeek(out _));
+        Subscribe(second);
+        Assert.Equal("snapshot", Next(second).Type);
+        foreach (var printer in new[]
+        {
+            renamed with { Host = "127.0.0.1:8181" },
+            renamed with { DeviceId = "fake" },
+            renamed with { DeviceId = "fake", ConnectionRevision = Guid.NewGuid() }
+        })
+        {
+            Poll([printer], (_, _) => Task.FromResult<ProgressReading?>(initial), CancellationToken.None);
+            await hub.DrainAsync();
+            foreach (var client in new[] { first, second })
+            {
+                Assert.Null(Next(client).Data!["progress"]);
+                Assert.Equal("snapshot", Next(client).Type);
+            }
+        }
     }
 
     [Fact]
@@ -146,7 +253,14 @@ public sealed class StateHubTests
 
     private Task SampleAsync(ProgressReading? value)
     {
-        hub.Poll([desk, other], (_, _) => Task.FromResult(value), CancellationToken.None);
+        Poll([desk, other], (_, _) => Task.FromResult(value), CancellationToken.None);
         return hub.DrainAsync();
+    }
+
+    private void Poll(RegisteredPrinter[] current, Func<RegisteredPrinter, CancellationToken, Task<ProgressReading?>> read,
+        CancellationToken token)
+    {
+        printers = current;
+        hub.Poll(read, token);
     }
 }

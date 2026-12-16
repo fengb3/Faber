@@ -11,7 +11,78 @@ $api = "$($Server.GetLeftPart([UriPartial]::Authority))/api/v1"
 $events = [uri]($api.Replace('http://', 'ws://') + '/events')
 $utf8 = [Text.Encoding]::UTF8
 $socket = $null
+$inbox = $null
+$sequence = 0
 $inputPipe = [Console]::IsInputRedirected
+
+# Keep exactly one ReceiveAsync pending even while the operator is reading the panel.
+# The pump runs without a PowerShell runspace and owns only this connection's queue.
+Add-Type -TypeDefinition '
+using System;
+using System.Net.WebSockets;
+using System.Text;
+using System.Threading;
+using System.Threading.Channels;
+using System.Threading.Tasks;
+
+public sealed class FaberEventInbox : IDisposable
+{
+    readonly ClientWebSocket socket;
+    readonly Channel<string> frames = Channel.CreateBounded<string>(64);
+    readonly Task pump;
+
+    public FaberEventInbox(ClientWebSocket socket)
+    {
+        this.socket = socket;
+        pump = PumpAsync();
+    }
+
+    async Task PumpAsync()
+    {
+        var buffer = new byte[16385];
+        try
+        {
+            while (true)
+            {
+                int count = 0;
+                ValueWebSocketReceiveResult part;
+                do
+                {
+                    part = await socket.ReceiveAsync(buffer.AsMemory(count), CancellationToken.None).ConfigureAwait(false);
+                    count += part.Count;
+                    if (part.MessageType != WebSocketMessageType.Text || count >= buffer.Length) return;
+                } while (!part.EndOfMessage);
+                if (!frames.Writer.TryWrite(Encoding.UTF8.GetString(buffer, 0, count))) return;
+            }
+        }
+        catch (WebSocketException) { }
+        catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
+        finally
+        {
+            frames.Writer.TryComplete();
+            socket.Abort();
+        }
+    }
+
+    public string Read(CancellationToken token) =>
+        frames.Reader.ReadAsync(token).AsTask().GetAwaiter().GetResult();
+
+    public string ReadAction()
+    {
+        var line = Task.Run(Console.ReadLine);
+        if (Task.WhenAny(line, pump).GetAwaiter().GetResult() == pump)
+            throw new InvalidOperationException();
+        return line.GetAwaiter().GetResult();
+    }
+
+    public void Dispose()
+    {
+        socket.Abort();
+        pump.GetAwaiter().GetResult();
+    }
+}
+'
 
 function Send-EventCommand([hashtable]$Command) {
     $bytes = $utf8.GetBytes(($Command | ConvertTo-Json -Compress))
@@ -21,36 +92,41 @@ function Send-EventCommand([hashtable]$Command) {
     } finally { $limit.Dispose() }
 }
 
-function Receive-EventFrame([string]$Expected) {
+function Receive-EventFrame([string]$Expected, [string]$RequestId) {
     $limit = [Threading.CancellationTokenSource]::new(120000)
-    $bytes = [byte[]]::new(16384)
     try {
         do {
-            $size = 0
-            do {
-                if ($size -eq $bytes.Length) { throw '帧过长' }
-                $segment = [ArraySegment[byte]]::new($bytes, $size, $bytes.Length - $size)
-                $part = $socket.ReceiveAsync($segment, $limit.Token).GetAwaiter().GetResult()
-                if ($part.MessageType -ne 'Text') { throw '连接已关闭' }
-                $size += $part.Count
-            } until ($part.EndOfMessage)
-            $frame = $utf8.GetString($bytes, 0, $size) | ConvertFrom-Json -AsHashtable
-            if ($frame.type -in 'snapshot', 'update') {
-                if ($frame.printerId -ne $PrinterId.ToString() -or $frame.subId -ne 'screen') { throw '订阅不匹配' }
+            $frame = $inbox.Read($limit.Token) | ConvertFrom-Json -AsHashtable
+            if ($frame.type -cin 'snapshot', 'update') {
+                if ($frame.printerId -ne $PrinterId.ToString() -or $frame.subId -cne 'screen') { throw '订阅不匹配' }
                 [Console]::WriteLine((@{type=$frame.type; progress=$frame.data.progress} | ConvertTo-Json -Compress))
-            } elseif ($frame.type -eq $Expected) {
-                [Console]::WriteLine($frame.type)
+                if ($frame.type -ceq $Expected) { return }
+                # Print recovery snapshots, but n must still observe a real update.
+                if ($Expected -in 'update', 'unsubscribed') { continue }
+                throw '数据顺序不匹配'
             }
-            if ($frame.type -eq $Expected -or ($Expected -eq 'update' -and $frame.type -eq 'snapshot')) { return }
-            if ($Expected -ne 'unsubscribed' -or $frame.type -notin 'snapshot', 'update') { throw '响应不匹配' }
+            if ($frame.type -cne $Expected -or $frame.requestId -isnot [string] -or $frame.requestId -cne $RequestId) {
+                throw '响应不匹配'
+            }
+            if ($Expected -eq 'ready') {
+                if ($frame.clientId -ne $grant.clientId) { throw '授权不匹配' }
+            } elseif ($frame.subId -cne 'screen') { throw '订阅不匹配' }
+            [Console]::WriteLine($frame.type)
+            return
         } while ($true)
     } finally { $limit.Dispose() }
 }
 
 function Start-ProgressSubscription {
-    Send-EventCommand @{op='subscribe'; requestId='2'; subId='screen'; topics=@('printer.progress'); printerIds=@($PrinterId.ToString())}
-    Receive-EventFrame 'subscribed'
+    $request = (++$script:sequence).ToString()
+    Send-EventCommand @{op='subscribe'; requestId=$request; subId='screen'; topics=@('printer.progress'); printerIds=@($PrinterId.ToString())}
+    Receive-EventFrame 'subscribed' $request
     Receive-EventFrame 'snapshot'
+}
+
+function Close-EventConnection {
+    if ($inbox) { $inbox.Dispose(); $script:inbox = $null }
+    if ($socket) { $socket.Dispose(); $script:socket = $null }
 }
 
 try {
@@ -64,31 +140,35 @@ try {
     while ($true) {
         switch ($action) {
             'r' {
-                if ($socket) { $socket.Dispose() }
+                Close-EventConnection
                 $socket = [Net.WebSockets.ClientWebSocket]::new()
                 $socket.Options.Proxy = $null
                 $limit = [Threading.CancellationTokenSource]::new(10000)
                 try { $socket.ConnectAsync($events, $limit.Token).GetAwaiter().GetResult() | Out-Null }
                 finally { $limit.Dispose() }
-                Send-EventCommand @{op='auth'; requestId='1'; accessToken=$grant.accessToken}
-                Receive-EventFrame 'ready'
+                $inbox = [FaberEventInbox]::new($socket)
+                $request = (++$sequence).ToString()
+                Send-EventCommand @{op='auth'; requestId=$request; accessToken=$grant.accessToken}
+                Receive-EventFrame 'ready' $request
                 Start-ProgressSubscription
             }
             'n' { Receive-EventFrame 'update' }
             'u' {
-                Send-EventCommand @{op='unsubscribe'; requestId='3'; subId='screen'}
-                Receive-EventFrame 'unsubscribed'
+                $request = (++$sequence).ToString()
+                Send-EventCommand @{op='unsubscribe'; requestId=$request; subId='screen'}
+                Receive-EventFrame 'unsubscribed' $request
             }
             's' { Start-ProgressSubscription }
-            'd' { $socket.Dispose(); $socket = $null }
+            'd' { Close-EventConnection }
             'q' { return }
         }
-        $action = if ($inputPipe) { [Console]::ReadLine() } else { Read-Host 'n 下一次更新 / u 取消 / s 订阅 / d 断开 / r 重连订阅 / q 退出' }
+        if (-not $inputPipe) { [Console]::Write('n 下一次更新 / u 取消 / s 订阅 / d 断开 / r 重连订阅 / q 退出 > ') }
+        $action = if ($inbox) { $inbox.ReadAction() } else { [Console]::ReadLine() }
         if ($null -eq $action) { return }
     }
 } catch {
     [Console]::Error.WriteLine('验收中断，请核对地址、配对、设备 ID、连接及命令顺序。等待更新最多 120 秒。')
     exit 1
 } finally {
-    if ($socket) { $socket.Dispose() }
+    Close-EventConnection
 }

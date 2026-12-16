@@ -30,7 +30,7 @@ internal sealed partial class ApiJson : JsonSerializerContext;
 
 internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession session, ClientGrants grants, CancellationToken stopping)
 {
-    private readonly StateHub hub = new();
+    private readonly StateHub hub = new(() => registry.List());
 
     internal async Task MonitorAsync(CancellationToken token)
     {
@@ -39,14 +39,7 @@ internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession sessio
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
             while (await timer.WaitForNextTickAsync(token))
             {
-                try
-                {
-                    hub.Poll(registry.List(), ReadProgressAsync, token);
-                }
-                catch (Exception ex) when (ex is IOException or InvalidOperationException)
-                {
-                    // Retry a concurrent registry write on the next tick.
-                }
+                hub.Poll(ReadProgressAsync, token);
             }
         }
         finally

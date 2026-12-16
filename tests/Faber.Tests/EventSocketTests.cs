@@ -5,6 +5,8 @@ using Faber.Registry;
 using Faber.Serve;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Logging;
 using IPAddress = System.Net.IPAddress;
 
@@ -14,22 +16,34 @@ public sealed class EventSocketTests : IAsyncLifetime, IDisposable
 {
     private readonly DirectoryInfo home = Directory.CreateTempSubdirectory("faber-events-");
     private readonly CancellationTokenSource limit = new(TimeSpan.FromSeconds(30));
-    private readonly StateHub hub = new();
+    private readonly StateHub hub;
+    private RegisteredPrinter[] printers = [];
     private readonly RegisteredPrinter desk = new(Guid.NewGuid(), "desk", "moonraker", "lan", "127.0.0.1", null);
     private readonly ClientGrants grants;
     private readonly WebApplication app;
     private readonly Authorization phone;
+    private readonly TaskCompletionSource blocked = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public EventSocketTests()
     {
+        hub = new(() => printers);
         grants = new(home.FullName, TimeProvider.System);
         phone = Pair("phone");
         var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions());
         builder.Logging.ClearProviders();
         builder.WebHost.UseKestrelCore().UseSockets().ConfigureKestrel(o => o.Listen(IPAddress.Loopback, 0));
         app = builder.Build();
-        app.UseWebSockets();
-        app.Run(context => new EventSocket(hub, grants).RunAsync(context, app.Lifetime.ApplicationStopping));
+        app.UseWebSockets(new WebSocketOptions
+        {
+            KeepAliveInterval = TimeSpan.FromSeconds(30),
+            KeepAliveTimeout = TimeSpan.FromSeconds(10)
+        });
+        app.Run(context =>
+        {
+            if (context.Request.Path == "/blocked")
+                context.Features.Set<IHttpWebSocketFeature>(new BlockedWrites(context.Features.Get<IHttpWebSocketFeature>()!, blocked));
+            return new EventSocket(hub, grants).RunAsync(context, app.Lifetime.ApplicationStopping);
+        });
     }
 
     public Task InitializeAsync() => app.StartAsync(limit.Token);
@@ -52,6 +66,64 @@ public sealed class EventSocketTests : IAsyncLifetime, IDisposable
         using var socket = await ConnectAsync();
         if (command is not null) await SendAsync(socket, command);
         await ExpectPolicyCloseAsync(socket);
+    }
+
+    [Fact]
+    public async Task Undecodable_request_id_is_local_to_the_command()
+    {
+        using var socket = await ConnectAsync();
+        await SubscribeAsync(socket, phone);
+        await PublishAsync(30);
+        await ReadAsync(socket, "snapshot");
+        await SendAsync(socket, """{"op":"unsubscribe","requestId":"\uD800","subId":"x"}""");
+        var error = await ReadAsync(socket, "error");
+        Assert.Equal("invalid_request", error.GetProperty("code").GetString());
+        Assert.False(error.TryGetProperty("requestId", out _));
+        await PublishAsync(31);
+        Assert.Equal(31, await ReadPercentAsync(socket, "update"));
+    }
+
+    [Fact]
+    public async Task Undecodable_auth_request_id_ends_with_policy_close()
+    {
+        using var socket = await ConnectAsync();
+        await SendAsync(socket, $$"""{"op":"auth","requestId":"\uD800","accessToken":"{{phone.AccessToken}}"}""");
+        await ExpectPolicyCloseAsync(socket);
+    }
+
+    [Theory]
+    [InlineData(false, 16384)]
+    [InlineData(true, 16384)]
+    [InlineData(false, 16385)]
+    [InlineData(true, 16385)]
+    public async Task Text_limit_counts_payload_bytes_across_fragments_including_empty_fin(bool fragmented, int length)
+    {
+        using var socket = await ConnectAsync();
+        await AuthenticateAsync(socket, phone);
+        await ReadAsync(socket, "ready");
+        const string subscribe = """{"op":"subscribe","requestId":"2","subId":"x","topics":["printer.progress"]}""";
+        string message = subscribe.PadRight(length);
+        if (fragmented)
+        {
+            await SendAsync(socket, message[..8192], false);
+            await SendAsync(socket, message[8192..16384], false);
+            await SendAsync(socket, message[16384..]);
+        }
+        else
+        {
+            await SendAsync(socket, message);
+        }
+        if (length == 16384)
+        {
+            await ReadAsync(socket, "subscribed");
+            await PublishAsync(30);
+            Assert.Equal(30, await ReadPercentAsync(socket, "snapshot"));
+        }
+        else
+        {
+            await Assert.ThrowsAnyAsync<WebSocketException>(async () =>
+                await socket.ReceiveAsync(new byte[256].AsMemory(), limit.Token));
+        }
     }
 
     [Fact]
@@ -92,7 +164,7 @@ public sealed class EventSocketTests : IAsyncLifetime, IDisposable
         await ReadAsync(a, "snapshot");
         var other = desk with { Id = Guid.NewGuid() };
         var pending = new TaskCompletionSource<ProgressReading?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        hub.Poll([desk, other], (p, ct) => p.Id == desk.Id ? pending.Task.WaitAsync(ct)
+        Poll([desk, other], (p, ct) => p.Id == desk.Id ? pending.Task.WaitAsync(ct)
             : Task.FromResult<ProgressReading?>(new(DateTime.UtcNow, 90, 10, 12, null)), limit.Token);
         Assert.Equal(90, await ReadPercentAsync(a, "snapshot"));
         await AuthenticateAsync(b, Pair("filtered"));
@@ -127,6 +199,32 @@ public sealed class EventSocketTests : IAsyncLifetime, IDisposable
     }
 
     [Fact]
+    public async Task Overflow_ends_a_blocked_socket_and_cancels_its_last_read_before_reconnect()
+    {
+        using var slow = await ConnectAsync("/blocked");
+        await SubscribeAsync(slow, phone);
+        await PublishAsync(30);
+        await blocked.Task.WaitAsync(limit.Token);
+        var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Poll([desk], async (_, token) =>
+        {
+            started.SetResult(token);
+            await Task.Delay(Timeout.Infinite, token);
+            return null;
+        }, limit.Token);
+        var reading = await started.Task.WaitAsync(limit.Token);
+
+        // Hold the snapshot write, then fill all 64 pending slots with command errors.
+        for (int i = 0; i < 65; i++) await SendAsync(slow, "{}");
+        await hub.DrainAsync().WaitAsync(TimeSpan.FromSeconds(5), limit.Token);
+        Assert.True(reading.IsCancellationRequested);
+        using var replacement = await ConnectAsync();
+        await SubscribeAsync(replacement, phone);
+        await PublishAsync(80);
+        Assert.Equal(80, await ReadPercentAsync(replacement, "snapshot"));
+    }
+
+    [Fact]
     public async Task Disconnect_reconnect_and_live_revocation_are_isolated_by_grant()
     {
         using var a = await ConnectAsync();
@@ -154,11 +252,11 @@ public sealed class EventSocketTests : IAsyncLifetime, IDisposable
 
     private Authorization Pair(string name) => grants.Exchange(grants.Issue(name).Code, out _)!;
 
-    private async Task<ClientWebSocket> ConnectAsync()
+    private async Task<ClientWebSocket> ConnectAsync(string path = "/api/v1/events")
     {
         var socket = new ClientWebSocket();
         socket.Options.Proxy = null;
-        var url = new UriBuilder(app.Urls.Single()) { Scheme = "ws", Path = "/api/v1/events" };
+        var url = new UriBuilder(app.Urls.Single()) { Scheme = "ws", Path = path };
         await socket.ConnectAsync(url.Uri, limit.Token);
         return socket;
     }
@@ -204,7 +302,47 @@ public sealed class EventSocketTests : IAsyncLifetime, IDisposable
 
     private Task PublishAsync(int percent)
     {
-        hub.Poll([desk], (_, _) => Task.FromResult<ProgressReading?>(new(DateTime.UtcNow, percent, 6, 20, null)), limit.Token);
+        Poll([desk], (_, _) => Task.FromResult<ProgressReading?>(new(DateTime.UtcNow, percent, 6, 20, null)), limit.Token);
         return hub.DrainAsync();
+    }
+
+    // Stall only the outbound data path after authentication and subscription.
+    // The real Kestrel receive loop and EventSocket teardown still run.
+    private sealed class BlockedWrites(IHttpWebSocketFeature inner, TaskCompletionSource started) : IHttpWebSocketFeature
+    {
+        public bool IsWebSocketRequest => inner.IsWebSocketRequest;
+        public async Task<WebSocket> AcceptAsync(WebSocketAcceptContext context) =>
+            new SlowSocket(await inner.AcceptAsync(context), started);
+    }
+
+    private sealed class SlowSocket(WebSocket inner, TaskCompletionSource started) : WebSocket
+    {
+        private int writes;
+        public override WebSocketCloseStatus? CloseStatus => inner.CloseStatus;
+        public override string? CloseStatusDescription => inner.CloseStatusDescription;
+        public override WebSocketState State => inner.State;
+        public override string? SubProtocol => inner.SubProtocol;
+        public override void Abort() => inner.Abort();
+        public override void Dispose() => inner.Dispose();
+        public override Task CloseAsync(WebSocketCloseStatus closeStatus, string? statusDescription,
+            CancellationToken cancellationToken) => inner.CloseAsync(closeStatus, statusDescription, cancellationToken);
+        public override Task CloseOutputAsync(WebSocketCloseStatus closeStatus, string? statusDescription,
+            CancellationToken cancellationToken) => inner.CloseOutputAsync(closeStatus, statusDescription, cancellationToken);
+        public override Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken) =>
+            inner.ReceiveAsync(buffer, cancellationToken);
+        public override Task SendAsync(ArraySegment<byte> buffer, WebSocketMessageType messageType, bool endOfMessage,
+            CancellationToken cancellationToken)
+        {
+            if (++writes <= 2) return inner.SendAsync(buffer, messageType, endOfMessage, cancellationToken);
+            started.TrySetResult();
+            return Task.Delay(Timeout.Infinite, cancellationToken);
+        }
+    }
+
+    private void Poll(RegisteredPrinter[] current, Func<RegisteredPrinter, CancellationToken, Task<ProgressReading?>> read,
+        CancellationToken token)
+    {
+        printers = current;
+        hub.Poll(read, token);
     }
 }

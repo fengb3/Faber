@@ -46,19 +46,27 @@ internal sealed class Subscriber
 
 // Only immutable values enter the hub. Enqueue snapshots and changes under the same lock.
 // Network I/O, driver calls and cancellation callbacks never run under that lock.
-internal sealed class StateHub
+internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered)
 {
     internal const string ProgressTopic = "printer.progress";
     private readonly Lock gate = new();
     private readonly Dictionary<Guid, Feed> feeds = [];
     private readonly HashSet<Subscriber> listeners = [];
 
-    private sealed class Feed
+    private sealed class Feed(RegisteredPrinter printer)
     {
+        internal RegisteredPrinter Target { get; set; } = printer;
         internal Task Worker { get; set; } = Task.CompletedTask;
         internal CancellationTokenSource? Reading { get; set; }
         internal Dictionary<string, JsonElement?>? Data { get; set; }
         internal ProgressReading? Progress { get; set; }
+
+        internal void Reset()
+        {
+            Data = null;
+            Progress = null;
+            _ = Reading?.CancelAsync();
+        }
     }
 
     internal void Disconnect(Subscriber client)
@@ -77,10 +85,7 @@ internal sealed class StateHub
     {
         foreach (var (id, feed) in feeds)
         {
-            if (Wanted(id)) continue;
-            feed.Data = null;
-            feed.Progress = null;
-            _ = feed.Reading?.CancelAsync();
+            if (!Wanted(id)) feed.Reset();
         }
     }
 
@@ -113,6 +118,8 @@ internal sealed class StateHub
                 return;
             }
 
+            // A local connection edit may have happened since the previous poll.
+            if (feeds.Count != 0) RefreshTargets();
             listeners.Add(client);
             client.Filters.Add(key, command);
             client.Offer(new("subscribed", id, key));
@@ -125,28 +132,60 @@ internal sealed class StateHub
     private static void Invalid(Subscriber client, Command? command) =>
         client.Offer(new("error", command?.RequestId is { Length: <= 128 } id ? id : null, Code: "invalid_request", Message: "订阅参数无效。"));
 
-    // Keep cancelled workers until they finish. A quick re-subscription must neither
-    // start an overlapping driver call nor inherit a pre-disconnect observation.
-    internal void Poll(IReadOnlyList<RegisteredPrinter> printers,
-        Func<RegisteredPrinter, CancellationToken, Task<ProgressReading?>> read, CancellationToken token)
+    // Serialize registry snapshots with cache reads and publication. The registry
+    // atomically replaces a local file and never calls a driver when listing it.
+    private IReadOnlyList<RegisteredPrinter> RefreshTargets()
+    {
+        IReadOnlyList<RegisteredPrinter> printers;
+        try
+        {
+            printers = registered();
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException)
+        {
+            // Do not publish an unverifiable observation or claim a registration was removed.
+            foreach (var feed in feeds.Values) Invalidate(feed);
+            return [];
+        }
+
+        var current = printers.ToDictionary(p => p.Id);
+        foreach (var (id, feed) in feeds)
+        {
+            if (!current.TryGetValue(id, out var printer) || !Wanted(id))
+            {
+                if (feed.Data is not null) Broadcast("snapshot", id, new(StringComparer.Ordinal));
+                feed.Reset();
+                if (feed.Worker.IsCompleted) feeds.Remove(id);
+            }
+            else if (!feed.Target.HasSameConnection(printer))
+            {
+                Invalidate(feed);
+                feed.Target = printer;
+            }
+        }
+        return printers;
+    }
+
+    private void Invalidate(Feed feed)
+    {
+        if (feed.Progress is not null)
+            Broadcast("update", feed.Target.Id, new(StringComparer.Ordinal) { ["progress"] = null });
+        feed.Reset();
+    }
+
+    // Retain the old worker until it exits, even if a cancelled driver ignores its token.
+    internal void Poll(Func<RegisteredPrinter, CancellationToken, Task<ProgressReading?>> read, CancellationToken token)
     {
         lock (gate)
         {
-            var registered = printers.Select(p => p.Id).ToHashSet();
-            foreach (var (id, feed) in feeds)
-            {
-                if (registered.Contains(id) && Wanted(id)) continue;
-                if (feed.Data is not null) Broadcast("snapshot", id, new(StringComparer.Ordinal));
-                feed.Data = null;
-                _ = feed.Reading?.CancelAsync();
-                if (feed.Worker.IsCompleted) feeds.Remove(id);
-            }
+            if (listeners.Count == 0 && feeds.Count == 0) return;
+            var printers = RefreshTargets();
             foreach (var printer in printers)
             {
                 if (!Wanted(printer.Id)) continue;
                 if (!feeds.TryGetValue(printer.Id, out var feed))
                 {
-                    feed = new Feed();
+                    feed = new Feed(printer);
                     feeds.Add(printer.Id, feed);
                 }
                 if (!feed.Worker.IsCompleted) continue;
@@ -182,8 +221,10 @@ internal sealed class StateHub
         };
         lock (gate)
         {
+            // Discard old reports even if a target switch precedes the next timer tick.
+            if (!source.IsCancellationRequested) RefreshTargets();
             feed.Reading = null;
-            bool cancelled = source.IsCancellationRequested;
+            bool cancelled = source.IsCancellationRequested || !feed.Target.HasSameConnection(printer);
             source.Dispose();
             if (cancelled) return;
 
