@@ -135,12 +135,19 @@ internal partial class ServeCommands(PrinterRegistry registry, PrinterSession se
             options.AddServerHeader = false;
             options.Limits.MaxRequestBodySize = 4096;
             options.Limits.MaxConcurrentConnections = 128;
+            options.Limits.MaxConcurrentUpgradedConnections = 128;
             options.Listen(ip, port, listen => listen.Protocols = HttpProtocols.Http1);
         });
         await using var app = builder.Build();
         var api = new PrinterApi(registry, session, grants, app.Lifetime.ApplicationStopping);
+        app.UseWebSockets(new WebSocketOptions
+        {
+            KeepAliveInterval = TimeSpan.FromSeconds(30),
+            KeepAliveTimeout = TimeSpan.FromSeconds(10)
+        });
         app.Run(api.HandleAsync);
         await app.StartAsync(token);
+        var monitor = api.MonitorAsync(app.Lifetime.ApplicationStopping);
         var info = new ServiceInfo(true, ip.ToString(), port, Environment.ProcessId);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, app.Lifetime.ApplicationStopping);
         try
@@ -156,6 +163,7 @@ internal partial class ServeCommands(PrinterRegistry registry, PrinterSession se
         finally
         {
             await app.StopAsync(CancellationToken.None);
+            await monitor.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
     }
 

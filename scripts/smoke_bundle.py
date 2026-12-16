@@ -59,6 +59,67 @@ class Moonraker(BaseHTTPRequestHandler):
         pass
 
 
+def check_events(port, env, manage, desk, server):
+    """Exercise the X2D acceptance client against two loopback grants when PowerShell is available."""
+    if not shutil.which("pwsh"):
+        return
+    args = ["pwsh", "-NoProfile", "-File", Path(__file__).with_name("serve-check.ps1"),
+            "-Server", f"http://127.0.0.1:{port}", "-PrinterId", desk["id"]]
+
+    def send(process, line):
+        process.stdin.write(line + "\n")
+        process.stdin.flush()
+
+    def receive(process, expected):
+        line = reader.submit(process.stdout.readline).result(timeout=15).strip()
+        assert "smoke-key" not in line
+        if expected in ("snapshot", "update"):
+            event = json.loads(line)
+            assert event["type"] == expected
+            return event["progress"]
+        assert line == expected
+
+    def start(process, name):
+        send(process, manage("pair", "--client-name", name)["code"])
+        receive(process, "ready")
+        receive(process, "subscribed")
+        assert receive(process, "snapshot")["percent"] == 70
+
+    options = dict(env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8")
+    with ThreadPoolExecutor(1) as reader, subprocess.Popen(args, **options) as a, subprocess.Popen(args, **options) as b:
+        try:
+            start(a, "events-a")
+            start(b, "events-b")
+            server.progress = 0.75
+            send(a, "n")
+            send(b, "n")
+            progress = receive(a, "update")
+            assert progress["percent"] == 75 and receive(b, "update") == progress
+            send(a, "u")
+            receive(a, "unsubscribed")
+            server.progress = 0.8
+            send(b, "n")
+            assert receive(b, "update")["percent"] == 80
+            send(a, "s")
+            receive(a, "subscribed")
+            assert receive(a, "snapshot")["percent"] == 80
+            send(a, "d")
+            server.progress = 0.85
+            send(b, "n")
+            assert receive(b, "update")["percent"] == 85
+            send(a, "r")
+            receive(a, "ready")
+            receive(a, "subscribed")
+            assert receive(a, "snapshot")["percent"] == 85
+            for process in (a, b):
+                send(process, "q")
+                assert process.wait(timeout=10) == 0
+        finally:
+            for process in (a, b):
+                if process.poll() is None:
+                    process.kill()
+
+
 def check_service(cli, env, run, desk, server):
     """Run against the native executable on each RID. Never use a proxy or the real registry."""
     with socket.socket() as sock:
@@ -140,7 +201,13 @@ def check_service(cli, env, run, desk, server):
         assert request("printers/00000000-0000-0000-0000-000000000000", a,
                        expected=404)["error"]["code"] == "printer_not_found"
         request("printers", a, method="POST", expected=404)
-        request("events", a, expected=404)
+        request("events", a, expected=400)
+        request("topics", expected=401)
+        request("topics", a, method="POST", expected=404)
+        request("topics?printerId=bad", a, expected=400)
+        request("topics?printerId=00000000-0000-0000-0000-000000000000", a, expected=404)
+        assert request("topics", a) == request("topics?printerId=" + desk["id"], a) == {
+            "items": [{"topic": "printer.progress"}]}
         request(printer + "/status", expected=401)
         for percent in (40, 70):
             server.progress = percent / 100
@@ -177,6 +244,7 @@ def check_service(cli, env, run, desk, server):
         assert request(printer, a, expected=401)["error"]["code"] == "unauthorized"
         assert request(printer + "/status", b)["progressPercent"] == 70
         assert manage("clients") == clients[1:]
+        check_events(port, env, manage, desk, server)
         server.shutdown()
         server.server_close()
         assert request("printers", b)["items"] == [desk]

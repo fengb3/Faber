@@ -50,7 +50,7 @@
 
 ## 0.3.x · 常驻服务与打印机状态同步
 
-[#13](https://github.com/fengb3/Faber/pull/13) 已合并本系列和 [0.4.x](#v04) 的规划。0.3.0 实现单次查询。0.3.1 起计划支持按主题订阅，重连从最新快照开始。[系列规划与验收](docs/versions/0.3.x-serve.md) · [HTTP API 与后续提案](docs/proposals/serve-api.md)
+[#13](https://github.com/fengb3/Faber/pull/13) 已合并本系列和 [0.4.x](#v04) 的规划。0.3.0 实现单次查询。0.3.1 开发版支持按主题订阅，重连从最新快照开始。[系列规划与验收](docs/versions/0.3.x-serve.md) · [HTTP API 与后续提案](docs/proposals/serve-api.md)
 
 ### 0.3.0 · 常驻服务与只读 HTTP API
 
@@ -58,7 +58,7 @@
 
 ### 0.3.1 · WebSocket 状态同步
 
-按设备和主题订阅，支持多个客户端共享采集。首先接入打印进度。[快照与增量更新](docs/versions/0.3.x-serve.md#v031)
+开发版已实现，未发布，待 [X2D 双端验收](docs/versions/x2d-serve-acceptance.md#v031)。按设备订阅打印进度，同机多端共享采集。[快照与增量更新](docs/versions/0.3.x-serve.md#v031)
 
 ### 0.3.2 · 打印机连接管理
 
