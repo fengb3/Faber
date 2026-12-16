@@ -7,7 +7,7 @@ using Faber.Sdk;
 
 namespace Faber.Drivers.Moonraker;
 
-public sealed class MoonrakerDriver(ICurrentPrinter current) : IPrinterDriver
+public sealed class MoonrakerDriver(ICurrentPrinter current) : IPrinterDriver, IPrinterProbeDriver
 {
     public const string DriverKey = "moonraker/lan";
     private const string Query = "printer/objects/query?";
@@ -40,6 +40,33 @@ public sealed class MoonrakerDriver(ICurrentPrinter current) : IPrinterDriver
         catch (ArgumentException ex)
         {
             return new(ex.Message, null);
+        }
+    }
+
+    public async Task<PrinterProbe> ProbeAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            return new(await ReadAsync(new(["status"]), cancellationToken), null);
+        }
+        catch (ArgumentException)
+        {
+            return new(null, ProbeFailure.Configuration);
+        }
+        catch (TimeoutException)
+        {
+            return new(null, ProbeFailure.Transport);
+        }
+        catch (IOException ex)
+        {
+            return new(null, ex.InnerException switch
+            {
+                HttpRequestException { StatusCode: HttpStatusCode.Unauthorized } => ProbeFailure.Authentication,
+                HttpRequestException { StatusCode: HttpStatusCode.Forbidden } => ProbeFailure.Permission,
+                HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError } => ProbeFailure.Certificate,
+                HttpRequestException { StatusCode: null or >= HttpStatusCode.InternalServerError } => ProbeFailure.Transport,
+                _ => ProbeFailure.Protocol
+            });
         }
     }
 
@@ -117,10 +144,13 @@ public sealed class MoonrakerDriver(ICurrentPrinter current) : IPrinterDriver
         try
         {
             using var response = await Client.SendAsync(request, cancellationToken);
-            if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
-                throw new IOException("Moonraker 拒绝授权。请检查 API Key 或受信任客户端设置。");
             if (!response.IsSuccessStatusCode)
-                throw new IOException($"Moonraker 状态查询返回 HTTP {(int)response.StatusCode}。");
+            {
+                string message = response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
+                    ? "Moonraker 拒绝授权。请检查 API Key 或受信任客户端设置。"
+                    : $"Moonraker 状态查询返回 HTTP {(int)response.StatusCode}。";
+                throw new IOException(message, new HttpRequestException(message, null, response.StatusCode));
+            }
 
             await using var body = await response.Content.ReadAsStreamAsync(cancellationToken);
             return await JsonDocument.ParseAsync(body, cancellationToken: cancellationToken);

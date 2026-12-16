@@ -22,6 +22,9 @@ class Moonraker(BaseHTTPRequestHandler):
         if self.headers.get("X-Api-Key") != "smoke-key":
             self.send_error(401)
             return
+        if getattr(self.server, "unreachable", False):
+            self.send_error(503)
+            return
         request = urlsplit(self.path)
         path = request.path
         if hasattr(self.server, "delay") and path == "/printer/objects/query":
@@ -125,7 +128,7 @@ def check_events(port, env, manage, desk, server):
     if not shutil.which("pwsh"):
         return
     args = ["pwsh", "-NoProfile", "-File", Path(__file__).with_name("serve-check.ps1"),
-            "-Server", f"http://127.0.0.1:{port}", "-PrinterId", desk["id"]]
+            "-Server", f"http://127.0.0.1:{port}", "-PrinterId", desk["id"], "-Connection"]
 
     def send(process, line):
         process.stdin.write(line + "\n")
@@ -136,7 +139,13 @@ def check_events(port, env, manage, desk, server):
         assert "smoke-key" not in line
         if expected in ("snapshot", "update"):
             event = json.loads(line)
-            assert event["type"] == expected
+            assert event["type"] == expected, event
+            if expected == "snapshot":
+                assert event["connection"] == {"state": "online", "error": None}, event
+            elif event["progress"] is None:
+                assert event["connection"] == {"state": "reconnecting", "error": None}, event
+            else:
+                assert "connection" not in event
             return event["progress"]
         assert line == expected
 
@@ -145,6 +154,8 @@ def check_events(port, env, manage, desk, server):
         receive(process, "ready")
         receive(process, "subscribed")
         assert receive(process, "snapshot")["percent"] == 70
+        send(process, "h")
+        assert json.loads(reader.submit(process.stdout.readline).result(timeout=15)) == {"state": "online", "error": None}
 
     def exercise(a, b, relay):
         start(a, "events-a")
@@ -178,13 +189,13 @@ def check_events(port, env, manage, desk, server):
         receive(a, "ready")
         receive(a, "subscribed")
         assert receive(a, "snapshot")["percent"] == 85
-        # A rejected report invalidates progress. A recovery snapshot alone cannot
+        # A failed probe invalidates progress. A recovery snapshot alone cannot
         # satisfy 'n': both clients must keep waiting for the next actual update.
-        server.filename = "smoke-key.gcode"
+        server.unreachable = True
         for process in (a, b):
-            send(process, "n")
+            send(process, "f")
             assert receive(process, "update") is None
-        del server.filename
+        server.unreachable = False
         for process in (a, b):
             send(process, "n")
             assert receive(process, "snapshot")["percent"] == 85
@@ -308,7 +319,30 @@ def check_service(cli, env, run, desk, server):
         request("topics?printerId=bad", a, expected=400)
         request("topics?printerId=00000000-0000-0000-0000-000000000000", a, expected=404)
         assert request("topics", a) == request("topics?printerId=" + desk["id"], a) == {
-            "items": [{"topic": "printer.progress"}]}
+            "items": [{"topic": "printer.progress"}, {"topic": "printer.connection"}]}
+        request(printer + "/connection", expected=401)
+        request(printer + "/connection?key=bad", a, expected=400)
+        request("printers/00000000-0000-0000-0000-000000000000/connection", a, expected=404)
+
+        def wait_state(path, state, token):
+            deadline = time.monotonic() + 12
+            while True:
+                current = request(path + "/connection", token)
+                if current["state"] == state:
+                    return current["error"]
+                assert time.monotonic() < deadline, (state, current)
+                time.sleep(0.1)
+
+        assert wait_state(printer, "online", a) is None
+        for key, state in (("wrong-smoke-key", "error"), ("smoke-key", "online")):
+            env["FABER_MOONRAKER_API_KEY"] = key
+            run("printer", "auth", "set", "--printerName", "desk")
+            del env["FABER_MOONRAKER_API_KEY"]
+            error = wait_state(printer, state, a)
+            if error:
+                assert error["code"] == "authenticationFailed"
+            else:
+                assert state == "online"
         request(printer + "/status", expected=401)
         for percent in (40, 70):
             server.progress = percent / 100
@@ -317,6 +351,7 @@ def check_service(cli, env, run, desk, server):
             assert sample["observedAt"].endswith("Z")
         offline = json.loads(run("printer", "register", "bambu", "--host", "127.0.0.1", "--printerName", "offline"))
         assert offline in request("printers", a)["items"]
+        assert wait_state("printers/" + offline["id"], "unconfigured", b) is None
         missing = request("printers/" + offline["id"] + "/status", a, expected=409)
         assert missing["error"]["code"] == "printer_not_configured"
         run("printer", "remove", "--printerName", "offline")
@@ -345,6 +380,9 @@ def check_service(cli, env, run, desk, server):
         assert request(printer, a, expected=401)["error"]["code"] == "unauthorized"
         assert request(printer + "/status", b)["progressPercent"] == 70
         assert manage("clients") == clients[1:]
+        # Reset the monitor independently of when it happened to see the rejected report and the delay.
+        manage("restart")
+        assert wait_state(printer, "online", b) is None
         check_events(port, env, manage, desk, server)
         server.shutdown()
         server.server_close()

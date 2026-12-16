@@ -16,6 +16,7 @@ public sealed class EventSocketTests : IAsyncLifetime, IDisposable
 {
     private readonly DirectoryInfo home = Directory.CreateTempSubdirectory("faber-events-");
     private readonly CancellationTokenSource limit = new(TimeSpan.FromSeconds(30));
+    private readonly TestClock clock = new();
     private readonly StateHub hub;
     private RegisteredPrinter[] printers = [];
     private readonly RegisteredPrinter desk = new(Guid.NewGuid(), "desk", "moonraker", "lan", "127.0.0.1", null);
@@ -26,7 +27,7 @@ public sealed class EventSocketTests : IAsyncLifetime, IDisposable
 
     public EventSocketTests()
     {
-        hub = new(() => printers);
+        hub = new(() => printers, clock);
         grants = new(home.FullName, TimeProvider.System);
         phone = Pair("phone");
         var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions());
@@ -179,6 +180,44 @@ public sealed class EventSocketTests : IAsyncLifetime, IDisposable
     }
 
     [Fact]
+    public async Task Mixed_and_connection_only_subscriptions_clear_after_one_removal_and_follow_new_id()
+    {
+        using var socket = await ConnectAsync();
+        await AuthenticateAsync(socket, phone);
+        await ReadAsync(socket, "ready");
+        await PublishAsync(20);
+        await SendAsync(socket, """{"op":"subscribe","requestId":"1","subId":"both","topics":["printer.connection","printer.progress"]}""");
+        await ReadAsync(socket, "subscribed");
+        var data = (await ReadAsync(socket, "snapshot")).GetProperty("data");
+        Assert.Equal("online", data.GetProperty("connection").GetProperty("state").GetString());
+        Assert.Equal(20, data.GetProperty("progress").GetProperty("percent").GetInt32());
+        await SendAsync(socket, """{"op":"subscribe","requestId":"2","subId":"link","topics":["printer.connection"]}""");
+        await ReadAsync(socket, "subscribed");
+        Assert.Equal("connection", Assert.Single((await ReadAsync(socket, "snapshot")).GetProperty("data").EnumerateObject()).Name);
+        await PublishAsync(25);
+        Assert.Equal("progress", Assert.Single((await ReadAsync(socket, "update")).GetProperty("data").EnumerateObject()).Name);
+
+        var replacement = desk with { Id = Guid.NewGuid() };
+        Poll([replacement], (_, _) => Task.FromResult<ProgressReading?>(new(DateTime.UtcNow, 10, 1, 10, null)), limit.Token);
+        await hub.DrainAsync();
+        for (int i = 0; i < 2; i++)
+        {
+            var removed = await ReadAsync(socket, "snapshot");
+            Assert.Equal(desk.Id, removed.GetProperty("printerId").GetGuid());
+            Assert.Empty(removed.GetProperty("data").EnumerateObject());
+        }
+        foreach (string expected in new[] { "unknown", "online" })
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                var added = await ReadAsync(socket, "snapshot");
+                Assert.Equal(replacement.Id, added.GetProperty("printerId").GetGuid());
+                Assert.Equal(expected, added.GetProperty("data").GetProperty("connection").GetProperty("state").GetString());
+            }
+        }
+    }
+
+    [Fact]
     public async Task A_stalled_outbound_queue_does_not_block_a_live_socket()
     {
         // Hold one subscriber's writer still instead of depending on OS TCP buffer sizes.
@@ -199,25 +238,29 @@ public sealed class EventSocketTests : IAsyncLifetime, IDisposable
     }
 
     [Fact]
-    public async Task Overflow_ends_a_blocked_socket_and_cancels_its_last_read_before_reconnect()
+    public async Task Overflow_ends_a_blocked_socket_without_cancelling_the_shared_read()
     {
         using var slow = await ConnectAsync("/blocked");
         await SubscribeAsync(slow, phone);
         await PublishAsync(30);
         await blocked.Task.WaitAsync(limit.Token);
         var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Poll([desk], async (_, token) =>
         {
             started.SetResult(token);
-            await Task.Delay(Timeout.Infinite, token);
-            return null;
+            await release.Task.WaitAsync(token);
+            return new(DateTime.UtcNow, 80, 6, 20, null);
         }, limit.Token);
         var reading = await started.Task.WaitAsync(limit.Token);
 
         // Hold the snapshot write, then fill all 64 pending slots with command errors.
         for (int i = 0; i < 65; i++) await SendAsync(slow, "{}");
+        await Assert.ThrowsAnyAsync<WebSocketException>(async () =>
+            await slow.ReceiveAsync(new byte[256].AsMemory(), limit.Token));
+        Assert.False(reading.IsCancellationRequested);
+        release.SetResult();
         await hub.DrainAsync().WaitAsync(TimeSpan.FromSeconds(5), limit.Token);
-        Assert.True(reading.IsCancellationRequested);
         using var replacement = await ConnectAsync();
         await SubscribeAsync(replacement, phone);
         await PublishAsync(80);
@@ -343,6 +386,11 @@ public sealed class EventSocketTests : IAsyncLifetime, IDisposable
         CancellationToken token)
     {
         printers = current;
-        hub.Poll(read, token);
+        clock.Advance(2);
+        hub.Poll(async (p, ct) =>
+        {
+            var value = await read(p, ct);
+            return value is null ? ProbeResult.Failed(Faber.Sdk.ProbeFailure.Transport) : new(value, null);
+        }, token);
     }
 }

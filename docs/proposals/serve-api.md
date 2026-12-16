@@ -1,6 +1,6 @@
 # Faber 0.3.x · 只读 HTTP API 与后续提案
 
-0.3.0 开发版已实现配对和三个打印机查询接口，尚未发布。0.3.1 开发版增加主题发现与 WebSocket 打印进度订阅，尚未发布。各小版本的功能范围、验收标准和真机验证进度见[常驻服务与打印机状态同步](../versions/0.3.x-serve.md)。[项目路线图](../../ROADMAP.md#v03) · [当前 CLI 用法](../../README.md)
+0.3.0 开发版已实现配对和三个打印机查询接口，尚未发布。0.3.1 增加主题发现与 WebSocket 打印进度订阅。0.3.2 开发版增加连接查询与订阅，尚未发布。各小版本的功能范围、验收标准和真机验证进度见[常驻服务与打印机状态同步](../versions/0.3.x-serve.md)。[项目路线图](../../ROADMAP.md#v03) · [当前 CLI 用法](../../README.md)
 
 ## 查询与订阅
 
@@ -44,6 +44,7 @@ faber serve --host 192.168.1.10 --port 8787       # 显式监听运行 Faber 的
 | `GET /printers` | `200`，`items` 为登记对象数组 | 含离线设备，支持 `?driver=bambu`。没有匹配项时返回 `{"items":[]}` |
 | `GET /printers/{id}` | `200`，单个登记对象 | 按登记 ID 读取资料 |
 | `GET /printers/{id}/status` | `200`，单个状态对象 | 读取本次 LAN 采样，响应带 `Cache-Control: no-store`，取不到新报告时返回错误 |
+| `GET /printers/{id}/connection` | `200`，单个连接对象 | 0.3.2 起返回监看结果，含未配置和离线设备。不会触发独立探测。[状态与错误](#连接异常) |
 | `GET /topics` | `200`，`items` 为主题对象数组 | 0.3.1 起提供主题目录，每项含 `topic`。加 `?printerId={id}` 查询指定设备支持的主题 |
 | `GET /events`（WebSocket Upgrade） | `101` 后在连接内认证 | 0.3.1 起提供状态同步入口，每条连接可建立多个订阅 |
 
@@ -89,10 +90,10 @@ Authorization: Bearer CLIENT_TOKEN
 
 ## 主题目录
 
-以下是 0.3.1 对 `GET /api/v1/topics?printerId=bb646f75-a8cf-4315-92f0-1cb8c933b8aa` 的示例响应。省略过滤参数时返回全局目录。当前只开放通用状态读数中的打印进度。过滤参数必须是唯一的登记 UUID，格式错误返回 400，未登记返回 404。表中后续主题仍为提案。
+以下是 0.3.2 对 `GET /api/v1/topics?printerId=bb646f75-a8cf-4315-92f0-1cb8c933b8aa` 的示例响应。省略过滤参数时返回全局目录。当前开放打印进度和连接状态。过滤参数必须是唯一的登记 UUID，格式错误返回 400，未登记返回 404。表中后续主题仍为提案。
 
 ```json
-{"items":[{"topic":"printer.progress"}]}
+{"items":[{"topic":"printer.progress"},{"topic":"printer.connection"}]}
 ```
 
 | 主题 | 快照中的键 | 内容与版本 |
@@ -128,11 +129,22 @@ Authorization: Bearer CLIENT_TOKEN
 
 **同一登记换机**　服务在轮询、用缓存建立订阅和发布采集结果时核对连接版本、驱动、路径、地址及设备标识。检测到切换后，已有读数的订阅先收到 `update` 将 `progress` 置为 `null`，新订阅不会收到旧机缓存。旧读取结束后才采集新目标，首份结果用 `snapshot` 发送，即使新旧进度相同。仅改别名不会重置进度。
 
-**0.3.1 采集与限制**　同一登记 ID 的全部订阅共享采集，每 2 秒检查一次，上一轮未结束时跳过。首次采样前等待结果，有缓存时先发最近观测。最后一份订阅释放后取消在途读取并清除缓存。HTTP 状态查询仍独立采样。未采到的短暂变化不会补发。
+**0.3.1 历史行为**　同一登记 ID 的全部订阅共享采集，每 2 秒检查一次，上一轮未结束时跳过。首次采样前等待结果，有缓存时先发最近观测。最后一份订阅释放后取消在途读取并清除缓存。HTTP 状态查询仍独立采样。未采到的短暂变化不会补发。
+
+**0.3.2 采集与恢复**　服务为每台登记设备维护一份连接状态及进度，零订阅时仍主动采样。每秒检查登记和到期探测。全局目录与单机目录都可发现两个主题。仅订阅进度时仍等待首次结果。同时订阅两个主题时，在首读完成前可先收到 `unknown` 与空进度。改名保留当前观测。连接参数或访问码变更会使旧样本失效，重新核实时连接变为 `unknown`。新订阅若已收到含 `unknown` 的快照，删除该登记时也会收到清除快照。服务重启后重新探测。[时间与身份边界](../versions/0.3.x-serve.md#v032)
 
 每条入站文本消息的 UTF-8 载荷合计最多 16 KiB，允许在达到上限后用空分片结束。`requestId` 和 `subId` 各为 1 至 128 个字符，每连接至多 32 个有效订阅。省略可选参数时直接移除该键，显式 `null` 无效。订阅参数错误返回 `invalid_request`，未知主题返回 `unknown_topic`。二进制、超长消息、发送超过 10 秒或待发送队列超过 64 帧时结束该连接。撤销授权同时中止该客户端的连接，其他授权继续有效。[双端操作示例](../versions/x2d-serve-acceptance.md#v031)
 
 ## 连接异常
+
+`GET /api/v1/printers/{id}/connection` 直接返回如 `{"state":"online","error":null}` 的对象。尚未核实为 `unknown`，初次缺配置为 `unconfigured`，新报告有效为 `online`。失联转为 `reconnecting`，持续 30 秒转为 `offline`。明确异常为 `error`。无法通信时不再展示旧进度。以下省略订阅确认帧，演示短断和恢复，第一次失败会立即重试。
+
+```jsonl
+{"op":"subscribe","requestId":"3","subId":"screen","topics":["printer.connection","printer.progress"],"printerIds":["bb646f75-a8cf-4315-92f0-1cb8c933b8aa"]}
+{"type":"snapshot","subId":"screen","printerId":"bb646f75-a8cf-4315-92f0-1cb8c933b8aa","data":{"connection":{"state":"online","error":null},"progress":{"observedAt":"2026-12-16T01:00:00Z","percent":30,"layer":6,"totalLayers":20,"remainingMinutes":10}}}
+{"type":"update","subId":"screen","printerId":"bb646f75-a8cf-4315-92f0-1cb8c933b8aa","data":{"connection":{"state":"reconnecting","error":null},"progress":null}}
+{"type":"snapshot","subId":"screen","printerId":"bb646f75-a8cf-4315-92f0-1cb8c933b8aa","data":{"connection":{"state":"online","error":null},"progress":{"observedAt":"2026-12-16T01:00:06Z","percent":30,"layer":6,"totalLayers":20,"remainingMinutes":10}}}
+```
 
 [0.3.2](../versions/0.3.x-serve.md#v032) 起，`connection.state` 为 `error` 时，`connection.error` 提供稳定的 `code` 和脱敏的 `message`。其余状态下 `error` 取 `null`。例如打印机拒绝登录时，可收到以下主题更新。
 
@@ -144,13 +156,13 @@ Authorization: Bearer CLIENT_TOKEN
   "data": {
     "connection": {
       "state": "error",
-      "error": {"code": "authenticationFailed", "message": "打印机拒绝登录，请核对 LAN 访问码。"}
+      "error": {"code": "authenticationFailed", "message": "打印机拒绝登录，请核对访问码或 API Key。"}
     }
   }
 }
 ```
 
-拟议错误码覆盖配置缺失或无效（`missingCredential`、`invalidConfiguration`）、登录或授权失败（`authenticationFailed`、`permissionDenied`）、证书校验失败（`certificateError`）、持续协议异常（`protocolError`）、驱动不可用（`driverUnavailable`）及原因未知（`unknown`）。首次登记仍待补齐必要资料的设备用 `unconfigured` 表示。
+错误码覆盖配置缺失或无效（`missingCredential`、`invalidConfiguration`）、登录或授权失败（`authenticationFailed`、`permissionDenied`）、证书校验失败（`certificateError`）、持续协议异常（`protocolError`）、驱动不可用（`driverUnavailable`）及原因未知（`unknown`）。首次登记仍待补齐必要资料的设备用 `unconfigured` 表示。本次运行已连通的设备丢失访问码则返回 `error` 和 `missingCredential`。客户端只按状态与错误码分支。
 
 <a id="camera-urls"></a>
 

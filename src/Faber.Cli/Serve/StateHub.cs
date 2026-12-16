@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading.Channels;
 using Faber.Registry;
+using Faber.Sdk;
 
 namespace Faber.Serve;
 
@@ -28,19 +29,33 @@ internal sealed record Frame(string Type, string? RequestId = null, string? SubI
 [JsonSerializable(typeof(TopicList))]
 internal sealed partial class EventJson : JsonSerializerContext;
 
-internal sealed class Subscription(string key, Guid[]? printerIds)
+internal sealed class Subscription(string key, Guid[]? printerIds, string[] topics)
 {
     // A target switch invalidates the shared sample, but clients still display the registration.
     private readonly HashSet<Guid> displayed = [];
 
-    internal bool Matches(Guid printer) => printerIds is null || printerIds.Contains(printer);
+    private readonly bool connection = topics.Contains(StateHub.ConnectionTopic, StringComparer.Ordinal);
+    private readonly bool progress = topics.Contains(StateHub.ProgressTopic, StringComparer.Ordinal);
 
-    internal void Publish(Subscriber client, string type, Guid printer, Dictionary<string, JsonElement?> data)
+    internal void Publish(Subscriber client, Guid printer, Feed feed, bool snapshot, bool connectionChanged, bool progressChanged)
     {
-        if (!Matches(printer)) return;
-        if (data.Count == 0 && !displayed.Remove(printer)) return;
-        if (client.Offer(new(type, SubId: key, PrinterId: printer, Data: data)) && type == "snapshot" && data.Count != 0)
+        if (printerIds is not null && !printerIds.Contains(printer)) return;
+        bool first = !displayed.Contains(printer);
+        // Progress-only clients still wait for the first attempt after a target change.
+        if (feed.Monitor.Current.State == "unknown" && !connection && first) return;
+        snapshot |= first;
+        Dictionary<string, JsonElement?> data = new(StringComparer.Ordinal);
+        if (connection && (snapshot || connectionChanged)) data["connection"] = feed.ConnectionData;
+        if (progress && (snapshot || progressChanged)) data["progress"] = feed.ProgressData;
+        if (data.Count == 0) return;
+        if (client.Offer(new(snapshot ? "snapshot" : "update", SubId: key, PrinterId: printer, Data: data)))
             displayed.Add(printer);
+    }
+
+    internal void Remove(Subscriber client, Guid printer)
+    {
+        if (displayed.Remove(printer))
+            client.Offer(new("snapshot", SubId: key, PrinterId: printer, Data: new(StringComparer.Ordinal)));
     }
 }
 
@@ -59,30 +74,30 @@ internal sealed class Subscriber
     }
 }
 
-// Only immutable values enter the hub. Enqueue snapshots and changes under the same lock.
+internal sealed class Feed(RegisteredPrinter printer)
+{
+    internal RegisteredPrinter Target { get; set; } = printer;
+    internal Task Worker { get; set; } = Task.CompletedTask;
+    internal CancellationTokenSource? Reading { get; set; }
+    internal ConnectionMonitor Monitor { get; set; } = new();
+    internal ConnectionReading Connection { get; set; } = ConnectionReading.Unknown;
+    internal JsonElement ConnectionData { get; set; } = JsonSerializer.SerializeToElement(ConnectionReading.Unknown, ApiJson.Default.ConnectionReading);
+    internal ProgressReading? Progress { get; set; }
+    internal JsonElement? ProgressData { get; set; }
+    internal bool Removed { get; set; }
+}
+
+// Serialize registry snapshots, cache reads and publication under the same lock.
 // Network I/O, driver calls and cancellation callbacks never run under that lock.
-internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered)
+internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered, TimeProvider clock)
 {
     internal const string ProgressTopic = "printer.progress";
+    internal const string ConnectionTopic = "printer.connection";
     private readonly Lock gate = new();
     private readonly Dictionary<Guid, Feed> feeds = [];
     private readonly HashSet<Subscriber> listeners = [];
-
-    private sealed class Feed(RegisteredPrinter printer)
-    {
-        internal RegisteredPrinter Target { get; set; } = printer;
-        internal Task Worker { get; set; } = Task.CompletedTask;
-        internal CancellationTokenSource? Reading { get; set; }
-        internal Dictionary<string, JsonElement?>? Data { get; set; }
-        internal ProgressReading? Progress { get; set; }
-
-        internal void Reset()
-        {
-            Data = null;
-            Progress = null;
-            _ = Reading?.CancelAsync();
-        }
-    }
+    private readonly long epoch = clock.GetTimestamp();
+    private TimeSpan Now => clock.GetElapsedTime(epoch);
 
     internal void Disconnect(Subscriber client)
     {
@@ -90,17 +105,6 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
         {
             listeners.Remove(client);
             client.Filters.Clear();
-            ReleaseUnused();
-        }
-    }
-
-    private bool Wanted(Guid id) => listeners.Any(c => c.Filters.Values.Any(f => f.Matches(id)));
-
-    private void ReleaseUnused()
-    {
-        foreach (var (id, feed) in feeds)
-        {
-            if (!Wanted(id)) feed.Reset();
         }
     }
 
@@ -117,7 +121,6 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
             if (command is { Op: "unsubscribe", Topics: null, PrinterIds: null } && client.Filters.Remove(key))
             {
                 if (client.Filters.Count == 0) listeners.Remove(client);
-                ReleaseUnused();
                 client.Offer(new("unsubscribed", id, key));
                 return;
             }
@@ -127,7 +130,7 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
                 Invalid(client, command);
                 return;
             }
-            if (command.Topics.Any(t => t != ProgressTopic))
+            if (command.Topics.Any(t => t is not (ProgressTopic or ConnectionTopic)))
             {
                 client.Offer(new("error", id, Code: "unknown_topic", Message: "未知主题。"));
                 return;
@@ -136,19 +139,30 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
             // A local connection edit may have happened since the previous poll.
             if (feeds.Count != 0) RefreshTargets();
             listeners.Add(client);
-            var subscription = new Subscription(key, command.PrinterIds);
+            var subscription = new Subscription(key, command.PrinterIds, command.Topics);
             client.Filters.Add(key, subscription);
             client.Offer(new("subscribed", id, key));
             foreach (var (printer, feed) in feeds)
-                if (feed.Data is not null) subscription.Publish(client, "snapshot", printer, feed.Data);
+                if (!feed.Removed) subscription.Publish(client, printer, feed, true, false, false);
         }
     }
 
     private static void Invalid(Subscriber client, Command? command) =>
         client.Offer(new("error", command?.RequestId is { Length: <= 128 } id ? id : null, Code: "invalid_request", Message: "订阅参数无效。"));
 
-    // Serialize registry snapshots with cache reads and publication. The registry
-    // atomically replaces a local file and never calls a driver when listing it.
+    internal ConnectionReading Connection(RegisteredPrinter printer)
+    {
+        lock (gate)
+        {
+            RefreshTargets();
+            return feeds.TryGetValue(printer.Id, out var feed) && !feed.Removed && Matches(feed.Target, printer)
+                ? feed.Connection : ConnectionReading.Unknown;
+        }
+    }
+
+    private static bool Matches(RegisteredPrinter a, RegisteredPrinter b) =>
+        a.HasSameConnection(b) && a.HasSavedAccessCode == b.HasSavedAccessCode;
+
     private IReadOnlyList<RegisteredPrinter> RefreshTargets()
     {
         IReadOnlyList<RegisteredPrinter> printers;
@@ -158,52 +172,66 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException)
         {
-            // Do not publish an unverifiable observation or claim a registration was removed.
-            foreach (var feed in feeds.Values) Invalidate(feed);
+            // The registry is unreadable. Do not claim a deletion or reuse unverifiable data.
+            foreach (var feed in feeds.Values)
+                if (!feed.Removed) Invalidate(feed, feed.Target);
             return [];
         }
 
         var current = printers.ToDictionary(p => p.Id);
         foreach (var (id, feed) in feeds)
         {
-            if (!current.TryGetValue(id, out var printer) || !Wanted(id))
+            if (!current.TryGetValue(id, out var printer))
             {
-                if (printer is null) Broadcast("snapshot", id, new(StringComparer.Ordinal));
-                feed.Reset();
-                if (feed.Worker.IsCompleted) feeds.Remove(id);
+                Remove(id, feed);
             }
-            else if (!feed.Target.HasSameConnection(printer))
+            else if (feed.Removed || !Matches(feed.Target, printer))
             {
-                Invalidate(feed);
-                feed.Target = printer;
+                Invalidate(feed, printer);
             }
         }
         return printers;
     }
 
-    private void Invalidate(Feed feed)
+    private void Remove(Guid id, Feed feed)
     {
-        if (feed.Progress is not null)
-            Broadcast("update", feed.Target.Id, new(StringComparer.Ordinal) { ["progress"] = null });
-        feed.Reset();
+        foreach (var client in listeners)
+            foreach (var subscription in client.Filters.Values)
+                subscription.Remove(client, id);
+        feed.Removed = true;
+        _ = feed.Reading?.CancelAsync();
+        if (feed.Worker.IsCompleted) feeds.Remove(id);
     }
 
-    // Retain the old worker until it exits, even if a cancelled driver ignores its token.
-    internal void Poll(Func<RegisteredPrinter, CancellationToken, Task<ProgressReading?>> read, CancellationToken token)
+    private void Invalidate(Feed feed, RegisteredPrinter printer)
+    {
+        _ = feed.Reading?.CancelAsync();
+        var old = feed.Target;
+        bool sameDevice = !feed.Removed && old.Driver == printer.Driver && old.Via == printer.Via
+            && (old.DeviceId is null || printer.DeviceId is null || old.DeviceId == printer.DeviceId)
+            && (old.Host == printer.Host || (old.DeviceId is not null && old.DeviceId == printer.DeviceId));
+        feed.Removed = false;
+        feed.Target = printer;
+        feed.Monitor = new(sameDevice && feed.Monitor.WasOnline);
+        Publish(feed, null);
+    }
+
+    // An outstanding read retains its slot even when the driver ignores cancellation.
+    internal void Poll(Func<RegisteredPrinter, CancellationToken, Task<ProbeResult>> read, CancellationToken token)
     {
         lock (gate)
         {
-            if (listeners.Count == 0 && feeds.Count == 0) return;
-            var printers = RefreshTargets();
-            foreach (var printer in printers)
+            foreach (var printer in RefreshTargets())
             {
-                if (!Wanted(printer.Id)) continue;
                 if (!feeds.TryGetValue(printer.Id, out var feed))
                 {
                     feed = new Feed(printer);
                     feeds.Add(printer.Id, feed);
+                    Publish(feed, null, initial: true);
                 }
-                if (!feed.Worker.IsCompleted) continue;
+                feed.Monitor.Tick(Now);
+                if (feed.Connection != feed.Monitor.Current) Publish(feed, null);
+                if (!feed.Worker.IsCompleted || Now < feed.Monitor.Next || token.IsCancellationRequested) continue;
                 var source = CancellationTokenSource.CreateLinkedTokenSource(token);
                 feed.Reading = source;
                 feed.Worker = Task.Run(() => ObserveAsync(feed, printer, read, source), CancellationToken.None);
@@ -217,46 +245,60 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
     }
 
     private async Task ObserveAsync(Feed feed, RegisteredPrinter printer,
-        Func<RegisteredPrinter, CancellationToken, Task<ProgressReading?>> read, CancellationTokenSource source)
+        Func<RegisteredPrinter, CancellationToken, Task<ProbeResult>> read, CancellationTokenSource source)
     {
-        ProgressReading? value = null;
         try
         {
-            source.Token.ThrowIfCancellationRequested();
-            value = await read(printer, source.Token);
+            while (!source.IsCancellationRequested)
+            {
+                var started = Now;
+                ProbeResult result;
+                try
+                {
+                    result = await read(printer, source.Token);
+                }
+                catch (Exception ex)
+                {
+                    // Never propagate plugin diagnostics. The monitor owns error text.
+                    result = ProbeResult.Failed(ex switch
+                    {
+                        MissingPrinterDriverException => ProbeFailure.DriverUnavailable,
+                        IOException or TimeoutException or OperationCanceledException => ProbeFailure.Transport,
+                        _ => ProbeFailure.Unknown
+                    });
+                }
+                lock (gate)
+                {
+                    if (!source.IsCancellationRequested) RefreshTargets();
+                    if (source.IsCancellationRequested || !Matches(feed.Target, printer)) return;
+                    bool retryNow = feed.Monitor.Record(result.Failure, started, Now);
+                    Publish(feed, result.Progress);
+                    if (!retryNow) return;
+                }
+            }
         }
-        catch (Exception)
+        finally
         {
-            // Diagnostics may contain credentials. Report unavailable progress only.
-        }
-        // Serialize the shared sample once, outside the subscription lock.
-        Dictionary<string, JsonElement?> data = new(StringComparer.Ordinal)
-        {
-            ["progress"] = value is null ? null : JsonSerializer.SerializeToElement(value, ApiJson.Default.ProgressReading)
-        };
-        lock (gate)
-        {
-            // Discard old reports even if a target switch precedes the next timer tick.
-            if (!source.IsCancellationRequested) RefreshTargets();
-            feed.Reading = null;
-            bool cancelled = source.IsCancellationRequested || !feed.Target.HasSameConnection(printer);
+            lock (gate) feed.Reading = null;
             source.Dispose();
-            if (cancelled) return;
-
-            var previous = feed.Progress;
-            bool snapshot = feed.Data is null || (previous is null && value is not null);
-            feed.Progress = value;
-            feed.Data = data;
-            if (!snapshot && (value?.SameValues(previous) ?? previous is null))
-                return;
-            Broadcast(snapshot ? "snapshot" : "update", printer.Id, data);
         }
     }
 
-    private void Broadcast(string type, Guid id, Dictionary<string, JsonElement?> data)
+    private void Publish(Feed feed, ProgressReading? progress, bool initial = false)
     {
+        var connection = feed.Monitor.Current;
+        bool connectionChanged = connection != feed.Connection;
+        bool progressChanged = !(progress?.SameValues(feed.Progress) ?? feed.Progress is null);
+        bool snapshot = initial || (feed.Connection.State == "unknown" && connectionChanged)
+            || (progress is not null && feed.Progress is null);
+        feed.Connection = connection;
+        feed.Progress = progress;
+        if (connectionChanged)
+            feed.ConnectionData = JsonSerializer.SerializeToElement(connection, ApiJson.Default.ConnectionReading);
+        feed.ProgressData = progress is null ? null : JsonSerializer.SerializeToElement(progress, ApiJson.Default.ProgressReading);
+        if (!snapshot && !connectionChanged && !progressChanged) return;
         foreach (var client in listeners)
             foreach (var subscription in client.Filters.Values)
-                subscription.Publish(client, type, id, data);
+                subscription.Publish(client, feed.Target.Id, feed, snapshot, connectionChanged, progressChanged);
     }
 }

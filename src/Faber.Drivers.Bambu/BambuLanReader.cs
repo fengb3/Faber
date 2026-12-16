@@ -10,6 +10,11 @@ using MQTTnet.Formatter;
 
 namespace Faber.Drivers.Bambu;
 
+internal sealed class MqttRequestException(ProbeFailure failure, string message) : IOException(message)
+{
+    internal ProbeFailure Failure { get; } = failure;
+}
+
 internal static class BambuLanReader
 {
     private static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(20);
@@ -147,7 +152,8 @@ internal static class BambuLanReader
             return Task.CompletedTask;
         };
 
-        await RequestReportAsync(client, options, deviceId, deadline);
+        if (await TryRequestReportAsync(client, options, deviceId, deadline) is { } failure)
+            throw failure;
         await received.Task.WaitAsync(deadline);
         if (Volatile.Read(ref latest) is null)
             throw new IOException("读取状态时打印机断开了连接。");
@@ -161,11 +167,11 @@ internal static class BambuLanReader
         IMqttClient client, MqttClientOptions options, string deviceId, CancellationToken cancellationToken)
     {
         if (await TryRequestReportAsync(client, options, deviceId, cancellationToken) is { } error)
-            throw new IOException(error);
+            throw new IOException(error.Message);
     }
 
     // Only return local diagnostics. Callers must never print MQTT or TLS exception text.
-    internal static async Task<string?> TryRequestReportAsync(
+    internal static async Task<MqttRequestException?> TryRequestReportAsync(
         IMqttClient client, MqttClientOptions options, string deviceId, CancellationToken cancellationToken)
     {
         try
@@ -174,27 +180,31 @@ internal static class BambuLanReader
         }
         catch (Exception ex) when (ex.GetBaseException() is AuthenticationException || ex is AuthenticationException)
         {
-            return "打印机 TLS 证书验证失败。请核对设备序列号、证书和系统时间。";
+            return new(ProbeFailure.Certificate, "打印机 TLS 证书验证失败。请核对设备序列号、证书和系统时间。");
         }
-        catch (Exception ex) when (ex is MqttCommunicationException or MqttProtocolViolationException or SocketException)
+        catch (MqttProtocolViolationException)
         {
-            return "无法通过局域网读取打印机状态。请检查设备地址与 MQTT 连接。";
+            return new(ProbeFailure.Protocol, "打印机 MQTT 响应无效。");
+        }
+        catch (Exception ex) when (ex is MqttCommunicationException or SocketException)
+        {
+            return new(ProbeFailure.Transport, "无法通过局域网读取打印机状态。请检查设备地址与 MQTT 连接。");
         }
     }
 
-    private static async Task<string?> ConnectAndRequestAsync(
+    private static async Task<MqttRequestException?> ConnectAndRequestAsync(
         IMqttClient client, MqttClientOptions options, string deviceId, CancellationToken cancellationToken)
     {
         var connection = await client.ConnectAsync(options, cancellationToken);
         if (connection.ResultCode is MqttClientConnectResultCode.BadUserNameOrPassword or MqttClientConnectResultCode.NotAuthorized)
-            return "打印机拒绝登录。请核对机身显示的局域网访问码。";
+            return new(ProbeFailure.Authentication, "打印机拒绝登录。请核对机身显示的局域网访问码。");
         if (connection.ResultCode != MqttClientConnectResultCode.Success)
-            return "打印机拒绝了 MQTT 连接。请检查设备的局域网设置。";
+            return new(ProbeFailure.Transport, "打印机拒绝了 MQTT 连接。请检查设备的局域网设置。");
 
         var subscription = new MqttClientSubscribeOptionsBuilder().WithTopicFilter($"device/{deviceId}/report").Build();
         var acknowledgement = await client.SubscribeAsync(subscription, cancellationToken);
         if (acknowledgement.Items.Count != 1 || acknowledgement.Items.First().ResultCode != MqttClientSubscribeResultCode.GrantedQoS0)
-            return "打印机拒绝了状态订阅。请核对设备序列号与局域网权限。";
+            return new(ProbeFailure.Permission, "打印机拒绝了状态订阅。请核对设备序列号与局域网权限。");
 
         await RequestFullReportAsync(client, deviceId, cancellationToken);
         return null;

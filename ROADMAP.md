@@ -50,7 +50,7 @@
 
 ## 0.3.x · 常驻服务与打印机状态同步
 
-[#13](https://github.com/fengb3/Faber/pull/13) 已合并本系列和 [0.4.x](#v04) 的规划。0.3.0 实现单次查询。0.3.1 开发版支持按主题订阅，重连从最新快照开始。[系列规划与验收](docs/versions/0.3.x-serve.md) · [HTTP API 与后续提案](docs/proposals/serve-api.md)
+[#13](https://github.com/fengb3/Faber/pull/13) 已合并本系列和 [0.4.x](#v04) 的规划。0.3.0 实现单次查询。0.3.1 支持按主题订阅。0.3.2 开发版持续监看所有登记设备，恢复连接后发送新快照。[系列规划与验收](docs/versions/0.3.x-serve.md) · [HTTP API 与后续提案](docs/proposals/serve-api.md)
 
 ### 0.3.0 · 常驻服务与只读 HTTP API
 
@@ -62,7 +62,7 @@
 
 ### 0.3.2 · 打印机连接管理
 
-持续监看所有已登记的打印机，区分未配置、重连中、离线和连接异常。[状态与恢复条件](docs/versions/0.3.x-serve.md#v032)
+开发版已实现，未发布，待 [X2D 断线恢复验收](docs/versions/x2d-serve-acceptance.md#v032)。可查询或订阅全部登记设备的连接状态，失联后清除过期进度。[状态与恢复条件](docs/versions/0.3.x-serve.md#v032)
 
 ### 0.3.3 · 打印任务状态
 

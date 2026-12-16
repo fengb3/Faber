@@ -19,6 +19,7 @@ internal static partial class PluginServices
         services.AddScoped(sp => new BambuControlDriver(sp.GetRequiredService<ICurrentPrinter>()));
         services.AddScoped(sp => new BambuWatch(sp.GetRequiredService<ICurrentPrinter>()));
         services.AddScoped(sp => new BambuCameraDriver(sp.GetRequiredService<ICurrentPrinter>()));
+        services.ExportScoped<IPrinterProbeDriver>(sp => sp.GetRequiredService<BambuLanDriver>(), key: BambuLanDriver.DriverKey);
         services.ExportScoped<IPrinterDriver>(
             sp => sp.GetRequiredService<BambuLanDriver>(), key: BambuLanDriver.DriverKey);
         services.ExportScoped<IPrinterControlDriver>(
