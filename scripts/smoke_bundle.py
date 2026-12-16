@@ -6,11 +6,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import select
 import shutil
+import socketserver
 import socket
 import subprocess
 import tempfile
 import threading
+import time
 from urllib.parse import parse_qsl, urlsplit
 
 
@@ -57,6 +60,165 @@ class Moonraker(BaseHTTPRequestHandler):
 
     def log_message(self, *_):
         pass
+
+
+class HeartbeatRelay(socketserver.StreamRequestHandler):
+    """Drop only unsolicited empty client Pongs so they cannot reset Kestrel's idle timer."""
+    rbufsize = 0
+
+    def handle(self):
+        with socket.create_connection(("127.0.0.1", self.server.service_port), timeout=15) as upstream:
+            first = self.rfile.readline(4096)
+            upstream.sendall(first)
+            events = first.startswith(b"GET /api/v1/events ")
+            while True:
+                header = self.rfile.readline(4096)
+                if not header:
+                    return
+                upstream.sendall(header)
+                if header == b"\r\n":
+                    break
+            try:
+                while True:
+                    ready, _, _ = select.select([upstream, self.connection], [], [], 75)
+                    if not ready:
+                        return
+                    for source in ready:
+                        if events and source is self.connection:
+                            self.forward_frame(upstream)
+                        else:
+                            data = source.recv(16384)
+                            if not data:
+                                return
+                            (upstream if source is self.connection else self.connection).sendall(data)
+            except ConnectionError:
+                pass  # Disconnect and revocation are part of this exercise.
+
+    def forward_frame(self, upstream):
+        header = self.read_exact(2)
+        size = header[1] & 127
+        assert header[1] & 128 and size < 127
+        if size == 126:
+            extra = self.read_exact(2)
+            size = int.from_bytes(extra, "big")
+            header += extra
+        assert size <= 16384
+        body = self.read_exact(size + 4)
+        if header[0] == 0x8a:
+            if not size:
+                return
+            self.server.pong.set()
+        upstream.sendall(header + body)
+
+    def read_exact(self, size):
+        result = bytearray()
+        while len(result) < size:
+            part = self.rfile.read(size - len(result))
+            if not part:
+                raise ConnectionResetError()
+            result.extend(part)
+        return result
+
+
+def check_events(port, env, manage, desk, server):
+    """Exercise the X2D acceptance client against two loopback grants when PowerShell is available."""
+    if not shutil.which("pwsh"):
+        return
+    args = ["pwsh", "-NoProfile", "-File", Path(__file__).with_name("serve-check.ps1"),
+            "-Server", f"http://127.0.0.1:{port}", "-PrinterId", desk["id"]]
+
+    def send(process, line):
+        process.stdin.write(line + "\n")
+        process.stdin.flush()
+
+    def receive(process, expected):
+        line = reader.submit(process.stdout.readline).result(timeout=15).strip()
+        assert "smoke-key" not in line
+        if expected in ("snapshot", "update"):
+            event = json.loads(line)
+            assert event["type"] == expected
+            return event["progress"]
+        assert line == expected
+
+    def start(process, name):
+        send(process, manage("pair", "--client-name", name)["code"])
+        receive(process, "ready")
+        receive(process, "subscribed")
+        assert receive(process, "snapshot")["percent"] == 70
+
+    def exercise(a, b, relay):
+        start(a, "events-a")
+        start(b, "events-b")
+        # The production service sends Ping after 30 s and requires a reply in 10 s.
+        started = time.monotonic()
+        assert relay.pong.wait(timeout=45), "No solicited Pong while waiting for input"
+        time.sleep(max(0, 46 - (time.monotonic() - started)))
+        server.progress = 0.75
+        send(a, "n")
+        send(b, "n")
+        progress = receive(a, "update")
+        assert progress["percent"] == 75 and receive(b, "update") == progress
+        send(a, "u")
+        receive(a, "unsubscribed")
+        server.progress = 0.8
+        send(b, "n")
+        assert receive(b, "update")["percent"] == 80
+        send(a, "s")
+        receive(a, "subscribed")
+        assert receive(a, "snapshot")["percent"] == 80
+        # Leave an unread update in A's old inbox. It must not survive reconnect.
+        server.progress = 0.82
+        send(b, "n")
+        assert receive(b, "update")["percent"] == 82
+        send(a, "d")
+        server.progress = 0.85
+        send(b, "n")
+        assert receive(b, "update")["percent"] == 85
+        send(a, "r")
+        receive(a, "ready")
+        receive(a, "subscribed")
+        assert receive(a, "snapshot")["percent"] == 85
+        # A rejected report invalidates progress. A recovery snapshot alone cannot
+        # satisfy 'n': both clients must keep waiting for the next actual update.
+        server.filename = "smoke-key.gcode"
+        for process in (a, b):
+            send(process, "n")
+            assert receive(process, "update") is None
+        del server.filename
+        for process in (a, b):
+            send(process, "n")
+            assert receive(process, "snapshot")["percent"] == 85
+        server.progress = 0.88
+        for process in (a, b):
+            assert receive(process, "update")["percent"] == 88
+        client = next(c for c in manage("clients") if c["clientName"] == "events-a")
+        assert manage("revoke", "--client-id", client["clientId"])["revoked"]
+        assert a.wait(timeout=10) == 1
+        error = a.stderr.read()
+        assert "验收中断" in error and "smoke-key" not in error
+        server.progress = 0.9
+        send(b, "n")
+        assert receive(b, "update")["percent"] == 90
+        send(b, "q")
+        assert b.wait(timeout=10) == 0
+        print("WebSocket solicited Pong, idle input, recovery, resubscription and revocation passed.")
+
+    options = dict(env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8")
+    with socketserver.ThreadingTCPServer(("127.0.0.1", 0), HeartbeatRelay) as relay, ThreadPoolExecutor(1) as reader:
+        relay.service_port = port
+        relay.pong = threading.Event()
+        relay.daemon_threads = True
+        threading.Thread(target=relay.serve_forever, daemon=True).start()
+        relayed = args.copy()
+        relayed[relayed.index("-Server") + 1] = f"http://127.0.0.1:{relay.server_address[1]}"
+        with subprocess.Popen(relayed, stderr=subprocess.PIPE, **options) as a, subprocess.Popen(args, **options) as b:
+            try:
+                exercise(a, b, relay)
+            finally:
+                for process in (a, b):
+                    if process.poll() is None:
+                        process.kill()
+                relay.shutdown()
 
 
 def check_service(cli, env, run, desk, server):
@@ -140,7 +302,13 @@ def check_service(cli, env, run, desk, server):
         assert request("printers/00000000-0000-0000-0000-000000000000", a,
                        expected=404)["error"]["code"] == "printer_not_found"
         request("printers", a, method="POST", expected=404)
-        request("events", a, expected=404)
+        request("events", a, expected=400)
+        request("topics", expected=401)
+        request("topics", a, method="POST", expected=404)
+        request("topics?printerId=bad", a, expected=400)
+        request("topics?printerId=00000000-0000-0000-0000-000000000000", a, expected=404)
+        assert request("topics", a) == request("topics?printerId=" + desk["id"], a) == {
+            "items": [{"topic": "printer.progress"}]}
         request(printer + "/status", expected=401)
         for percent in (40, 70):
             server.progress = percent / 100
@@ -177,6 +345,7 @@ def check_service(cli, env, run, desk, server):
         assert request(printer, a, expected=401)["error"]["code"] == "unauthorized"
         assert request(printer + "/status", b)["progressPercent"] == 70
         assert manage("clients") == clients[1:]
+        check_events(port, env, manage, desk, server)
         server.shutdown()
         server.server_close()
         assert request("printers", b)["items"] == [desk]
