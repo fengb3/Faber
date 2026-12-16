@@ -15,7 +15,7 @@
     <RepositoryUrl>https://github.com/fengb3/Faber</RepositoryUrl>
     <Copyright>Copyright (c) 2026 Bohan Feng</Copyright>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <Version>0.3.1</Version>
+    <Version>0.3.2</Version>
     <Description>登记 3D 打印机，通过局域网查询拓竹和 Klipper 打印状态。</Description>
     <SuperCliInstallSkill>false</SuperCliInstallSkill>
   </PropertyGroup>

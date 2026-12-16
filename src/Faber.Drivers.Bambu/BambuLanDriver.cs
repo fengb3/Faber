@@ -6,7 +6,7 @@ using Faber.Sdk;
 
 namespace Faber.Drivers.Bambu;
 
-public sealed class BambuLanDriver : IPrinterDriver
+public sealed class BambuLanDriver : IPrinterDriver, IPrinterProbeDriver
 {
     public const string DriverKey = "bambu/lan";
     private readonly ICurrentPrinter current;
@@ -38,6 +38,22 @@ public sealed class BambuLanDriver : IPrinterDriver
         if (connection.DeviceId is { } deviceId && (deviceId.Length == 0 || !deviceId.All(char.IsAsciiLetterOrDigit)))
             return new("--device-id 需要打印机序列号，仅接受英文字母和数字。", null);
         return new(null, null);
+    }
+
+    public async Task<PrinterProbe> ProbeAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            return new(await ReadAsync(new(["status"]), cancellationToken), null);
+        }
+        catch (MqttRequestException ex)
+        {
+            return new(null, ex.Failure);
+        }
+        catch (Exception ex) when (ex is IOException or TimeoutException)
+        {
+            return new(null, ProbeFailure.Transport);
+        }
     }
 
     public Task<PrinterObservation> ReadAsync(PrinterReadRequest request, CancellationToken cancellationToken)

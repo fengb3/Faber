@@ -16,6 +16,7 @@ internal sealed class BoundPrinter(IServiceProvider provider, PrinterDriverRegis
     public IPrinterJobObjectDriver? Objects => provider.GetKeyedService<IPrinterJobObjectDriver>(key);
     public IPrinterControlDriver? Control => provider.GetKeyedService<IPrinterControlDriver>(key);
     public CurrentPrinter Current => provider.GetRequiredService<CurrentPrinter>();
+    public IPrinterProbeDriver? Probe => provider.GetKeyedService<IPrinterProbeDriver>(key);
     public IPrinterWatchDriver? Watch => provider.GetKeyedService<IPrinterWatchDriver>(key);
     public IPrinterCameraDriver? Camera => provider.GetKeyedService<IPrinterCameraDriver>(key);
     public bool HasCameraStream => provider.GetRequiredService<IServiceProviderIsKeyedService>()
@@ -25,8 +26,14 @@ internal sealed class BoundPrinter(IServiceProvider provider, PrinterDriverRegis
 
 internal sealed class PrinterSession(Func<PluginServiceScope> createScope)
 {
-    public async Task<T> RunAsync<T>(RegisteredPrinter printer, Func<BoundPrinter, CancellationToken, Task<T>> operation,
-        CancellationToken token)
+    public Task<T> RunAsync<T>(RegisteredPrinter printer, Func<BoundPrinter, CancellationToken, Task<T>> operation,
+        CancellationToken token) => RunCoreAsync(printer, operation, savedOnly: false, token);
+
+    internal Task<T> RunServiceAsync<T>(RegisteredPrinter printer, Func<BoundPrinter, CancellationToken, Task<T>> operation,
+        CancellationToken token) => RunCoreAsync(printer, operation, savedOnly: true, token);
+
+    private async Task<T> RunCoreAsync<T>(RegisteredPrinter printer, Func<BoundPrinter, CancellationToken, Task<T>> operation,
+        bool savedOnly, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var scope = createScope();
@@ -34,7 +41,7 @@ internal sealed class PrinterSession(Func<PluginServiceScope> createScope)
         bool cleanupFailed = false;
         try
         {
-            result = InvokeAsync(scope.ServiceProvider, printer, operation, token);
+            result = InvokeAsync(scope.ServiceProvider, printer, operation, savedOnly, token);
             // Finish the operation before disposal. Keep cancellation and command errors ahead of cleanup errors.
             await ((Task)result).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
@@ -58,11 +65,11 @@ internal sealed class PrinterSession(Func<PluginServiceScope> createScope)
 
     [SuppressMessage("Usage", "MA0054", Justification = "Raw plugin exceptions can contain issued credentials, including inside nested diagnostics.")]
     private static async Task<T> InvokeAsync<T>(IServiceProvider provider, RegisteredPrinter printer,
-        Func<BoundPrinter, CancellationToken, Task<T>> operation, CancellationToken token)
+        Func<BoundPrinter, CancellationToken, Task<T>> operation, bool savedOnly, CancellationToken token)
     {
         using var call = PluginApplicationSession.EnterLocalCommand(provider);
         var current = provider.GetRequiredService<CurrentPrinter>();
-        current.Bind(printer);
+        current.Bind(printer, savedOnly: savedOnly);
         try
         {
             var registration = provider.GetRequiredService<PrinterDrivers>().Resolve(printer.Driver, printer.Via);

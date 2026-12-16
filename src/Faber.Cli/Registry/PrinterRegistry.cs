@@ -19,6 +19,9 @@ internal sealed record RegisteredPrinter(Guid Id, string Name, string Driver, st
     [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     internal Guid ConnectionRevision { get; init; }
 
+    internal bool MatchesObservation(RegisteredPrinter other) =>
+        HasSameConnection(other) && HasSavedAccessCode == other.HasSavedAccessCode;
+
     internal bool HasSameConnection(RegisteredPrinter other) =>
         Id == other.Id && ConnectionRevision == other.ConnectionRevision
         && string.Equals(Driver, other.Driver, StringComparison.OrdinalIgnoreCase)
@@ -101,13 +104,12 @@ internal sealed partial class PrinterRegistry
         return WithLock(printers =>
         {
             var current = FindUnchangedConnection(printers, printer);
-            if (current.HasSavedAccessCode)
+            // Rotate the generation even when the saved flag stays true. Never persist a hash of the code.
+            var updated = current with
             {
-                credentials.Write(current.Id, accessCode);
-                return current;
-            }
-
-            var updated = current with { HasSavedAccessCode = true };
+                HasSavedAccessCode = true,
+                ConnectionRevision = current.HasSavedAccessCode ? Guid.NewGuid() : current.ConnectionRevision
+            };
             printers[printers.IndexOf(current)] = updated;
             Save(printers, updated.Id, accessCode);
             return updated;
@@ -149,7 +151,7 @@ internal sealed partial class PrinterRegistry
                 HasSavedAccessCode = current.HasSavedAccessCode && !identityChanged,
                 Association = identityChanged ? null : current.Association,
                 Defaults = identityChanged ? null : current.Defaults,
-                ConnectionRevision = identityChanged ? Guid.NewGuid() : current.ConnectionRevision
+                ConnectionRevision = Guid.NewGuid()
             };
             printers[printers.IndexOf(current)] = updated;
             Save(printers, current.HasSavedAccessCode && identityChanged ? current.Id : null);

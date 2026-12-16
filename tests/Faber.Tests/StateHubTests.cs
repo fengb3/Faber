@@ -8,13 +8,14 @@ public sealed class StateHubTests
 {
     private readonly RegisteredPrinter desk = new(Guid.NewGuid(), "desk", "moonraker", "lan", "127.0.0.1", null);
     private readonly RegisteredPrinter other = new(Guid.NewGuid(), "other", "moonraker", "lan", "127.0.0.1", null);
+    private readonly TestClock clock = new();
     private readonly StateHub hub;
     private RegisteredPrinter[] printers = [];
     private readonly Subscriber first = new();
     private readonly Subscriber second = new();
     private readonly ProgressReading initial = new(DateTime.UnixEpoch, 30, 6, 20, 10);
 
-    public StateHubTests() => hub = new(() => printers);
+    public StateHubTests() => hub = new(() => printers, clock);
 
     [Fact]
     public async Task Subscription_during_shared_read_starts_with_cached_snapshot_and_preserves_order()
@@ -29,9 +30,9 @@ public sealed class StateHubTests
             Interlocked.Increment(ref calls);
             return pending.Task.WaitAsync(token);
         }
-        Poll([desk, other], Read, CancellationToken.None);
+        Poll([desk], Read, CancellationToken.None);
         Subscribe(second);
-        Poll([desk, other], Read, CancellationToken.None);
+        Poll([desk], Read, CancellationToken.None);
         pending.SetResult(initial with { Percent = 31, Layer = null });
         await hub.DrainAsync();
         Assert.Equal(1, calls);
@@ -64,6 +65,7 @@ public sealed class StateHubTests
         Assert.Null(Next(first).Data!["progress"]);
         await SampleAsync(null);
         Assert.False(first.Queue.Reader.TryPeek(out _));
+        clock.Advance(30);
         await SampleAsync(initial);
         Assert.Equal("snapshot", Next(first).Type);
     }
@@ -105,7 +107,7 @@ public sealed class StateHubTests
         printers = [desk with { ConnectionRevision = Guid.NewGuid() }];
         if (blockFirstRead)
         {
-            hub.Poll((_, token) =>
+            Poll(printers, (_, token) =>
             {
                 started.SetResult(token);
                 return late.Task;
@@ -204,7 +206,7 @@ public sealed class StateHubTests
     }
 
     [Fact]
-    public async Task Last_disconnect_cancels_collection_and_late_result_cannot_reach_replacement()
+    public async Task Last_disconnect_keeps_collection_and_replacement_sees_fresh_cache()
     {
         Subscribe(first);
         var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -216,11 +218,11 @@ public sealed class StateHubTests
         }, CancellationToken.None);
         var cancellation = await started.Task.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
         hub.Disconnect(first);
-        Assert.True(cancellation.IsCancellationRequested);
-        Subscribe(second);
+        Assert.False(cancellation.IsCancellationRequested);
         finish.SetResult(initial);
         await hub.DrainAsync();
         await SampleAsync(initial with { Percent = 65 });
+        Subscribe(second);
         var snapshot = Next(second);
         Assert.Equal("snapshot", snapshot.Type);
         Assert.Equal(65, Progress(snapshot).GetProperty("percent").GetInt32());
@@ -276,7 +278,7 @@ public sealed class StateHubTests
         }
         Poll([replacement], Read, CancellationToken.None);
         await hub.DrainAsync();
-        Assert.Equal(1, reads);
+        Assert.Equal(2, reads);
     }
 
     [Theory]
@@ -297,7 +299,7 @@ public sealed class StateHubTests
         Assert.Null(Next(first).Data!["progress"]);
         Assert.False(first.Queue.Reader.TryPeek(out _));
         Assert.False(second.Queue.Reader.TryPeek(out _));
-        hub.Poll((_, _) => Task.FromResult<ProgressReading?>(initial), CancellationToken.None);
+        Poll(printers, (_, _) => Task.FromResult<ProgressReading?>(initial), CancellationToken.None);
         await hub.DrainAsync();
         Assert.Equal("snapshot", Next(first).Type);
         Assert.Equal("snapshot", Next(second).Type);
@@ -375,6 +377,11 @@ public sealed class StateHubTests
         CancellationToken token)
     {
         printers = current;
-        hub.Poll(read, token);
+        clock.Advance(2);
+        hub.Poll(async (p, ct) =>
+        {
+            var value = await read(p, ct);
+            return value is null ? ProbeResult.Failed(Faber.Sdk.ProbeFailure.Transport) : new(value, null);
+        }, token);
     }
 }

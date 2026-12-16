@@ -47,9 +47,10 @@ public sealed class BrokerReaderTests
         X509Certificate2Collection trustedRoots = [wrongSerial ? printer.Root : unrelatedRoot];
         using var deadline = new CancellationTokenSource(TestLimit);
 
-        var error = await Assert.ThrowsAsync<IOException>(() =>
+        var error = await Assert.ThrowsAsync<MqttRequestException>(() =>
             BambuLanReader.ReadAsync("127.0.0.1", DeviceId, AccessCode, printer.Port, trustedRoots, deadline.Token));
 
+        Assert.Equal(Faber.Sdk.ProbeFailure.Certificate, error.Failure);
         Assert.False(printer.ReceivedConnect);
         Assert.Contains("证书", error.Message);
         Assert.DoesNotContain(AccessCode, error.ToString());
@@ -62,13 +63,14 @@ public sealed class BrokerReaderTests
         const string wrongCode = "bad-code";
         using var deadline = new CancellationTokenSource(TestLimit);
 
-        var error = await Assert.ThrowsAsync<IOException>(() =>
+        var error = await Assert.ThrowsAsync<MqttRequestException>(() =>
             BambuLanReader.ReadObservationAsync("127.0.0.1", DeviceId, wrongCode, printer.Port, [printer.Root],
                 ["errors"], deadline.Token));
 
         Assert.True(printer.ReceivedConnect);
         Assert.False(printer.Subscription.Task.IsCompleted);
         Assert.False(printer.Request.Task.IsCompleted);
+        Assert.Equal(Faber.Sdk.ProbeFailure.Authentication, error.Failure);
         Assert.Contains("访问码", error.Message);
         AssertRedacted(error, wrongCode);
     }

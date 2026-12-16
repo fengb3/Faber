@@ -224,7 +224,8 @@ public sealed class PrinterRegistryTests : IDisposable
         Open().Rename("工作台", "Bench");
         Assert.Throws<InvalidOperationException>(() => Open().Get("工作台"));
         var moved = Open().SetConnection("BENCH", "lan", "::1", null);
-        Assert.Equal(original with { Name = "Bench", Host = "::1" }, moved);
+        Assert.NotEqual(original.ConnectionRevision, moved.ConnectionRevision);
+        Assert.Equal(original with { Name = "Bench", Host = "::1", ConnectionRevision = moved.ConnectionRevision }, moved);
         Assert.Equal(moved, Assert.Single(Open().List("bambu")));
 
         var updated = Open().SetConnection("bench", "lan", "192.168.1.20", "XYZ123");

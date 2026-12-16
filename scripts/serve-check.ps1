@@ -1,7 +1,8 @@
 #requires -Version 7.4
 param(
     [Parameter(Mandatory)][guid]$PrinterId,
-    [uri]$Server = 'http://127.0.0.1:8787'
+    [uri]$Server = 'http://127.0.0.1:8787',
+    [switch]$Connection
 )
 $ErrorActionPreference = 'Stop'
 if ($Server.Scheme -ne 'http' -or $Server.UserInfo -or $Server.Query -or $Server.Fragment -or $Server.AbsolutePath -ne '/') {
@@ -99,8 +100,11 @@ function Receive-EventFrame([string]$Expected, [string]$RequestId) {
             $frame = $inbox.Read($limit.Token) | ConvertFrom-Json -AsHashtable
             if ($frame.type -cin 'snapshot', 'update') {
                 if ($frame.printerId -ne $PrinterId.ToString() -or $frame.subId -cne 'screen') { throw '订阅不匹配' }
-                [Console]::WriteLine((@{type=$frame.type; progress=$frame.data.progress} | ConvertTo-Json -Compress))
-                if ($frame.type -ceq $Expected) { return }
+                $outputFrame = @{type=$frame.type}
+                if ($frame.data.Contains('progress')) { $outputFrame.progress = $frame.data.progress }
+                if ($Connection -and $frame.data.Contains('connection')) { $outputFrame.connection = $frame.data.connection }
+                [Console]::WriteLine(($outputFrame | ConvertTo-Json -Depth 5 -Compress))
+                if ($Expected -eq 'frame' -or $frame.type -ceq $Expected) { return }
                 # Print recovery snapshots, but n must still observe a real update.
                 if ($Expected -in 'update', 'unsubscribed') { continue }
                 throw '数据顺序不匹配'
@@ -119,7 +123,9 @@ function Receive-EventFrame([string]$Expected, [string]$RequestId) {
 
 function Start-ProgressSubscription {
     $request = (++$script:sequence).ToString()
-    Send-EventCommand @{op='subscribe'; requestId=$request; subId='screen'; topics=@('printer.progress'); printerIds=@($PrinterId.ToString())}
+    $selected = @('printer.progress')
+    if ($Connection) { $selected += 'printer.connection' }
+    Send-EventCommand @{op='subscribe'; requestId=$request; subId='screen'; topics=$selected; printerIds=@($PrinterId.ToString())}
     Receive-EventFrame 'subscribed' $request
     Receive-EventFrame 'snapshot'
 }
@@ -136,6 +142,7 @@ try {
     $headers = @{Authorization="Bearer $($grant.accessToken)"}
     $topics = Invoke-RestMethod "$api/topics?printerId=$PrinterId" -Headers $headers @options
     if ('printer.progress' -notin $topics.items.topic) { throw '缺少进度主题' }
+    if ($Connection -and 'printer.connection' -notin $topics.items.topic) { throw '缺少连接主题' }
     $action = 'r'
     while ($true) {
         switch ($action) {
@@ -153,6 +160,11 @@ try {
                 Start-ProgressSubscription
             }
             'n' { Receive-EventFrame 'update' }
+            'f' { Receive-EventFrame 'frame' }
+            'h' {
+                $reading = Invoke-RestMethod "$api/printers/$PrinterId/connection" -Headers $headers @options
+                [Console]::WriteLine(($reading | ConvertTo-Json -Depth 4 -Compress))
+            }
             'u' {
                 $request = (++$sequence).ToString()
                 Send-EventCommand @{op='unsubscribe'; requestId=$request; subId='screen'}
@@ -162,7 +174,7 @@ try {
             'd' { Close-EventConnection }
             'q' { return }
         }
-        if (-not $inputPipe) { [Console]::Write('n 下一次更新 / u 取消 / s 订阅 / d 断开 / r 重连订阅 / q 退出 > ') }
+        if (-not $inputPipe) { [Console]::Write('f 下一帧 / h 连接查询 / n 下一次更新 / u 取消 / s 订阅 / d 断开 / r 重连订阅 / q 退出 > ') }
         $action = if ($inbox) { $inbox.ReadAction() } else { [Console]::ReadLine() }
         if ($null -eq $action) { return }
     }
