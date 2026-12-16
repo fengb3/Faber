@@ -36,6 +36,7 @@ internal sealed partial class ApiJson : JsonSerializerContext;
 
 internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession session, ClientGrants grants, CancellationToken stopping)
 {
+    private readonly CameraHttp cameras = new(registry, session, stopping);
     private readonly StateHub hub = new(() => registry.List(), TimeProvider.System);
 
     internal async Task MonitorAsync(CancellationToken token)
@@ -105,7 +106,8 @@ internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession sessio
                 || (status.Job is not null && target.Current.ContainsCredential(
                     JsonSerializer.Serialize(status.Job, ComponentJson.Default.JobDetails))))
                 return ProbeResult.Failed(ProbeFailure.Protocol);
-            var parts = PartReadings.Project(probe.Observation, target.Current.ContainsCredential);
+            var observation = target.HasCameraStream ? probe.Observation : CameraPipeline.DisableUnavailableOperations(probe.Observation);
+            var parts = PartReadings.Project(observation, target.Current.ContainsCredential, printer.Id);
             var tracking = registry.Track(printer, status, probe.Observation.ObservedAt, monitor: true, token);
             return new ProbeResult(new(sample.ObservedAt, sample.ProgressPercent, sample.Layer,
                 sample.TotalLayers, sample.RemainingMinutes), null, new(status, tracking), alerts, parts);
@@ -209,6 +211,8 @@ internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession sessio
             ["", "api", "v1", "topics"] => TopicsAsync(context),
             ["", "api", "v1", "printers"] => ListAsync(context),
             ["", "api", "v1", "printers", var id] => PrinterAsync(context, id, null),
+            ["", "api", "v1", "printers", var id, "cameras", var name, "snapshot" or "live"] =>
+                cameras.ServeAsync(context, id, name, parts[^1]),
             ["", "api", "v1", "printers", var id, "status"] => PrinterAsync(context, id, "status"),
             ["", "api", "v1", "printers", var id, "connection"] => PrinterAsync(context, id, "connection"),
             _ => UnknownAsync(context)
@@ -328,7 +332,7 @@ internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession sessio
     private static Task InvalidAsync(HttpContext context) => ErrorAsync(context, 400, "invalid_request", "请求格式无效。");
     private static Task UnknownAsync(HttpContext context) => ErrorAsync(context, 404, "not_found", "接口不存在。");
 
-    private static Task ErrorAsync(HttpContext context, int status, string code, string message)
+    internal static Task ErrorAsync(HttpContext context, int status, string code, string message)
     {
         context.Response.StatusCode = status;
         return context.Response.WriteAsJsonAsync(new ApiError(new(code, message)), ApiJson.Default.ApiError, contentType: null, cancellationToken: context.RequestAborted);

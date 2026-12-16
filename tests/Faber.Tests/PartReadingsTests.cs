@@ -80,6 +80,22 @@ public sealed class PartReadingsTests
             Assert.True(JsonElement.DeepEquals(first[name]!.Value.GetProperty("items"), late[name]!.Value.GetProperty("items")));
     }
 
+    [Fact]
+    public void Only_permitted_operations_receive_relative_urls_and_missing_stream_capabilities_are_disabled()
+    {
+        var printer = Guid.NewGuid();
+        var reports = new BambuReports("20P000000000001") { IncludeJob = true };
+        Assert.True(reports.Merge(new ReadOnlySequence<byte>(Encoding.UTF8.GetBytes(Full)), DateTimeOffset.UtcNow));
+        var observation = reports.ObserveProbe();
+        var parts = PartReadings.Project(observation, _ => false, printer);
+        var camera = Values(parts, "cameras", "cameras/4");
+        Assert.Equal($"/api/v1/printers/{printer}/cameras/4/live", camera.GetProperty("liveUrl").GetString());
+        Assert.Equal($"/api/v1/printers/{printer}/cameras/4/snapshot", camera.GetProperty("snapshotUrl").GetString());
+        Assert.False(Values(parts, "cameras", "cameras/5").TryGetProperty("liveUrl", out _));
+        var without = PartReadings.Project(CameraPipeline.DisableUnavailableOperations(observation), _ => false, printer);
+        Assert.False(Values(without, "cameras", "cameras/4").TryGetProperty("snapshotUrl", out _));
+    }
+
     private static Dictionary<string, JsonElement> Project(string json)
     {
         var reports = new BambuReports("20P000000000001") { IncludeJob = true };

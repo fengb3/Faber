@@ -1,6 +1,6 @@
-# Faber 0.3.x · 只读 HTTP API 与后续提案
+# Faber 0.3.x · 只读 HTTP API 与 WebSocket
 
-0.3.0 开发版已实现配对和三个打印机查询接口，尚未发布。0.3.1 增加主题发现与 WebSocket 打印进度订阅。0.3.2 增加连接查询与订阅。0.3.3 增加只读任务订阅。0.3.4 增加告警。0.3.5 开发版增加部件订阅。各小版本的功能范围、验收标准和真机验证进度见[常驻服务与打印机状态同步](../versions/0.3.x-serve.md)。[项目路线图](../../ROADMAP.md#v03) · [当前 CLI 用法](../../README.md)
+0.3.0 开发版已实现配对和三个打印机查询接口，尚未发布。0.3.1 增加主题发现与 WebSocket 打印进度订阅。0.3.2 增加连接查询与订阅。0.3.3 增加只读任务订阅。0.3.4 增加告警。0.3.5 增加部件订阅。0.3.6 开发版增加授权相机接口。各小版本的功能范围、验收标准和真机验证进度见[常驻服务与打印机状态同步](../versions/0.3.x-serve.md)。[项目路线图](../../ROADMAP.md#v03) · [当前 CLI 用法](../../README.md)
 
 ## 查询与订阅
 
@@ -216,11 +216,21 @@ Authorization: Bearer CLIENT_TOKEN
 
 ## 相机 URL
 
-[0.3.6 相机服务](../versions/0.3.x-serve.md#v036)沿用客户端授权。以下路径为提案，`{id}` 为打印机登记 ID，`{cameraId}` 对应 `printer.cameras` 中的镜头。媒体请求使用授权请求头。打印机访问码只在本机驱动使用，URL 和日志均须排除令牌及访问码。
+[0.3.6 开发版](../versions/0.3.x-serve.md#v036)在镜头 `values` 里按能力给出同源相对 URL。镜头 `cameras/4` 的例子如下，其中 UUID 为登记 ID。镜头短名允许 1 至 128 个 ASCII 字母、数字、点、下划线或连字符，排除单独的 `.` 和 `..`。不能映射的镜头不生成 URL。
 
-| 拟议请求 | 成功结果 |
+```json
+{"current":true,"available":true,"snapshot":true,"live":true,"snapshotUrl":"/api/v1/printers/bb646f75-a8cf-4315-92f0-1cb8c933b8aa/cameras/4/snapshot","liveUrl":"/api/v1/printers/bb646f75-a8cf-4315-92f0-1cb8c933b8aa/cameras/4/live"}
+```
+
+每次 GET 都要带 `Authorization: Bearer CLIENT_TOKEN`，禁止查询参数。URL 没有独立时效，登记、镜头可用性和授权决定当前能否访问。撤销会中断该客户端的现有请求。响应禁止缓存。服务只读已保存的设备凭据，驱动复核所选镜头。打印机连接或凭据变化后重新发现能力再请求。
+
+| 操作 | 响应 |
 |---|---|
-| `GET /api/v1/printers/{id}/cameras/{cameraId}/snapshot` | 指定镜头的当前单帧截图 |
-| `GET /api/v1/printers/{id}/cameras/{cameraId}/live` | 指定镜头的实时视频流 |
+| `snapshot` | `video/h264`，一张含 SPS、PPS 的 Annex B 关键帧，`X-Observed-At` 为采集时间。每次单独请求驱动截图，限时 25 秒。可用 README 中的 FFmpeg 方法解码。 |
+| `live` | `multipart/mixed`，用响应头的 boundary 和各部分的 Content-Length 分帧。每个视频部分为 `video/h264`，含 `X-Observed-At` 和 `X-Frame-Type: key` 或 `delta`。首次与中断恢复均从含参数集的关键帧开始。 |
 
-WebSocket 仅同步镜头状态。画面通过媒体请求传输，同一镜头的授权观看者共享上游连接，具体封装和播放方式在 0.3.6 设计时确定。
+使用支持 H.264 的客户端逐帧解码。浏览器客户端可在支持 WebCodecs 的安全上下文用 fetch 读取响应流，按上述边界与字节数组装独立视频帧，再交给 VideoDecoder。不能直接把带授权的 multipart URL 作为 video 标签的播放源。明文局域网和不同浏览器的解码支持仍需实测。
+
+媒体中断后，已在播放的客户端会收到 `application/json` 部分 `{"state":"reconnecting"}`，最后画面应标成历史。服务每次失败后等待 2 秒再开新驱动会话。媒体恢复时重置解码器。打印机连接状态继续独立更新。HTTP 断开后客户端需重新 GET。
+
+服务最多同时接受 32 个媒体请求、8 路不同实况，每路最多 8 位观看者。每位观看者缓冲 8 帧，溢出或单帧写入超过 5 秒时断开慢端。单次驱动读帧限时 25 秒，首次订阅等待可用关键帧最多 30 秒。初始失败或镜头不可用返回 503 `camera_unavailable`。超限返回 429 `camera_busy`，未授权返回 401，登记不存在返回 404。
