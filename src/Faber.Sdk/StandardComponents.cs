@@ -12,6 +12,8 @@ public static class FaberComponents
 {
     /// <summary>Whole-printer status on the root entity.</summary>
     public static readonly ComponentDefinition<PrintStatus> PrintStatus = new("faber.print-status", 1, ComponentJson.Default.PrintStatus);
+    /// <summary>Ordered source observations within a single probe.</summary>
+    public static readonly ComponentDefinition<ProbeAlerts> Alerts = new("faber.alerts", 1, ComponentJson.Default.ProbeAlerts);
     /// <summary>A camera including its current access conditions.</summary>
     public static readonly ComponentDefinition<PrinterCamera> Camera = new("faber.camera", 1, ComponentJson.Default.PrinterCamera);
     /// <summary>Writable properties and one-shot actions on this entity.</summary>
@@ -79,8 +81,18 @@ public sealed record PrintStatus(
 /// <summary>Driver-normalized phase, project, and terminal evidence. See SDK README for allowed values.</summary>
 public sealed record JobDetails(string Phase, int? Plate, int[]? SkippedObjectIds, int? ErrorCode, string? EndEvidence);
 
+/// <summary>Supported sources and their readings, in arrival order. Omission in a delta means unchanged.</summary>
+public sealed record ProbeAlerts(string[] Sources, AlertReport[] Reports);
+
+/// <summary>Only complete reports can confirm the absence of a code.</summary>
+public sealed record AlertReport(string Source, DateTimeOffset ObservedAt, bool Complete, AlertCode[] Active);
+
+/// <summary>Raw alert identity within one source.</summary>
+public sealed record AlertCode(long Code, uint? Attr = null);
+
 /// <summary>Source-generated JSON metadata for the standard v1 component payloads.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(ProbeAlerts))]
 [JsonSerializable(typeof(Marker))]
 [JsonSerializable(typeof(PrinterCamera))]
 [JsonSerializable(typeof(PrinterControls))]
