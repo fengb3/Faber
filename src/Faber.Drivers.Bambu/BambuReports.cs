@@ -28,6 +28,8 @@ internal sealed partial class BambuReports
     private readonly BambuAirduct airduct = new();
     private readonly BambuLights lights = new();
     private readonly BambuErrors errors = new();
+    private readonly List<AlertReport> alertReports = [];
+    private List<AlertReport>? ProbeReports => IncludeJob ? alertReports : null;
     private BambuHardware hardware = new();
     private BambuMotion motion = new();
     private BambuModel? model;
@@ -178,8 +180,7 @@ internal sealed partial class BambuReports
             lights.AddEntities(builder);
         if (sections.Contains("motion", StringComparer.Ordinal))
             motion.AddEntities(builder, status.State);
-        if (sections.Contains("errors", StringComparer.Ordinal))
-            errors.AddEntities(builder);
+        AddErrors(builder, sections);
         if (sections.Contains("cameras", StringComparer.Ordinal))
             Cameras.AddEntities(builder);
         GetControls(sections)?.Attach(builder);
@@ -200,6 +201,16 @@ internal sealed partial class BambuReports
                 _ => "unsupported",
             });
         return builder.Build();
+    }
+
+    private void AddErrors(SnapshotBuilder builder, string[] sections)
+    {
+        if (sections.Contains("errors", StringComparer.Ordinal))
+        {
+            errors.AddEntities(builder);
+            if (IncludeJob && sections.Contains("status", StringComparer.Ordinal))
+                builder.Root.Add(FaberComponents.Alerts, errors.Probe(alertReports));
+        }
     }
 
     // Use only the current connection's printer baseline. A camera-only pushall
@@ -277,7 +288,7 @@ internal sealed partial class BambuReports
         airduct.Merge(print, full);
         lights.Merge(print, full);
         motion.Merge(print);
-        errors.Merge(print, receivedAt, full);
+        errors.Merge(print, receivedAt, full, ProbeReports);
     }
 
     private void SetDiscovery(SnapshotBuilder builder, bool isX2D)

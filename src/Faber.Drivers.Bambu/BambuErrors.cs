@@ -11,14 +11,16 @@ internal sealed class BambuErrors
     public bool HasEvidence => sources.Any(source => source.HasEvidence);
     public string Coverage => sources.All(source => source.IsComplete) ? "complete" : "partial";
 
-    public void Merge(JsonElement print, DateTimeOffset receivedAt, bool full)
+    internal ProbeAlerts Probe(List<AlertReport> reports) => new(sources.Select(s => s.Name).ToArray(), reports.ToArray());
+
+    public void Merge(JsonElement print, DateTimeOffset receivedAt, bool full, List<AlertReport>? reports = null)
     {
         foreach (var source in sources)
         {
             if (!print.TryGetProperty(source.Name, out var field))
             {
-                if (full)
-                    source.ForgetBaseline();
+                if (!full) continue;
+                source.ForgetBaseline();
             }
             else if (source.Name == "hms")
             {
@@ -32,7 +34,18 @@ internal sealed class BambuErrors
             {
                 source.Update([], receivedAt, complete: false);
             }
+
+            reports?.Add(ToReport(source, receivedAt));
         }
+    }
+
+    private static AlertReport ToReport(Source source, DateTimeOffset receivedAt)
+    {
+        // A later pushall can hide an intervening clear and recurrence in the same probe.
+        var items = source.Observe().Active ?? [];
+        var codes = items.Where(item => source.Name != "print_error" || item.Code is not (0x0300400C or 0x0500400E))
+            .Select(item => new AlertCode(item.Code, item.Attr)).ToArray();
+        return new(source.Name, receivedAt, source.IsComplete, codes);
     }
 
     public void AddEntities(SnapshotBuilder builder) =>

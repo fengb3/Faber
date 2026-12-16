@@ -1,6 +1,6 @@
 # Faber 0.3.x · 只读 HTTP API 与后续提案
 
-0.3.0 开发版已实现配对和三个打印机查询接口，尚未发布。0.3.1 增加主题发现与 WebSocket 打印进度订阅。0.3.2 增加连接查询与订阅。0.3.3 开发版增加只读任务订阅，尚未发布。各小版本的功能范围、验收标准和真机验证进度见[常驻服务与打印机状态同步](../versions/0.3.x-serve.md)。[项目路线图](../../ROADMAP.md#v03) · [当前 CLI 用法](../../README.md)
+0.3.0 开发版已实现配对和三个打印机查询接口，尚未发布。0.3.1 增加主题发现与 WebSocket 打印进度订阅。0.3.2 增加连接查询与订阅。0.3.3 增加只读任务订阅。0.3.4 开发版增加告警。各小版本的功能范围、验收标准和真机验证进度见[常驻服务与打印机状态同步](../versions/0.3.x-serve.md)。[项目路线图](../../ROADMAP.md#v03) · [当前 CLI 用法](../../README.md)
 
 ## 查询与订阅
 
@@ -94,10 +94,10 @@ Authorization: Bearer CLIENT_TOKEN
 
 ## 主题目录
 
-以下是 0.3.3 对 `GET /api/v1/topics?printerId=bb646f75-a8cf-4315-92f0-1cb8c933b8aa` 的示例响应。省略过滤参数时返回全局目录。当前开放进度、连接和任务三个主题。过滤参数必须是唯一的登记 UUID，格式错误返回 400，未登记返回 404。表中后续主题仍为提案。
+以下是 0.3.4 对 `GET /api/v1/topics?printerId=bb646f75-a8cf-4315-92f0-1cb8c933b8aa` 的示例响应。省略过滤参数时返回全局目录。当前开放进度、连接、任务和告警。过滤参数必须是唯一的登记 UUID，格式错误返回 400，未登记返回 404。表中后续主题仍为提案。
 
 ```json
-{"items":[{"topic":"printer.progress"},{"topic":"printer.connection"},{"topic":"printer.job"}]}
+{"items":[{"topic":"printer.progress"},{"topic":"printer.connection"},{"topic":"printer.job"},{"topic":"printer.alert"}]}
 ```
 
 | 主题 | 快照中的键 | 内容与版本 |
@@ -195,6 +195,12 @@ Authorization: Bearer CLIENT_TOKEN
 拓竹遇到无效状态后仍等待同轮有效替代报告。连续两轮仅收到无效状态才报 `protocolError`。无关消息、保留帧和静默不构成协议错误。缺少可选探测接口的旧原生驱动，未分类的读取失败按通信中断重试，持续 30 秒未恢复转为 `offline`。已分类的认证、权限和证书错误仍每 30 秒复查。
 
 错误码覆盖配置缺失或无效（`missingCredential`、`invalidConfiguration`）、登录或授权失败（`authenticationFailed`、`permissionDenied`）、证书校验失败（`certificateError`）、持续协议异常（`protocolError`）、驱动不可用（`driverUnavailable`）及原因未知（`unknown`）。首次登记仍待补齐必要资料的设备用 `unconfigured` 表示。本次运行已连通的设备丢失访问码则返回 `error` 和 `missingCredential`。客户端只按状态与错误码分支。
+
+## 告警状态
+
+订阅 `printer.alert`，按整份 `data.alert` 替换。失联或无兼容证据时为 `null`。`sources` 逐项返回 `source`、`coverage`、`observedAt`、`active` 和该来源最近一批确认解除的 `cleared`。增量省略来源时保留其时间。完整报告缺字段或畸形时标为 `partial`，未复核的活动项标为 `confirmed: false`。完整空清单才确认 HMS 全部解除。
+
+每项有 `alertId`、`code`、`attr`、`firstObservedAt`、`observedAt`、`confirmed` 与 `clearedObservedAt`。设备未给出真实时间时 `occurredAt` 和 `clearedAt` 均为 `null`。以 ID 去重，已解除批次可重复出现在后续快照。换序和单纯观测时间变化不推送。拓竹 `print_error` 的两种已知取消码只参与任务判定。
 
 <a id="camera-urls"></a>
 

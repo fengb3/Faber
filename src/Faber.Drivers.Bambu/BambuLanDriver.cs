@@ -44,7 +44,7 @@ public sealed class BambuLanDriver : IPrinterDriver, IPrinterProbeDriver
     {
         try
         {
-            return new(await ReadAsync(new(["status"]), cancellationToken), null);
+            return new(await ReadAsync(new(["status", "errors"]), cancellationToken), null);
         }
         catch (MqttRequestException ex)
         {

@@ -341,6 +341,83 @@ public sealed class PrinterProbeTests : IDisposable
         Assert.Equal(7, broker.RequestCount);
     }
 
+    [Fact]
+    public async Task Shared_alerts_survive_reordering_partial_reports_and_reconnect_until_confirmed_clear()
+    {
+        const string serial = "20P000000000001";
+        await using var broker = await BrokerPrinter.StartAsync(serial, "testcode");
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await using var app = Build(broker);
+        await using var scope = app.CreateAsyncScope();
+        var registry = scope.ServiceProvider.GetRequiredService<PrinterRegistry>();
+        registry.Add("bench", "bambu", "lan", "127.0.0.1", serial, "testcode");
+        var api = new PrinterApi(registry, scope.ServiceProvider.GetRequiredService<PrinterSession>(),
+            new ClientGrants(home.FullName, TimeProvider.System), limit.Token);
+        var clock = new TestClock();
+        var hub = new StateHub(() => registry.List(), clock);
+
+        async Task SampleAsync(string hms, int error = 9)
+        {
+            clock.Advance(60);
+            hub.Poll(api.ProbeAsync, limit.Token);
+            await broker.JobRequests.Reader.ReadAsync(limit.Token);
+            await broker.ReportAsync($$$"""
+                {"print":{"msg":0,"gcode_state":"IDLE","print_error":{{{error}}},"mc_print_error_code":9,"hms":{{{hms}}}}}
+                """, limit.Token);
+            await hub.DrainAsync().WaitAsync(limit.Token);
+        }
+
+        const string list = """[{"attr":1,"code":1},{"attr":2,"code":1}]""";
+        await SampleAsync(list);
+        var a = SubscribeAlerts(hub);
+        var b = SubscribeAlerts(hub);
+        var first = Next(a, "snapshot");
+        Assert.Equal(first.GetRawText(), Next(b, "snapshot").GetRawText());
+        var id = first[0].GetProperty("active")[0].GetProperty("alertId").GetGuid();
+        Assert.NotEqual(first[1].GetProperty("active")[0].GetProperty("alertId").GetGuid(),
+            first[2].GetProperty("active")[0].GetProperty("alertId").GetGuid());
+        await SampleAsync("""[{"attr":2,"code":1},{"attr":1,"code":1}]""");
+        Assert.False(a.Queue.Reader.TryPeek(out _));
+        await SampleAsync("""[{"attr":2,"code":1},null]""", 50348044);
+        var partial = Next(a, "update");
+        Assert.Equal("partial", partial[0].GetProperty("coverage").GetString());
+        Assert.False(partial[0].GetProperty("active")[0].GetProperty("confirmed").GetBoolean());
+        Assert.Empty(partial[2].GetProperty("active").EnumerateArray());
+        clock.Advance(5);
+        hub.Poll((_, _) => Task.FromResult(ProbeResult.Failed(ProbeFailure.Transport)), limit.Token);
+        await hub.DrainAsync().WaitAsync(limit.Token);
+        Assert.True(a.Queue.Reader.TryRead(out var lost));
+        Assert.Null(lost.Data!["alert"]);
+        await SampleAsync("[]", 0);
+        AssertCleared(a, id);
+        await SampleAsync(list);
+        Assert.NotEqual(id, Next(a, "update")[0].GetProperty("active")[0].GetProperty("alertId").GetGuid());
+    }
+
+    private static void AssertCleared(Subscriber a, Guid id)
+    {
+        var cleared = Next(a, "snapshot")[0].GetProperty("cleared")[0];
+        Assert.Equal(id, cleared.GetProperty("alertId").GetGuid());
+        Assert.Equal(JsonValueKind.Null, cleared.GetProperty("clearedAt").ValueKind);
+        Assert.Equal(JsonValueKind.String, cleared.GetProperty("clearedObservedAt").ValueKind);
+    }
+
+    private static Subscriber SubscribeAlerts(StateHub hub)
+    {
+        var client = new Subscriber();
+        hub.Apply(client, new("subscribe", "1", SubId: "a", Topics: ["printer.alert"]));
+        Assert.True(client.Queue.Reader.TryRead(out var ready));
+        Assert.Equal("subscribed", ready.Type);
+        return client;
+    }
+
+    private static JsonElement Next(Subscriber client, string type)
+    {
+        Assert.True(client.Queue.Reader.TryRead(out var frame));
+        Assert.Equal(type, frame.Type);
+        return frame.Data!["alert"]!.Value.GetProperty("sources");
+    }
+
     private CliApplication Build(BrokerPrinter broker, IMqttClient? mqtt = null)
     {
         var builder = CliApplication.CreateBuilder();

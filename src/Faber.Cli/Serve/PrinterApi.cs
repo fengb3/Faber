@@ -27,6 +27,7 @@ internal sealed record Sample(Guid PrinterId, string PrinterName, string Source,
 [JsonSerializable(typeof(ApiError))]
 [JsonSerializable(typeof(PrinterList))]
 [JsonSerializable(typeof(Sample))]
+[JsonSerializable(typeof(AlertReading))]
 [JsonSerializable(typeof(JobReading))]
 [JsonSerializable(typeof(ProgressReading))]
 [JsonSerializable(typeof(ConnectionReading))]
@@ -96,7 +97,8 @@ internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession sessio
         if (probe.Observation is null) return ProbeResult.Failed(ProbeFailure.Protocol);
         try
         {
-            var sample = Validate(printer, target, probe.Observation);
+            var sample = Validate(printer, target, probe.Observation, probe: true);
+            var alerts = AlertMonitor.Read(probe.Observation, target.Current);
             var status = ObservationOutput.Summary(probe.Observation);
             if (target.Current.ContainsCredential(status.DeviceTaskId ?? "")
                 || (status.Job is not null && target.Current.ContainsCredential(
@@ -104,7 +106,7 @@ internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession sessio
                 return ProbeResult.Failed(ProbeFailure.Protocol);
             var tracking = registry.Track(printer, status, probe.Observation.ObservedAt, monitor: true, token);
             return new ProbeResult(new(sample.ObservedAt, sample.ProgressPercent, sample.Layer,
-                sample.TotalLayers, sample.RemainingMinutes), null, new(status, tracking));
+                sample.TotalLayers, sample.RemainingMinutes), null, new(status, tracking), alerts);
         }
         catch (InvalidOperationException)
         {
@@ -221,7 +223,7 @@ internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession sessio
             if (!registry.List().Any(p => p.Id == id))
                 return ErrorAsync(context, 404, "printer_not_found", "找不到已登记的打印机。");
         }
-        var result = new TopicList([new(StateHub.ProgressTopic), new(StateHub.ConnectionTopic), new(StateHub.JobTopic)]);
+        var result = new TopicList(StateHub.Topics.Select(t => new Topic(t)).ToArray());
         return context.Response.WriteAsJsonAsync(result, EventJson.Default.TopicList, contentType: null, cancellationToken: context.RequestAborted);
     }
 
@@ -271,9 +273,10 @@ internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession sessio
         return null;
     }
 
-    private static Sample Validate(RegisteredPrinter printer, BoundPrinter target, PrinterObservation observation)
+    private static Sample Validate(RegisteredPrinter printer, BoundPrinter target, PrinterObservation observation, bool probe = false)
     {
-        ObservationValidation.Check(observation, ["status"]);
+        ObservationValidation.Check(observation, probe && observation.Sections is { } sections
+            ? sections.Select(s => s.Section).Append("status").Distinct(StringComparer.Ordinal).ToArray() : ["status"]);
         var status = ObservationOutput.Status(printer, observation);
         if (string.IsNullOrWhiteSpace(status.State) && string.IsNullOrWhiteSpace(status.JobName)
             && status.ProgressPercent is null && status.Layer is null && status.TotalLayers is null

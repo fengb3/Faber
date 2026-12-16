@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)][guid]$PrinterId,
     [uri]$Server = 'http://127.0.0.1:8787',
     [switch]$Connection,
-    [switch]$Job
+    [switch]$Job,
+    [switch]$Alert
 )
 $ErrorActionPreference = 'Stop'
 if ($Server.Scheme -ne 'http' -or $Server.UserInfo -or $Server.Query -or $Server.Fragment -or $Server.AbsolutePath -ne '/') {
@@ -105,7 +106,8 @@ function Receive-EventFrame([string]$Expected, [string]$RequestId) {
                 if ($frame.data.Contains('progress')) { $outputFrame.progress = $frame.data.progress }
                 if ($Connection -and $frame.data.Contains('connection')) { $outputFrame.connection = $frame.data.connection }
                 if ($Job -and $frame.data.Contains('job')) { $outputFrame.job = $frame.data.job }
-                [Console]::WriteLine(($outputFrame | ConvertTo-Json -Depth 5 -Compress))
+                if ($Alert -and $frame.data.Contains('alert')) { $outputFrame.alert = $frame.data.alert }
+                [Console]::WriteLine(($outputFrame | ConvertTo-Json -Depth 10 -Compress))
                 if ($Expected -eq 'frame' -or $frame.type -ceq $Expected) { return }
                 # Print recovery snapshots, but n must still observe a real update.
                 if ($Expected -in 'update', 'unsubscribed') { continue }
@@ -127,6 +129,7 @@ function Start-ProgressSubscription {
     $request = (++$script:sequence).ToString()
     $selected = @('printer.progress')
     if ($Job) { $selected += 'printer.job' }
+    if ($Alert) { $selected += 'printer.alert' }
     if ($Connection) { $selected += 'printer.connection' }
     Send-EventCommand @{op='subscribe'; requestId=$request; subId='screen'; topics=$selected; printerIds=@($PrinterId.ToString())}
     Receive-EventFrame 'subscribed' $request
@@ -147,6 +150,7 @@ try {
     if ('printer.progress' -notin $topics.items.topic) { throw '缺少进度主题' }
     if ($Connection -and 'printer.connection' -notin $topics.items.topic) { throw '缺少连接主题' }
     if ($Job -and 'printer.job' -notin $topics.items.topic) { throw '缺少任务主题' }
+    if ($Alert -and 'printer.alert' -notin $topics.items.topic) { throw '缺少告警主题' }
     $action = 'r'
     while ($true) {
         switch ($action) {

@@ -34,31 +34,21 @@ internal sealed class Subscription(string key, Guid[]? printerIds, string[] topi
     // A target switch invalidates the shared sample, but clients still display the registration.
     private readonly HashSet<Guid> displayed = [];
 
-    private readonly bool connection = topics.Contains(StateHub.ConnectionTopic, StringComparer.Ordinal);
-    private readonly bool progress = topics.Contains(StateHub.ProgressTopic, StringComparer.Ordinal);
+    private readonly string[] keys = topics.Select(t => t["printer.".Length..]).ToArray();
 
-    private readonly bool job = topics.Contains(StateHub.JobTopic, StringComparer.Ordinal);
-
-    internal void Publish(Subscriber client, Guid printer, Feed feed, bool snapshot, bool connectionChanged, bool progressChanged, bool jobChanged)
+    internal void Publish(Subscriber client, Guid printer, Feed feed, bool snapshot)
     {
         if (printerIds is not null && !printerIds.Contains(printer)) return;
         bool first = !displayed.Contains(printer);
-        if (first && WaitingForSample(feed)) return;
+        if (first && !keys.Contains("connection", StringComparer.Ordinal) && feed.Monitor.Current.State == "unknown") return;
         snapshot |= first;
         Dictionary<string, JsonElement?> data = new(StringComparer.Ordinal);
-        void Add(string topic, bool selected, bool changed, JsonElement? value)
-        {
-            if (selected && (snapshot || changed)) data[topic] = value;
-        }
-        Add("connection", connection, connectionChanged, feed.ConnectionData);
-        Add("progress", progress, progressChanged, feed.ProgressData);
-        Add("job", job, jobChanged, feed.JobData);
+        foreach (string name in keys.Where(k => snapshot || feed.Changed.Contains(k)))
+            data[name] = feed.Data.GetValueOrDefault(name);
         if (data.Count == 0) return;
         if (client.Offer(new(snapshot ? "snapshot" : "update", SubId: key, PrinterId: printer, Data: data)))
             displayed.Add(printer);
     }
-
-    private bool WaitingForSample(Feed feed) => !connection && feed.Monitor.Current.State == "unknown";
 
     internal void Remove(Subscriber client, Guid printer)
     {
@@ -90,12 +80,23 @@ internal sealed class Feed(RegisteredPrinter printer)
     internal CancellationTokenSource? Reading { get; set; }
     internal ConnectionMonitor Monitor { get; set; } = new();
     internal ConnectionReading Connection { get; set; } = ConnectionReading.Unknown;
-    internal JsonElement ConnectionData { get; set; } = JsonSerializer.SerializeToElement(ConnectionReading.Unknown, ApiJson.Default.ConnectionReading);
+    internal Dictionary<string, JsonElement?> Data { get; } = new(StringComparer.Ordinal)
+    {
+        ["connection"] = JsonSerializer.SerializeToElement(ConnectionReading.Unknown, ApiJson.Default.ConnectionReading)
+    };
+    internal HashSet<string> Changed { get; } = new(StringComparer.Ordinal);
     internal ProgressReading? Progress { get; set; }
-    internal JsonElement? ProgressData { get; set; }
     internal JobMonitor Jobs { get; set; } = new();
     internal JobReading? Job { get; set; }
-    internal JsonElement? JobData { get; set; }
+    internal AlertMonitor Alerts { get; set; } = new();
+    internal AlertReading? Alert { get; set; }
+    internal void UpdateAlert(AlertReading? alert)
+    {
+        if (!(alert?.SameValues(Alert) ?? Alert is null)) Changed.Add("alert");
+        Alert = alert;
+        Data["alert"] = alert is null ? null : JsonSerializer.SerializeToElement(alert, ApiJson.Default.AlertReading);
+    }
+
     internal bool Removed { get; set; }
 }
 
@@ -106,6 +107,7 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
     internal const string JobTopic = "printer.job";
     internal const string ProgressTopic = "printer.progress";
     internal const string ConnectionTopic = "printer.connection";
+    internal static readonly string[] Topics = [ProgressTopic, ConnectionTopic, JobTopic, "printer.alert"];
     private readonly Lock gate = new();
     private readonly Dictionary<Guid, Feed> feeds = [];
     private readonly HashSet<Subscriber> listeners = [];
@@ -143,7 +145,7 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
                 Invalid(client, command);
                 return;
             }
-            if (command.Topics.Any(t => t is not (ProgressTopic or ConnectionTopic or JobTopic)))
+            if (command.Topics.Any(t => !Topics.Contains(t, StringComparer.Ordinal)))
             {
                 client.Offer(new("error", id, Code: "unknown_topic", Message: "未知主题。"));
                 return;
@@ -156,7 +158,7 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
             client.Filters.Add(key, subscription);
             client.Offer(new("subscribed", id, key));
             foreach (var (printer, feed) in feeds)
-                if (!feed.Removed) subscription.Publish(client, printer, feed, true, false, false, false);
+                if (!feed.Removed) subscription.Publish(client, printer, feed, true);
         }
     }
 
@@ -226,6 +228,7 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
         feed.Removed = false;
         feed.Target = printer;
         feed.Jobs = new();
+        feed.Alerts = new();
         feed.Monitor = new(feed.Verified is not null);
         Publish(feed, null);
     }
@@ -313,20 +316,21 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
     {
         if (result.Failure is null) feed.Verified = printer;
         bool retryNow = feed.Monitor.Record(result.Failure, started, Now);
+        var alert = result.Alerts is null ? null : feed.Alerts.Observe(result.Alerts, feed.Alert is null);
         if (result.Job?.SupersededBy(printer.Association) == true)
         {
             // The device answered, but neither job nor progress belongs to a usable sample.
             // Keep the private candidate for the next verified report.
-            Publish(feed, null);
+            Publish(feed, null, alert: alert);
             return retryNow;
         }
         var job = result.Job is null || result.Progress is null ? null
             : feed.Jobs.Observe(result.Job, result.Progress.ObservedAt);
-        Publish(feed, result.Progress, job);
+        Publish(feed, result.Progress, job, alert);
         return retryNow;
     }
 
-    private void Publish(Feed feed, ProgressReading? progress, JobReading? job = null, bool initial = false)
+    private void Publish(Feed feed, ProgressReading? progress, JobReading? job = null, AlertReading? alert = null, bool initial = false)
     {
         var connection = feed.Monitor.Current;
         bool connectionChanged = connection != feed.Connection;
@@ -337,13 +341,18 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
         feed.Connection = connection;
         feed.Progress = progress;
         feed.Job = job;
-        feed.JobData = job is null ? null : JsonSerializer.SerializeToElement(job, ApiJson.Default.JobReading);
+        feed.Changed.Clear();
+        if (jobChanged) feed.Changed.Add("job");
+        if (progressChanged) feed.Changed.Add("progress");
+        if (connectionChanged) feed.Changed.Add("connection");
+        feed.UpdateAlert(alert);
+        feed.Data["job"] = job is null ? null : JsonSerializer.SerializeToElement(job, ApiJson.Default.JobReading);
         if (connectionChanged)
-            feed.ConnectionData = JsonSerializer.SerializeToElement(connection, ApiJson.Default.ConnectionReading);
-        feed.ProgressData = progress is null ? null : JsonSerializer.SerializeToElement(progress, ApiJson.Default.ProgressReading);
-        if (!snapshot && !connectionChanged && !progressChanged && !jobChanged) return;
+            feed.Data["connection"] = JsonSerializer.SerializeToElement(connection, ApiJson.Default.ConnectionReading);
+        feed.Data["progress"] = progress is null ? null : JsonSerializer.SerializeToElement(progress, ApiJson.Default.ProgressReading);
+        if (!snapshot && feed.Changed.Count == 0) return;
         foreach (var client in listeners)
             foreach (var subscription in client.Filters.Values)
-                subscription.Publish(client, feed.Target.Id, feed, snapshot, connectionChanged, progressChanged, jobChanged);
+                subscription.Publish(client, feed.Target.Id, feed, snapshot);
     }
 }
