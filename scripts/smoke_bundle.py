@@ -1,11 +1,13 @@
 """Exercise the installed executable with a disposable home and a loopback printer."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPConnection, RemoteDisconnected
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
@@ -19,9 +21,13 @@ class Moonraker(BaseHTTPRequestHandler):
             return
         request = urlsplit(self.path)
         path = request.path
+        if hasattr(self.server, "delay") and path == "/printer/objects/query":
+            self.server.waiting.set()
+            self.server.delay.wait(timeout=20)
+            return
         replies = {
             "/printer/objects/query": {"status": {
-                "print_stats": {"state": "printing", "filename": "smoke.gcode",
+                "print_stats": {"state": "printing", "filename": getattr(self.server, "filename", "smoke.gcode"),
                                 "info": {"current_layer": 12, "total_layer": 24}},
                 "display_status": {"progress": self.server.progress}, "heater_bed": {"temperature": 60.0},
                 "toolhead": {"extruder": "extruder1"}, "extruder": {"temperature": 210.5},
@@ -51,6 +57,134 @@ class Moonraker(BaseHTTPRequestHandler):
 
     def log_message(self, *_):
         pass
+
+
+def check_service(cli, env, run, desk, server):
+    """Run against the native executable on each RID. Never use a proxy or the real registry."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+
+    def manage(*args):
+        return json.loads(run("serve", *args))
+
+    def request(path, token=None, body=None, expected=200, method="GET"):
+        connection = HTTPConnection("127.0.0.1", port, timeout=12)
+        try:
+            headers = {"Content-Type": "application/json"}
+            if token:
+                headers["Authorization"] = "Bearer " + token
+            connection.request(method, "/api/v1/" + path, body, headers)
+            response = connection.getresponse()
+            assert response.getheader("Cache-Control") == "no-store"
+            data = response.read().decode()
+            assert "smoke-key" not in data and (not token or token not in data)
+            assert response.status in (expected if isinstance(expected, tuple) else (expected,)), response.status
+            return json.loads(data)
+        finally:
+            connection.close()
+
+    def exchange(code):
+        return request("pair", body=json.dumps({"code": code}), expected=(201, 401), method="POST")
+
+    assert not manage("status")["running"]
+    run("serve", "--port", "0", code=1)
+    run("serve", "--host", "invalid", code=1)
+    # An interrupted previous process can leave a stale endpoint, never authority to signal a PID.
+    (Path(env["FABER_HOME"]) / "serve" / "instance").write_bytes(os.urandom(16))
+    assert not manage("stop")["running"]
+    with subprocess.Popen([cli, "serve", "--foreground", "--port", str(port)], env=env,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8") as foreground:
+        try:
+            with ThreadPoolExecutor(1) as reader:
+                ready = reader.submit(foreground.stdout.readline)
+                try:
+                    info = json.loads(ready.result(timeout=20))
+                except Exception:
+                    foreground.kill()
+                    raise
+            assert info == manage("status") and info["pid"] == foreground.pid
+            run("serve", "--port", str(port), code=1)
+            assert not manage("stop")["running"]
+            assert foreground.wait(timeout=15) == 0
+        finally:
+            if foreground.poll() is None:
+                foreground.kill()
+
+    try:
+        info = manage("--host", "127.0.0.1", "--port", str(port))
+        assert info == manage("status") and info["port"] == port and info["host"] == "127.0.0.1"
+        run("serve", "--foreground", "--port", str(port), code=1)
+        assert request("printers", expected=401)["error"]["code"] == "unauthorized"
+        assert request("pair", body="{", method="POST", expected=400)["error"]["code"] == "invalid_request"
+        code = manage("pair", "--client-name", "phone")["code"]
+        with ThreadPoolExecutor(8) as pool:
+            responses = list(pool.map(exchange, [code] * 8))
+        first, = (item for item in responses if "accessToken" in item)
+        assert sum(item.get("error", {}).get("code") == "invalid_pairing_code" for item in responses) == 7
+        second = exchange(manage("pair", "--client-name", "tablet")["code"])
+        a, b = first["accessToken"], second["accessToken"]
+        clients = manage("clients")
+        assert clients == [{"clientId": first["clientId"], "clientName": "phone"},
+                           {"clientId": second["clientId"], "clientName": "tablet"}]
+        assert a != b
+        for path in (Path(env["FABER_HOME"]) / "serve").iterdir():
+            if path.suffix == ".json":
+                data = path.read_text(encoding="utf-8")
+                assert not any(value in data for value in (a, b, code, "smoke-key"))
+        printer = "printers/" + desk["id"]
+        assert request("printers?driver=moonraker", a)["items"] == [desk]
+        assert not request("printers?driver=missing", a)["items"]
+        assert request(printer, a) == desk
+        assert request("printers/desk", a, expected=400)["error"]["code"] == "invalid_request"
+        assert request("printers/00000000-0000-0000-0000-000000000000", a,
+                       expected=404)["error"]["code"] == "printer_not_found"
+        request("printers", a, method="POST", expected=404)
+        request("events", a, expected=404)
+        request(printer + "/status", expected=401)
+        for percent in (40, 70):
+            server.progress = percent / 100
+            sample = request(printer + "/status", b)
+            assert sample["printerId"] == desk["id"] and sample["progressPercent"] == percent
+            assert sample["observedAt"].endswith("Z")
+        offline = json.loads(run("printer", "register", "bambu", "--host", "127.0.0.1", "--printerName", "offline"))
+        assert offline in request("printers", a)["items"]
+        missing = request("printers/" + offline["id"] + "/status", a, expected=409)
+        assert missing["error"]["code"] == "printer_not_configured"
+        run("printer", "remove", "--printerName", "offline")
+        restarted = manage("restart")
+        assert restarted["port"] == port and restarted["pid"] != info["pid"]
+        assert request(printer, a) == request(printer, b)
+        server.filename = "smoke-key.gcode"
+        assert request(printer + "/status", b, expected=503)["error"]["code"] == "printer_unavailable"
+        del server.filename
+        server.waiting, server.delay = threading.Event(), threading.Event()
+        try:
+            with ThreadPoolExecutor(1) as pool:
+                active = pool.submit(request, printer + "/status", a)
+                assert server.waiting.wait(timeout=8)
+                assert manage("revoke", "--client-id", first["clientId"])["revoked"]
+                try:
+                    active.result(timeout=5)
+                except (RemoteDisconnected, ConnectionResetError):
+                    pass
+                else:
+                    raise AssertionError("revocation did not interrupt the current request")
+            assert request(printer + "/status", b, expected=504)["error"]["code"] == "printer_timeout"
+        finally:
+            server.delay.set()
+            del server.delay
+        assert request(printer, a, expected=401)["error"]["code"] == "unauthorized"
+        assert request(printer + "/status", b)["progressPercent"] == 70
+        assert manage("clients") == clients[1:]
+        server.shutdown()
+        server.server_close()
+        assert request("printers", b)["items"] == [desk]
+        error = request(printer + "/status", b, expected=503)
+        assert error["error"]["code"] == "printer_unavailable" and desk["host"] not in str(error)
+    finally:
+        assert not manage("stop")["running"]
+    assert not manage("status")["running"]
 
 
 def smoke(cli, home, bundle):
@@ -148,6 +282,7 @@ def smoke(cli, home, bundle):
             assert "test-version" in markdown and "**ApiVersion**: (none)" in markdown, markdown
             if bundle:  # Run against the executable directly so a timeout cannot orphan a launcher's child.
                 check_watch_pipe(server)
+                check_service(cli, env, run, desk, server)
         finally:
             server.shutdown()
     run("printer", "register", "bambu", "--host", "localhost",

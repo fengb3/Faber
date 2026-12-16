@@ -8,7 +8,7 @@
     <RepositoryUrl>https://github.com/fengb3/Faber</RepositoryUrl>
     <Copyright>Copyright (c) 2026 Bohan Feng</Copyright>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <Version>0.2.0</Version>
+    <Version>0.3.0</Version>
     <IsAotCompatible>true</IsAotCompatible>
     <Description>Service contracts and component snapshots for native Faber printer driver plugins.</Description>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>

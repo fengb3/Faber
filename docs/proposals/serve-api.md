@@ -1,10 +1,10 @@
-# Faber 0.3.x · 常驻服务 API 提案
+# Faber 0.3.x · 只读 HTTP API 与后续提案
 
-本文提供拟议的接口与报文示例。各小版本的功能范围、验收标准和真机验证进度见[常驻服务与打印机状态同步](../versions/0.3.x-serve.md)。[项目路线图](../../ROADMAP.md#v03) · [当前 CLI 用法](../../README.md)
+0.3.0 开发版已实现配对和三个打印机查询接口，尚未发布。主题、WebSocket 和媒体访问均为后续提案。各小版本的功能范围、验收标准和真机验证进度见[常驻服务与打印机状态同步](../versions/0.3.x-serve.md)。[项目路线图](../../ROADMAP.md#v03) · [当前 CLI 用法](../../README.md)
 
 ## 查询与订阅
 
-单次查状态用 HTTP `GET /api/v1/printers/{id}/status`。需要持续观察时可直接通过 WebSocket 订阅。每次订阅都从当前快照开始，随后仅推送变化的主题。观察目标是打印机当前状态，客户端自行决定是否记录变化或提醒用户。登记列表通过 HTTP 查询。
+单次查状态用 HTTP `GET /api/v1/printers/{id}/status`。从 0.3.1 起计划支持通过 WebSocket 订阅。每次订阅都从当前快照开始，随后仅推送变化的主题。观察目标是打印机当前状态，客户端自行决定是否记录变化或提醒用户。登记列表通过 HTTP 查询。
 
 两种接口共用读数定义和单位。`observedAt` 指 Faber 收到对应设备报告的时间，独立采样的读数可能不同。
 
@@ -16,9 +16,9 @@ faber serve --foreground                         # 前台运行，同一默认�
 faber serve --host 192.168.1.10 --port 8787       # 显式监听运行 Faber 的电脑的局域网地址
 ```
 
-本机默认使用 `http://127.0.0.1:8787/api/v1` 和 `ws://127.0.0.1:8787/api/v1/events`。显式绑定 LAN 地址时，HTTP 和 WebSocket 共用该主机和端口。明文 HTTP/WS 会在链路上传送授权令牌，适用范围为本机和受信局域网。[0.4.x Dashboard](../versions/0.4.x-dashboard.md#v040) 计划作为独立前端开发，构建后由同一服务在 `/` 托管，与手机、桌面客户端共用此接口。公网部署留待后续版本。
+0.3.0 默认使用 `http://127.0.0.1:8787/api/v1`。后续 WebSocket 计划使用同一主机和端口上的 `/api/v1/events`。明文 HTTP/WS 会在链路上传送授权令牌，适用范围为本机和受信局域网。[0.4.x Dashboard](../versions/0.4.x-dashboard.md#v040) 计划作为独立前端开发，构建后由同一服务在 `/` 托管，与手机、桌面客户端共用此接口。公网部署留待后续版本。
 
-1. 首次配对时，操作者在运行服务的电脑上执行拟议命令 `faber serve pair --client-name "工作台手机"`。该本机命令显示一个随机的一次性配对码，5 分钟有效，交给指定客户端。每个客户端独立配对。
+1. 首次配对时，操作者在运行服务的电脑上执行 `faber serve pair --client-name "工作台手机"`。本机 JSON 输出中的 `code` 为随机一次性配对码，`expiresAt` 为 UTC 到期时间。有效期为 5 分钟，服务退出后失效。每个客户端独立配对。
 2. 客户端向 `POST /api/v1/pair` 发送配对码。即使同时提交同一个码，也只有一次兑换成功。下例依次为请求体和成功响应体，示例值均为占位符。`clientId` 标识此次授权，`accessToken` 可跨服务重启使用。
 
 ```json
@@ -26,11 +26,13 @@ faber serve --host 192.168.1.10 --port 8787       # 显式监听运行 Faber 的
 ```
 
 ```json
-{"clientId":"phone-7","accessToken":"CLIENT_TOKEN"}
+{"clientId":"11223344-5566-4788-99aa-bbccddeeff00","accessToken":"CLIENT_TOKEN"}
 ```
 
-3. 后续 HTTP 请求携带 `Authorization: Bearer CLIENT_TOKEN`。浏览器和原生客户端均可在 WebSocket 的首个文本帧提交令牌，详见下文。令牌只放在请求头或认证帧，配对码和令牌均不写入 URL 或日志。
-4. 本机执行 `faber serve revoke --client-id phone-7` 撤销授权，同时关闭该客户端的状态订阅和媒体连接。再次连接需重新配对。服务授权和打印机 LAN 访问码分别管理，API 只公开是否已保存访问码。
+3. 后续 HTTP 请求携带 `Authorization: Bearer CLIENT_TOKEN`。后续 WebSocket 的认证提案见下文。令牌只放在请求头或认证帧，配对码和令牌均不写入 URL 或日志。
+4. 本机执行 `faber serve clients` 查看授权 ID 和名称，用 `faber serve revoke --client-id 11223344-5566-4788-99aa-bbccddeeff00` 撤销指定授权并中止其正在处理的请求。再次连接需重新配对。令牌仅在兑换成功时返回，服务保存摘要。打印机访问码单独管理，API 只公开是否已保存访问码。
+
+0.3.0 在每个响应设置 `Cache-Control: no-store` 和 `Connection: close`，每个查询独立认证。配对请求体上限 4096 字节，服务每分钟最多接受 30 次格式有效的兑换尝试。下表前四项为当前接口，后两项预留给 0.3.1。
 
 ## HTTP 查询
 
@@ -54,7 +56,7 @@ faber serve --host 192.168.1.10 --port 8787       # 显式监听运行 Faber 的
 }
 ```
 
-取得登记 ID 后可查询状态，结果沿用 `faber printer status --printerName bench` 的字段，另加 `printerId`。
+取得登记 ID 后可查询状态，返回与 `faber printer status --printerName bench` 一致的单次遥测和登记 `printerId`。查询不写回任务关联，0.3.0 HTTP 不返回 `jobId` 或 `deviceTaskId`。
 
 ```http
 GET /api/v1/printers/bb646f75-a8cf-4315-92f0-1cb8c933b8aa/status HTTP/1.1
@@ -73,13 +75,14 @@ Authorization: Bearer CLIENT_TOKEN
 
 `state` 保留设备上报的字符串，未上报的遥测字段取 `null`，包括层数、任务名和温度。进度为 0–100 的整数，剩余时长以分钟计，温度以摄氏度计。登记与遥测字段分别对应登记模型和 LAN 报告解析。[登记模型](../../src/Faber.Cli/Registry/PrinterRegistry.cs) · [LAN 报告解析](../../src/Faber.Drivers.Bambu/BambuReports.cs)
 
-普通 HTTP 错误统一用 `{"error":{"code":"printer_not_found","message":"找不到已登记的打印机。"}}`。客户端依据状态码和稳定的 `code` 分支处理。
+状态查询在 Moonraker 上限时 9 秒，其他驱动限时 19 秒。服务仅返回本次报告，失败时不会回退到缓存。应用层 HTTP 错误统一用 `{"error":{"code":"printer_not_found","message":"找不到已登记的打印机。"}}`。客户端依据状态码和稳定的 `code` 分支处理。
 
 | HTTP | `code` | 条件 |
 |---|---|---|
 | 400 | `invalid_request` | JSON、UUID 或过滤参数格式错误 |
 | 401 | `unauthorized` / `invalid_pairing_code` | 令牌缺失、无效或已撤销 / 配对码错误、过期或已用 |
 | 404 | `printer_not_found` | 登记不存在 |
+| 404 | `not_found` | 已认证但路径或方法未开放 |
 | 409 | `printer_not_configured` | 读取状态所需的机身序列号或打印机凭据缺失 |
 | 429 | `rate_limited` | 配对尝试过于频繁，按 `Retry-After` 秒数重试 |
 | 503 / 504 | `printer_unavailable` / `printer_timeout` | 设备连接或认证失败 / 等待报告超时 |

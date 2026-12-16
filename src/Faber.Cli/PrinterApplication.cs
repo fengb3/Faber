@@ -14,6 +14,10 @@ internal static class PrinterApplication
             && action.Equals("camera", StringComparison.OrdinalIgnoreCase))
             args = [.. args, "--help"];
         bool help = args.Any(arg => arg is "--help" or "-h" or "-?");
+        // SuperCli groups have no default action. Keep the group help and route bare serve to start.
+        if (!help && args.Length > 0 && args[0].Equals("serve", StringComparison.OrdinalIgnoreCase)
+            && (args.Length == 1 || args[1].StartsWith('-')))
+            args = ["serve", "start", .. args[1..]];
         if (CameraOptionStart(args) is int start)
         {
             CheckCameraOutput(args, help);

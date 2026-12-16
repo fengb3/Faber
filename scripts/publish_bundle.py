@@ -23,6 +23,7 @@ CLI_NOTICES = PROJECT_NOTICES + (
     "licenses/BambuStudio-AGPL-3.0.txt", "licenses/SuperCli-MIT.txt",
 )
 RUNTIME_NOTICES = ("licenses/dotnet/LICENSE.TXT", "licenses/dotnet/THIRD-PARTY-NOTICES.TXT",
+                   "licenses/aspnetcore/LICENSE.txt", "licenses/aspnetcore/THIRD-PARTY-NOTICES.TXT",
                    "licenses/Microsoft.Extensions/THIRD-PARTY-NOTICES.TXT")
 
 
