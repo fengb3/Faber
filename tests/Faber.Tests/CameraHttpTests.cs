@@ -1,5 +1,7 @@
 using System.Net;
+using System.Net.WebSockets;
 using System.Text;
+using System.Text.Json;
 using Faber.Registry;
 using Faber.Sdk;
 using Faber.Serve;
@@ -28,6 +30,9 @@ public sealed class CameraHttpTests : IAsyncLifetime, IDisposable
     private readonly Authorization a;
     private readonly Authorization b;
     private readonly TaskCompletionSource released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly PrinterApi api;
+    private TaskCompletionSource? recovery;
+    private int percent;
     private int starts;
     private int active;
     private int snapshots;
@@ -39,7 +44,7 @@ public sealed class CameraHttpTests : IAsyncLifetime, IDisposable
         var builder = CliApplication.CreateBuilder();
         builder.Services.AddSingleton(new DriverCatalog(new HashSet<string>(StringComparer.Ordinal) { Key }));
         builder.Services.AddScoped(sp => new PrinterRegistry(home.FullName, null, sp.GetRequiredService<PrinterDrivers>()));
-        builder.Services.AddKeyedSingleton<IPrinterDriver>(Key, new Reader());
+        builder.Services.AddKeyedSingleton<IPrinterDriver>(Key, new Reader(this));
         builder.Services.AddKeyedScoped<IPrinterCameraStreamDriver>(Key, (_, _) => new Camera(this));
         cli = PrinterApplication.Build(builder);
         scope = cli.CreateAsyncScope();
@@ -52,7 +57,8 @@ public sealed class CameraHttpTests : IAsyncLifetime, IDisposable
         web.Logging.ClearProviders();
         web.WebHost.UseKestrelCore().UseSockets().ConfigureKestrel(o => o.Listen(IPAddress.Loopback, 0));
         app = web.Build();
-        var api = new PrinterApi(registry, scope.ServiceProvider.GetRequiredService<PrinterSession>(),
+        app.UseWebSockets();
+        api = new PrinterApi(registry, scope.ServiceProvider.GetRequiredService<PrinterSession>(),
             grants, app.Lifetime.ApplicationStopping);
         app.Run(api.HandleAsync);
     }
@@ -138,6 +144,53 @@ public sealed class CameraHttpTests : IAsyncLifetime, IDisposable
     }
 
     [Fact]
+    public async Task Progress_subscription_keeps_updating_during_media_outage()
+    {
+        recovery = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(limit.Token);
+        var monitor = api.MonitorAsync(stop.Token);
+        using var socket = new ClientWebSocket();
+        socket.Options.Proxy = null;
+        try
+        {
+            var uri = new UriBuilder(app.Urls.Single()) { Scheme = "ws", Path = "/api/v1/events" };
+            await socket.ConnectAsync(uri.Uri, limit.Token);
+            await SendAsync(socket, $$"""{"op":"auth","requestId":"1","accessToken":"{{b.AccessToken}}"}""");
+            await ReceiveAsync(socket, "ready");
+            await SendAsync(socket, """{"op":"subscribe","requestId":"2","subId":"s","topics":["printer.progress"]}""");
+            await ReceiveAsync(socket, "subscribed");
+            await ReceiveAsync(socket, "snapshot");
+            using var live = await GetAsync("cameras/4/live", b);
+            Assert.Equal("key", await ReadPartAsync(live));
+            Interlocked.Exchange(ref interrupt, 1);
+            while (await ReadPartAsync(live) != "reconnecting") limit.Token.ThrowIfCancellationRequested();
+            Interlocked.Exchange(ref percent, 52);
+            var update = await ReceiveAsync(socket, "update");
+            Assert.Equal(52, update.GetProperty("data").GetProperty("progress").GetProperty("percent").GetInt32());
+            recovery.SetResult();
+            Assert.Equal("key", await ReadPartAsync(live));
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => monitor);
+        }
+    }
+
+    private ValueTask SendAsync(ClientWebSocket socket, string message) =>
+        socket.SendAsync(Encoding.UTF8.GetBytes(message).AsMemory(), WebSocketMessageType.Text, true, limit.Token);
+
+    private async Task<JsonElement> ReceiveAsync(ClientWebSocket socket, string type)
+    {
+        byte[] buffer = new byte[4096];
+        var result = await socket.ReceiveAsync(buffer.AsMemory(), limit.Token);
+        Assert.True(result.EndOfMessage);
+        using var json = JsonDocument.Parse(buffer.AsMemory(0, result.Count));
+        Assert.Equal(type, json.RootElement.GetProperty("type").GetString());
+        return json.RootElement.Clone();
+    }
+
+    [Fact]
     public void Blocked_viewer_is_disconnected_without_dropping_deltas_for_another_viewer()
     {
         var slow = new CameraViewer();
@@ -203,7 +256,25 @@ public sealed class CameraHttpTests : IAsyncLifetime, IDisposable
         return "key";
     }
 
-    private sealed class Reader : IPrinterDriver
+    [Fact]
+    public void Keyframes_reuse_current_parameters_but_recovery_must_supply_its_own()
+    {
+        const string lens = "cameras/4";
+        static CameraStreamFrame Frame(string hex, bool key = true) => new(lens, "2026-12-16T12:00:00.0000000+00:00",
+            "h264-annex-b", key, Convert.ToBase64String(Convert.FromHexString(hex)));
+        var parameters = new CameraParameters();
+        parameters.Decode(Frame("000001670100000168020000016588"), lens);
+        parameters.Decode(Frame("00000168030000014180", false), lens);
+        var key = Frame("00000109100000016588");
+        Assert.Equal("0000010910000001670100000168030000016588", Convert.ToHexString(parameters.Decode(key, lens)));
+        var sequenceOnly = Frame("00000167040000016588");
+        Assert.Equal("000001670400000168030000016588", Convert.ToHexString(parameters.Decode(sequenceOnly, lens)));
+        var pictureOnly = Frame("00000168050000016588");
+        Assert.Equal("000001670400000168050000016588", Convert.ToHexString(parameters.Decode(pictureOnly, lens)));
+        Assert.Throws<IOException>(() => new CameraParameters().Decode(key, lens));
+    }
+
+    private sealed class Reader(CameraHttpTests owner) : IPrinterDriver
     {
         public CredentialInput? CredentialInput => null;
         public ConnectionCheck CheckConnection(PrinterConnection connection) => new(null, null);
@@ -211,7 +282,7 @@ public sealed class CameraHttpTests : IAsyncLifetime, IDisposable
         {
             var snapshot = new SnapshotBuilder("2026-01-01T00:00:00.0000000+00:00");
             snapshot.SetCoverage("status", "complete");
-            snapshot.Root.Add(FaberComponents.PrintStatus, new("idle", null, null, null, null, null, null, null));
+            snapshot.Root.Add(FaberComponents.PrintStatus, new("RUNNING", null, Volatile.Read(ref owner.percent), null, null, null, null, null));
             return Task.FromResult(snapshot.Build());
         }
     }
@@ -230,15 +301,18 @@ public sealed class CameraHttpTests : IAsyncLifetime, IDisposable
 
         public async Task<CameraStreamFrame> NextAsync(string? cameraId, CancellationToken token)
         {
+            bool first = !started;
             if (!started)
             {
                 started = true;
                 Interlocked.Increment(ref owner.starts);
                 Interlocked.Increment(ref owner.active);
             }
+            if (Volatile.Read(ref owner.starts) > 1 && owner.recovery is { } pending)
+                await pending.Task.WaitAsync(token);
             await Task.Delay(40, token);
             if (Interlocked.Exchange(ref owner.interrupt, 0) != 0) throw new IOException("private diagnostic");
-            return Frame();
+            return first ? Frame() : Frame() with { DataBase64 = Convert.ToBase64String(Picture[10..]) };
         }
 
         private static CameraStreamFrame Frame() => new("cameras/4", "2026-12-16T12:00:00.0000000+00:00",

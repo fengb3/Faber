@@ -153,18 +153,17 @@ internal sealed class CameraRelay(PrinterRegistry registry, PrinterSession sessi
     private async Task<bool> PumpAsync(BoundPrinter target, Source source, CancellationToken token)
     {
         var camera = target.CameraStream ?? throw new IOException("驱动不支持实况。");
-        bool first = true;
+        var parameters = new CameraParameters();
         while (!token.IsCancellationRequested)
         {
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
             limit.CancelAfter(TimeSpan.FromSeconds(25));
             var frame = await camera.NextAsync(source.Lens, limit.Token);
             limit.Token.ThrowIfCancellationRequested();
-            var bytes = CameraFrameValidation.Decode(frame, source.Lens, first || frame.IsKeyFrame);
+            var bytes = parameters.Decode(frame, source.Lens);
             if (!Current(source.Printer)) return false;
             source.Started = true;
             if (!Broadcast(source, new(bytes, frame.ObservedAt, frame.IsKeyFrame))) return false;
-            first = false;
         }
         return false;
     }
