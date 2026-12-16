@@ -37,10 +37,12 @@ internal sealed partial class PrinterRegistry
     private readonly IPrinterCredentialStore credentials;
     private readonly PrinterDrivers drivers;
 
-    public PrinterRegistry(PrinterDrivers drivers) : this(Environment.GetEnvironmentVariable("FABER_HOME") is { Length: > 0 } home
+    internal static string Home => Environment.GetEnvironmentVariable("FABER_HOME") is { Length: > 0 } home
         ? home
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData,
-            Environment.SpecialFolderOption.DoNotVerify), "Faber"), null, drivers)
+            Environment.SpecialFolderOption.DoNotVerify), "Faber");
+
+    public PrinterRegistry(PrinterDrivers drivers) : this(Home, null, drivers)
     {
     }
 

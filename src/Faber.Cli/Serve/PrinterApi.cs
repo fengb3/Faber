@@ -1,0 +1,196 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Faber.Registry;
+using Microsoft.AspNetCore.Http;
+
+namespace Faber.Serve;
+
+internal sealed record PairRequest(string Code);
+internal sealed record ApiError(QueryError Error);
+internal sealed record PrinterList(PrinterInfo[] Items);
+internal sealed record PrinterInfo(Guid Id, string Name, string Driver, string Via, string Host,
+    string? DeviceId, bool HasSavedAccessCode)
+{
+    internal static PrinterInfo From(RegisteredPrinter p) => new(p.Id, p.Name, p.Driver, p.Via, p.Host, p.DeviceId, p.HasSavedAccessCode);
+}
+
+internal sealed record Sample(Guid PrinterId, string PrinterName, string Source, DateTime ObservedAt,
+    string? State, string? JobName, int? ProgressPercent, int? Layer, int? TotalLayers, int? RemainingMinutes,
+    double? NozzleCelsius, double? BedCelsius);
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, AllowDuplicateProperties = false,
+    UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow)]
+[JsonSerializable(typeof(PairRequest))]
+[JsonSerializable(typeof(ApiError))]
+[JsonSerializable(typeof(PrinterList))]
+[JsonSerializable(typeof(Sample))]
+internal sealed partial class ApiJson : JsonSerializerContext;
+
+internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession session, ClientGrants grants, CancellationToken stopping)
+{
+    internal async Task HandleAsync(HttpContext context)
+    {
+        var request = context.Request;
+        context.Response.Headers.CacheControl = "no-store";
+        context.Response.Headers.Connection = "close";
+        try
+        {
+            if (HttpMethods.IsPost(request.Method) && request.Path.Value == "/api/v1/pair")
+                await PairAsync(context);
+            else
+                await AuthorizedAsync(context);
+        }
+        catch (Exception) when (context.RequestAborted.IsCancellationRequested || context.Response.HasStarted)
+        {
+            context.Abort();
+        }
+        catch (Exception)
+        {
+            // Never pass plugin, credential, filesystem or JSON diagnostics to the client.
+            await ErrorAsync(context, 503, "printer_unavailable", "服务或打印机暂时不可用。");
+        }
+    }
+
+    private async Task PairAsync(HttpContext context)
+    {
+        var request = context.Request;
+        PairRequest? body;
+        try
+        {
+            body = await JsonSerializer.DeserializeAsync(request.Body, ApiJson.Default.PairRequest, context.RequestAborted);
+        }
+        catch (Exception ex) when (ex is JsonException or BadHttpRequestException)
+        {
+            body = null;
+        }
+        if (request.QueryString.HasValue || string.IsNullOrWhiteSpace(body?.Code))
+        {
+            await InvalidAsync(context);
+            return;
+        }
+        var auth = grants.Exchange(body.Code, out int retryAfter);
+        if (retryAfter > 0)
+        {
+            context.Response.Headers.RetryAfter = retryAfter.ToString(CultureInfo.InvariantCulture);
+            await ErrorAsync(context, 429, "rate_limited", "配对尝试过于频繁。");
+        }
+        else if (auth is null)
+        {
+            await ErrorAsync(context, 401, "invalid_pairing_code", "配对码无效或已过期。");
+        }
+        else
+        {
+            context.Response.StatusCode = 201;
+            await context.Response.WriteAsJsonAsync(auth, ServiceJson.Default.Authorization, contentType: null, cancellationToken: context.RequestAborted);
+        }
+    }
+
+    private async Task AuthorizedAsync(HttpContext context)
+    {
+        string header = context.Request.Headers.Authorization.ToString();
+        Action abort = context.Abort;
+        if (!header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
+            || grants.Authorize(header[7..], abort) is not Guid id)
+        {
+            context.Response.Headers.WWWAuthenticate = "Bearer";
+            await ErrorAsync(context, 401, "unauthorized", "需要有效的客户端授权。");
+            return;
+        }
+        try
+        {
+            await QueryAsync(context);
+        }
+        finally
+        {
+            grants.Release(id, abort);
+        }
+    }
+
+    private Task QueryAsync(HttpContext context)
+    {
+        var request = context.Request;
+        if (!HttpMethods.IsGet(request.Method)) return UnknownAsync(context);
+        string[] parts = request.Path.Value?.Split('/') ?? [];
+        return parts switch
+        {
+            ["", "api", "v1", "printers"] => ListAsync(context),
+            ["", "api", "v1", "printers", var id] => PrinterAsync(context, id, false),
+            ["", "api", "v1", "printers", var id, "status"] => PrinterAsync(context, id, true),
+            _ => UnknownAsync(context)
+        };
+    }
+
+    private Task ListAsync(HttpContext context)
+    {
+        var query = context.Request.Query;
+        string? driver = null;
+        if (query.Count != 0)
+        {
+            if (query.Count != 1 || !query.TryGetValue("driver", out var values) || values.Count != 1
+                || string.IsNullOrWhiteSpace(values[0]) || values[0]!.Any(c => char.IsWhiteSpace(c) || c == '/'))
+                return InvalidAsync(context);
+            driver = values[0];
+        }
+        var result = new PrinterList(registry.List(driver).Select(PrinterInfo.From).ToArray());
+        return context.Response.WriteAsJsonAsync(result, ApiJson.Default.PrinterList, contentType: null, cancellationToken: context.RequestAborted);
+    }
+
+    private Task PrinterAsync(HttpContext context, string value, bool status)
+    {
+        if (context.Request.QueryString.HasValue || !Guid.TryParseExact(value, "D", out var id))
+            return InvalidAsync(context);
+        var printer = registry.List().FirstOrDefault(p => p.Id == id);
+        if (printer is null) return ErrorAsync(context, 404, "printer_not_found", "找不到已登记的打印机。");
+        if (status) return StatusAsync(context, printer);
+        return context.Response.WriteAsJsonAsync(PrinterInfo.From(printer), ApiJson.Default.PrinterInfo, contentType: null, cancellationToken: context.RequestAborted);
+    }
+
+    private async Task StatusAsync(HttpContext context, RegisteredPrinter printer)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, stopping);
+        // Set a deadline before the native drivers collapse transport timeouts into plugin errors.
+        limit.CancelAfter(TimeSpan.FromSeconds(printer.Driver == "moonraker" ? 9 : 19));
+        Sample? sample;
+        try
+        {
+            sample = await session.RunAsync(printer, async (target, ct) =>
+            {
+                var input = target.Driver.CredentialInput;
+                if ((printer.Driver == "bambu" && printer.DeviceId is null)
+                    || (input?.MissingForStatusMessage is not null && registry.GetSavedAccessCode(printer) is null
+                        && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(input.EnvironmentVariable))))
+                    return null;
+
+                var observation = await target.Driver.ReadAsync(new(["status"]), ct);
+                ObservationValidation.Check(observation, ["status"]);
+                var status = ObservationOutput.Status(printer, observation);
+                if (target.Current.ContainsCredential(status.State ?? "") || target.Current.ContainsCredential(status.JobName ?? ""))
+                    throw new InvalidOperationException("设备报告含有认证数据。");
+                return new Sample(printer.Id, status.PrinterName, status.Source,
+                    DateTimeOffset.Parse(status.ObservedAt, CultureInfo.InvariantCulture).UtcDateTime,
+                    status.State, status.JobName, status.ProgressPercent, status.Layer, status.TotalLayers,
+                    status.RemainingMinutes, status.NozzleCelsius, status.BedCelsius);
+            }, limit.Token);
+        }
+        catch (Exception ex) when (ex is TimeoutException || limit.IsCancellationRequested)
+        {
+            context.RequestAborted.ThrowIfCancellationRequested();
+            await ErrorAsync(context, 504, "printer_timeout", "等待打印机报告超时。");
+            return;
+        }
+        if (sample is null)
+            await ErrorAsync(context, 409, "printer_not_configured", "请核对打印机序列号和凭据。");
+        else
+            await context.Response.WriteAsJsonAsync(sample, ApiJson.Default.Sample, contentType: null, cancellationToken: context.RequestAborted);
+    }
+
+    private static Task InvalidAsync(HttpContext context) => ErrorAsync(context, 400, "invalid_request", "请求格式无效。");
+    private static Task UnknownAsync(HttpContext context) => ErrorAsync(context, 404, "not_found", "接口不存在。");
+
+    private static Task ErrorAsync(HttpContext context, int status, string code, string message)
+    {
+        context.Response.StatusCode = status;
+        return context.Response.WriteAsJsonAsync(new ApiError(new(code, message)), ApiJson.Default.ApiError, contentType: null, cancellationToken: context.RequestAborted);
+    }
+}

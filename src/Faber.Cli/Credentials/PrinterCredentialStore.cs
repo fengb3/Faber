@@ -96,7 +96,7 @@ internal sealed class PrinterCredentialStore(string directory) : IPrinterCredent
         }
     }
 
-    private static FileStream CreatePrivateFile(string path)
+    internal static FileStream CreatePrivateFile(string path)
     {
         if (OperatingSystem.IsWindows())
         {

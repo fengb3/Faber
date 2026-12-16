@@ -31,8 +31,12 @@
       <ResolvedFileToPublish Include="@(_FaberRuntimeNotice)"
                              RelativePath="licenses/dotnet/%(_FaberRuntimeNotice.Filename)%(_FaberRuntimeNotice.Extension)"
                              CopyToPublishDirectory="PreserveNewest" />
-      <ResolvedFileToPublish Include="%(RuntimeCopyLocalItems.RelativeDir)../../THIRD-PARTY-NOTICES.TXT"
-                             Condition="'%(RuntimeCopyLocalItems.NuGetPackageId)' == 'Microsoft.Extensions.DependencyInjection'"
+      <_FaberWebNotice Include="%(ResolvedRuntimePack.PackageDirectory)/LICENSE.txt;%(ResolvedRuntimePack.PackageDirectory)/THIRD-PARTY-NOTICES.TXT"
+                       Condition="'%(ResolvedRuntimePack.FrameworkName)' == 'Microsoft.AspNetCore.App'" />
+      <ResolvedFileToPublish Include="@(_FaberWebNotice)"
+                             RelativePath="licenses/aspnetcore/%(_FaberWebNotice.Filename)%(_FaberWebNotice.Extension)"
+                             CopyToPublishDirectory="PreserveNewest" />
+      <ResolvedFileToPublish Include="$(NuGetPackageRoot)/microsoft.extensions.dependencyinjection/10.0.15/THIRD-PARTY-NOTICES.TXT"
                              RelativePath="licenses/Microsoft.Extensions/THIRD-PARTY-NOTICES.TXT" CopyToPublishDirectory="PreserveNewest" />
     </ItemGroup>
   </Target>

@@ -2,7 +2,7 @@
 
 本版 SDK 仅按 GNU AGPL 第 3 版（`AGPL-3.0-only`）提供。许可、历史 MIT 声明和对应源码获取方式见包内 `LICENSE`、`licenses/Faber-MIT.txt` 和 `SOURCE.md`。分发插件时请核实与 SDK 组合后的适用条款。
 
-Faber.Sdk 0.2.0 提供 Faber 打印机驱动的公共接口和组件类型。驱动插件同时引用 `SuperCli.PluginSdk` 0.2.2，按宿主的运行时标识（RID）发布为 Native AOT 原生库。
+Faber.Sdk 0.3.0 沿用 0.2.0 契约，提供 Faber 打印机驱动的公共接口和组件类型。驱动插件同时引用 `SuperCli.PluginSdk` 0.2.2，按宿主的运行时标识（RID）发布为 Native AOT 原生库。
 
 实现 `IPrinterDriver`，通过 `CheckConnection` 离线校验登记参数，通过 `ReadAsync` 返回一次观测。在插件服务注册入口导入 `ICurrentPrinter`，将驱动以 `driver/via` 为 key 导出。品牌命令和驱动服务可以解析同一个 scoped 协议客户端。在实际查询时以该 key 调用 `GetTarget`，需要凭据时再调用 `ReadCredential`。
 
