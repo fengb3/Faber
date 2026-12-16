@@ -73,7 +73,7 @@ internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession sessio
                 ? await driver.ProbeAsync(ct)
                 : await ProbeLegacyAsync(target.Driver, ct);
             ct.ThrowIfCancellationRequested();
-            return ProjectProbe(printer, target, probe);
+            return ProjectProbe(printer, target, probe, ct);
         }, limit.Token);
     }
 
@@ -90,7 +90,7 @@ internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession sessio
         }
     }
 
-    private ProbeResult ProjectProbe(RegisteredPrinter printer, BoundPrinter target, PrinterProbe probe)
+    private ProbeResult ProjectProbe(RegisteredPrinter printer, BoundPrinter target, PrinterProbe probe, CancellationToken token)
     {
         if (probe.Failure is { } failure) return ProbeResult.Failed(failure);
         if (probe.Observation is null) return ProbeResult.Failed(ProbeFailure.Protocol);
@@ -102,9 +102,9 @@ internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession sessio
                 || (status.Job is not null && target.Current.ContainsCredential(
                     JsonSerializer.Serialize(status.Job, ComponentJson.Default.JobDetails))))
                 return ProbeResult.Failed(ProbeFailure.Protocol);
-            var id = registry.Track(printer, status, probe.Observation.ObservedAt, monitor: true);
+            var tracking = registry.Track(printer, status, probe.Observation.ObservedAt, monitor: true, token);
             return new ProbeResult(new(sample.ObservedAt, sample.ProgressPercent, sample.Layer,
-                sample.TotalLayers, sample.RemainingMinutes), null, new(status, id));
+                sample.TotalLayers, sample.RemainingMinutes), null, new(status, tracking));
         }
         catch (InvalidOperationException)
         {

@@ -43,7 +43,7 @@ PrinterObservation observation = snapshot.Build();
 
 - `Phase` 在 `Active=true` 时可为 `preparing`、`running`、`paused`，在 `Active=false` 时可为 `idle`、`ended`。其他情况使用 `unknown`。
 - `Plate` 为盘号。`SkippedObjectIds` 只含本单本盘确认跳过的正整数编号，不能核实时传 `null`，确定无跳件传空数组。`ErrorCode` 为设备当前报告的整数码。
-- 仅结束时提供 `EndEvidence`。明确正常结束用 `finish`，明确取消用 `cancel`，明确故障结束用 `fault`，只能确认停止用 `stop`，证据冲突用 `conflict`。缺少判断能力时留空。所有字段不得含凭据或诊断文本。
+- `EndEvidence` 须关联当前任务。完整证据确认正常结束用 `finish`，明确取消用 `cancel`，明确故障结束用 `fault`，只能确认停止用 `stop`，证据冲突用 `conflict`。缺少当前任务的有效完整基线时，可用 `Phase=unknown` 和 `partialStop` 或 `partialFinish` 表示仅在增量看到停止或完成，供复核冲突。这两种值不能确认结束。缺少判断能力时留空。所有字段不得含凭据或诊断文本。
 
 ## 0.3.2 可选连接探测
 

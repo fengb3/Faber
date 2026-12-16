@@ -33,6 +33,7 @@ internal sealed partial class BambuReports
     private BambuModel? model;
     private ulong functions;
     private bool hasFullReadings;
+    private bool hasJobBaseline;
     private string? subtaskName;
     private string? gcodeFile;
 
@@ -241,7 +242,13 @@ internal sealed partial class BambuReports
     private void MergeReadings(JsonElement print, bool full, DateTimeOffset receivedAt)
     {
         var task = ReadTaskId(print, full ? null : Latest?.DeviceTaskId);
-        bool reset = full || (IncludeJob && Latest is not null && task != Latest.DeviceTaskId);
+        bool reset = full || (IncludeJob && (task != Latest?.DeviceTaskId || ProjectChanged(print)));
+        if (IncludeJob)
+        {
+            var state = ReadString(print, "gcode_state", null);
+            if (full) hasJobBaseline = task is not null && state != "IDLE" && JobActive(state).HasValue;
+            else if (reset || state == "IDLE") hasJobBaseline = false;
+        }
         MergeJob(print, full, reset);
         var previous = reset ? null : Latest;
         var temperatures = full ? null : Latest;

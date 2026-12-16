@@ -1,8 +1,19 @@
+using Faber.Registry;
 using Faber.Sdk;
 
 namespace Faber.Serve;
 
-internal sealed record JobObservation(PrintStatus Status, string? JobId);
+internal sealed record JobObservation(PrintStatus Status, JobTracking Tracking)
+{
+    internal JobObservation(PrintStatus status, string? jobId)
+        : this(status, new JobTracking(jobId, JobDisposition.Accepted)) { }
+
+    internal bool SupersededBy(JobAssociation? current) =>
+        Tracking.Disposition == JobDisposition.Rejected ||
+        (Tracking.Expected is { } expected && current is not null && current != expected
+            && (current.DeviceId != expected.DeviceId || current.JobId != expected.JobId
+                || current.Active != expected.Active || current.Conflicts(Status)));
+}
 
 internal sealed record JobReading(DateTime ObservedAt, string? JobId, string? DeviceTaskId, string? JobName,
     int? Plate, string? State, string Phase, string? Result, int? ErrorCode, int[]? SkippedObjectIds, DateTime? EndedAt)
@@ -19,10 +30,14 @@ internal sealed class JobMonitor
 {
     private JobReading? tracked;
     private string? evidence;
+    private int[]? verifiedSkips;
 
     internal JobReading Observe(JobObservation observation, DateTime time)
     {
-        var (status, jobId) = observation;
+        var (status, tracking) = observation;
+        if (tracking.Disposition == JobDisposition.Rejected)
+            return new(time, null, null, null, null, null, "unknown", null, null, null, null);
+
         var details = status.Job;
         string phase = details?.Phase switch
         {
@@ -30,43 +45,88 @@ internal sealed class JobMonitor
             "running" or "paused" or "preparing" when status.Active == true => details.Phase,
             _ => "unknown"
         };
-        var device = string.IsNullOrWhiteSpace(status.DeviceTaskId) ? null : status.DeviceTaskId;
-        var reading = new JobReading(time, status.Active == true && device is not null ? jobId : null,
-            device, status.JobName, details?.Plate, status.State, phase, null, details?.ErrorCode,
-            details?.SkippedObjectIds, null);
-
         if (phase == "idle")
         {
-            tracked = null;
+            Reset();
             return new(time, null, null, null, null, status.State, phase, null, null, null, null);
         }
-        if (tracked is not null && !Matches(tracked, reading)) tracked = null;
-        if (phase == "ended" && tracked is not null)
+        var device = string.IsNullOrWhiteSpace(status.DeviceTaskId) ? null : status.DeviceTaskId;
+        var reading = new JobReading(time, status.Active == true && device is not null ? tracking.JobId : null,
+            device, status.JobName, details?.Plate, status.State, phase, null, details?.ErrorCode,
+            details?.SkippedObjectIds, null);
+        if (device is null) return reading;
+        if (tracking.Disposition == JobDisposition.Conflict || Conflicts(status, tracking))
         {
-            tracked = End(tracked, reading, details!.EndEvidence);
+            Reset();
+            return reading with { JobId = null };
+        }
+        if (phase is "running" or "paused" or "preparing")
+            return Active(reading, tracking.Expected);
+
+        return ObserveEnd(reading, details?.EndEvidence, tracking);
+    }
+
+    private JobReading ObserveEnd(JobReading reading, string? next, JobTracking tracking)
+    {
+        if (tracked is null || tracked.DeviceTaskId != reading.DeviceTaskId) return reading;
+        if ((tracking.Expected is { } association && association.JobId != tracked.JobId)
+            || (reading.Phase == "ended" && tracking.Disposition == JobDisposition.Unidentified))
+        {
+            Reset();
+            return reading;
+        }
+        if (reading.Phase == "ended")
+        {
+            tracked = End(tracked, reading, next);
             return tracked;
         }
-
-        evidence = null;
-        tracked = phase is "preparing" or "running" or "paused" && reading.JobId is not null ? reading : null;
+        // Unverified terminal deltas may contradict a later full report,
+        // but can neither prove an end nor retire an active association.
+        if (next is "partialStop" or "partialFinish") MergeEvidence(next);
         return reading;
     }
 
-    private static bool Matches(JobReading previous, JobReading current) =>
-        current.DeviceTaskId is not null && current.DeviceTaskId == previous.DeviceTaskId
-        && (current.JobName is null || previous.JobName is null || current.JobName == previous.JobName)
-        && (current.Plate is null || previous.Plate is null || current.Plate == previous.Plate);
+    private bool Conflicts(PrintStatus status, JobTracking tracking) =>
+        tracked is not null && tracked.DeviceTaskId == status.DeviceTaskId
+        && (tracking.Expected is null || tracking.Expected.JobId == tracked.JobId)
+        && JobAssociation.Conflicts(tracked.JobName, tracked.Plate, status);
+
+    private void Reset()
+    {
+        tracked = null;
+        verifiedSkips = null;
+        evidence = null;
+    }
+
+    private JobReading Active(JobReading reading, JobAssociation? association)
+    {
+        if (tracked?.DeviceTaskId != reading.DeviceTaskId || tracked?.JobId != reading.JobId)
+            Reset();
+        if (reading.JobId is null) return reading;
+
+        evidence = null;
+        verifiedSkips = reading.SkippedObjectIds ?? verifiedSkips;
+        // A gap in the live display does not weaken previously verified constraints.
+        tracked = reading with
+        {
+            JobName = reading.JobName ?? tracked?.JobName ?? association?.Name,
+            Plate = reading.Plate ?? tracked?.Plate ?? association?.Plate
+        };
+        return reading;
+    }
 
     private void MergeEvidence(string? next)
     {
-        // FAILED is a stop, not a cause. An explicit zero later must not erase
-        // confirmed evidence. Contradictory terminal reports cannot prove success.
-        if (next is "finish" or "cancel" or "fault" or "stop" or "conflict")
+        evidence = (evidence, next) switch
         {
-            if (evidence is null || evidence == next) evidence = next;
-            else if (evidence == "stop" && next is "cancel" or "fault") evidence = next;
-            else if (next != "stop" || evidence == "finish") evidence = "conflict";
-        }
+            (_, null) => evidence,
+            (null, _) => next,
+            ("partialFinish", "finish") => next,
+            ("finish", "partialFinish") => evidence,
+            ("partialStop" or "stop", "stop" or "cancel" or "fault") => next,
+            ("stop" or "cancel" or "fault", "stop" or "partialStop") => evidence,
+            _ => evidence == next ? evidence : "conflict"
+        };
     }
 
     private JobReading End(JobReading previous, JobReading current, string? next)
@@ -80,6 +140,8 @@ internal sealed class JobMonitor
             "fault" => "failed",
             _ => rechecked && evidence is not null ? "endedUnknown" : null
         };
+        if (current.SkippedObjectIds is { Length: > 0 } || verifiedSkips is null)
+            verifiedSkips = current.SkippedObjectIds;
         return current with
         {
             JobId = previous.JobId,
@@ -88,8 +150,7 @@ internal sealed class JobMonitor
             Result = result,
             ErrorCode = rechecked && previous.ErrorCode is > 0 && current.ErrorCode is null or 0
                 ? previous.ErrorCode : current.ErrorCode,
-            SkippedObjectIds = current.SkippedObjectIds is { Length: > 0 }
-                ? current.SkippedObjectIds : previous.SkippedObjectIds ?? current.SkippedObjectIds
+            SkippedObjectIds = verifiedSkips
         };
     }
 }

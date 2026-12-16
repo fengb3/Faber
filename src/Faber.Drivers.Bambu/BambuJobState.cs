@@ -33,9 +33,21 @@ internal sealed partial class BambuReports
             "FINISH" or "FAILED" => "ended",
             _ => "unknown"
         };
-        if (!isX2D || !hasFullReadings || status.DeviceTaskId is null || phase is "idle" or "unknown")
+        if (!isX2D || status.DeviceTaskId is null || phase is "idle" or "unknown")
             return new(phase, null, null, null, null);
 
+        // An explicit plate can disprove identity even without a usable full report.
+        int? plate = plateId is > 0 ? plateId : null;
+        if (!hasJobBaseline && phase == "ended")
+            return new("unknown", plate, null, null, status.State == "FAILED" ? "partialStop" : "partialFinish");
+        if (!hasJobBaseline) return new(phase, plate, null, null, null);
+
+        bool project = printType == "local" && subtaskName is not null && PlateMatches();
+        return new(phase, plate, project ? skipped : null, JobError, EndEvidence(status.State));
+    }
+
+    private string? EndEvidence(string? state)
+    {
         // Only classify documented X2D print_error values, never HMS or a command reply.
         // See docs/versions/0.3.x-serve.md#v033 for the pinned Studio code table.
         string? evidence = JobError switch
@@ -44,14 +56,12 @@ internal sealed partial class BambuReports
             0x03004000 or 0x03004002 or 0x05004003 => "fault",
             _ => null
         };
-        string? end = status.State switch
+        return state switch
         {
             "FINISH" => evidence is null ? "finish" : "conflict",
             "FAILED" => evidence ?? "stop",
             _ => null
         };
-        bool project = printType == "local" && subtaskName is not null && PlateMatches();
-        return new(phase, plateId is > 0 ? plateId : null, project ? skipped : null, JobError, end);
     }
 
     private bool PlateMatches()
@@ -59,6 +69,11 @@ internal sealed partial class BambuReports
         string member = string.Create(CultureInfo.InvariantCulture, $"plate_{plateId}.gcode");
         return plateId is > 0 && (gcodeFile == member || gcodeFile == "Metadata/" + member || gcodeFile == "/data/Metadata/" + member);
     }
+
+    private bool ProjectChanged(JsonElement print) =>
+        (plateId.HasValue && ReadInt(print, "plate_idx", plateId) != plateId)
+        || (subtaskName is not null && ReadString(print, "subtask_name", subtaskName) != subtaskName)
+        || (gcodeFile is not null && ReadString(print, "gcode_file", gcodeFile) != gcodeFile);
 
     private void MergeJob(JsonElement print, bool full, bool reset)
     {

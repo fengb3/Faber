@@ -312,12 +312,14 @@ pwsh -NoProfile -File ./scripts/serve-check.ps1 -Server "http://${ip}:18788" -Pr
 ```powershell
 $file = (Resolve-Path (Read-Host '本次切片包路径')).Path
 $slot = Read-Host '对应料槽 ID，例如 ams-0/slot-1'
-& $cli job send --printerName $name --file $file --storage usb --print --plate 1 --filament "1=$slot"
+$receipt = & $cli job send --printerName $name --file $file --storage usb --print --plate 1 --filament "1=$slot" | ConvertFrom-Json
+if ($receipt.success -ne $true -or -not $receipt.jobId) { throw '发送未确认，请查面板，勿重发' }
+$receipt.jobId
 ```
 
-核对发送编号、设备随后出现的新编号、双端任务名和盘号。若刚开始仍在准备，记录实际状态。确认首层正常后让 B 输入 `d`，A 继续收进度。进度变化后 B 输入 `r`，应直接看到当前任务。保持两端在线，让打印自然完成。核对两件成品、同单 `FINISH`、`phase=ended` 和 `result=completed`。这是必验项。记录从最后活动报告到结束的时间线，`endedAt` 应为空。若直接回到空闲且漏采结束，记待复验。
+等设备报告本单的新 `deviceTaskId`。核实关联后，发送回执的 `$receipt.jobId`、独立 `printer status` 的 `jobId`、A 与 B 的 `job.jobId` **四者必须相等**。设备编号另行比对，回执里暂缺时等后续活动报告。核对两端任务名和盘号。若仍在准备，记录实际状态。漏采、无法关联或编号不符时保留待查，不重发。确认首层正常后让 B 输入 `d`，A 继续收进度。进度变化后 B 输入 `r`，应直接看到当前任务。保持两端在线，让打印自然完成。核对两件成品、同单 `FINISH`、`phase=ended` 和 `result=completed`。这是必验项。记录从最后活动报告到结束的时间线，`endedAt` 应为空。若直接回到空闲且漏采结束，记待复验。
 
-**第二单 · 机身面板同名重打，暂停、继续和直接终止。** 面板选择第一单保存在 USB 的同一文件同一盘。确认新设备编号和新本机编号，无旧结果和跳件。名称可能去掉后缀。每行命令分开执行，每步用面板和两端复查同一活动单后再继续。
+**第二单 · 机身面板同名重打，暂停、继续和直接终止。** 面板选择第一单保存在 USB 的同一文件同一盘。核实设备新编号后，CLI、A、B 的活动 `jobId` 应彼此相同且与第一单不同，无旧结果和跳件。名称可能去掉后缀。每行命令分开执行，每步用面板和两端复查同一活动单后再继续。
 
 ```powershell
 & $cli printer status --printerName $name
@@ -332,7 +334,7 @@ $slot = Read-Host '对应料槽 ID，例如 ams-0/slot-1'
 
 暂停、继续应保留同一编号。终止后面板确认停止，独立 CLI 的活动编号可清空。订阅保留同单结束关联。只有 `FAILED` 时先等新报告，原因仍不明时为 `endedUnknown`。若同单报告 50348044 则应变为 `terminated`。分别记录首次读回和后续帧，未采到取消码就保留未知，不重复终止。
 
-**第三单 · Studio 开打，跳件后正常完成。** 清盘后在 Bambu Studio 直接发起双件任务，不执行 Faber 发送命令。确认出现新的任务关联，按[选件图说明](0.2.x-print-jobs.md#还原打印件俯视轮廓)比对当前盘的清单、左右位置和编号。图不可信、归属不明、仅剩一件或已经换单时停止跳件测试。
+**第三单 · Studio 开打，跳件后正常完成。** 清盘后在 Bambu Studio 直接发起双件任务，不执行 Faber 发送命令。核实设备新编号后，CLI、A、B 的活动 `jobId` 应彼此相同，且与前两单都不同。确认没有上单的结果和跳件，再按[选件图说明](0.2.x-print-jobs.md#还原打印件俯视轮廓)比对当前盘的清单、左右位置和编号。图不可信、归属不明、仅剩一件或已经换单时停止跳件测试。
 
 ```powershell
 & $cli job objects --printerName $name
@@ -352,8 +354,14 @@ $object = [int](Read-Host '核实后要跳过的一件的编号')
 在源码根目录用合成报告和回环复查失败、迟到码、换单和撤销。这条命令不需要打印机。
 
 ```powershell
-dotnet test tests/Faber.Tests -c Release --filter 'FullyQualifiedName~JobMonitorTests|FullyQualifiedName~Service_reuses_submission|FullyQualifiedName~Job_only_peers'
+dotnet test tests/Faber.Tests -c Release --filter 'FullyQualifiedName~JobMonitorTests|FullyQualifiedName~JobTrackingTests|FullyQualifiedName~Service_reuses_submission|FullyQualifiedName~Job_only_peers|FullyQualifiedName~Cancelled_probe_does_not_commit'
 ```
+
+核对测试无失败、无跳过。以下反例只用模拟数据验证。
+
+- 同号先见盘 1，再缺盘号，最后盘 2 结束，两端都不能报原单完成。缺标题后换标题、暂停时换盘同样不能沿用旧编号。
+- 旧单完整报告接新单结束增量，或仅见 `FAILED` 增量后出现同单完整 `FINISH`，不能判成功。夹入异号或无号结束帧之后，原单仍可核对完成、迟到取消码或故障码。
+- 新单已确认后旧探测才返回，或旧 CLI 读数晚写入，不能回滚新单。等待登记写锁时取消，不能留下新关联。验证同盘 `[3] → 缺测 → FINISH []` 最终保留 `[3]`，换单后清除。
 
 若断开，先看面板和独立状态。服务采不到报告时任务和进度应置空，恢复后应先给当前快照。脚本等待超过 120 秒或队列满会退出，重新配对并记录新增授权。遇到发送结果不明、故障、证书异常或任务不符时停止后续命令，按设备提示处置，确认现场状态后再决定是否继续。不要为验证故障码制造故障。停止服务不会终止打印。
 

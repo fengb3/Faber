@@ -147,6 +147,27 @@ public sealed class PrinterApiTests : IAsyncLifetime
         Assert.Null(job.SkippedObjectIds);
     }
 
+    [Fact]
+    public async Task Cancelled_probe_does_not_commit_after_waiting_for_the_registry_lock()
+    {
+        status = new("RUNNING", "part", 1, 1, 10, null, null, null, "71", true);
+        using var stop = new CancellationTokenSource();
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        beforeReturn = () => ready.SetResult();
+        Task<ProbeResult> probe;
+        using (var writer = new FileStream(Path.Combine(home.FullName, "printers.lock"),
+            FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+        {
+            probe = Task.Run(() => api.ProbeAsync(printer, stop.Token), stop.Token);
+            await ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await Task.Delay(200);
+            Assert.False(probe.IsCompleted);
+            await stop.CancelAsync();
+        }
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => probe);
+        Assert.Null(registry.Get("bench").Association);
+    }
+
     private async Task<JsonElement> StatusAsync(int expected)
     {
         var context = new DefaultHttpContext();

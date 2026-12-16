@@ -154,6 +154,41 @@ public sealed class JobMonitorTests
         return new(new(time, 90, 1, 2, 0), null, new(status, ended ? null : "job-" + printer.Name));
     }
 
+    [Theory]
+    [InlineData("70", "RUNNING")]
+    [InlineData("71", null)]
+    [InlineData("71", "IDLE")]
+    public void Delta_cannot_borrow_an_unrelated_or_invalid_baseline(string id, string? state)
+    {
+        Read("RUNNING");
+        var reports = new BambuReports { IncludeJob = true };
+        Parse(reports, $$"""{"msg":0,"printer_type":"N6","task_id":"{{id}}","gcode_state":"{{state}}","print_error":0}""");
+        var delta = Parse(reports, """{"msg":1,"task_id":71,"subtask_name":"same","gcode_state":"FINISH"}""");
+        var reading = monitor.Observe(new(delta, null), time.AddSeconds(1));
+        Assert.Null(reading.Result);
+        Assert.Equal("unknown", reading.Phase);
+    }
+
+    [Fact]
+    public void Partial_stop_cannot_be_overwritten_by_conflicting_full_success()
+    {
+        Read("RUNNING");
+        var delta = Parse(new() { IncludeJob = true }, """{"msg":1,"printer_type":"N6","task_id":71,"gcode_state":"FAILED"}""");
+        Assert.Null(monitor.Observe(new(delta, null), time.AddSeconds(1)).Result);
+        Assert.Null(Read("FINISH").Result);
+    }
+
+    [Fact]
+    public void Changed_plate_in_a_delta_cannot_keep_a_previous_job_even_during_pause()
+    {
+        Read("RUNNING");
+        var reports = new BambuReports { IncludeJob = true };
+        Parse(reports, """{"msg":0,"printer_type":"N6","task_id":71,"plate_idx":1,"gcode_state":"RUNNING"}""");
+        var delta = Parse(reports, """{"msg":1,"task_id":71,"plate_idx":2,"gcode_state":"PAUSE"}""");
+        Assert.Null(monitor.Observe(new(delta, "job-a"), time.AddSeconds(1)).JobId);
+        Assert.Null(Read("FINISH", plate: 2).Result);
+    }
+
     private JobReading Read(string state, string id = "71", string title = "same", string job = "job-a",
         int plate = 1, string skips = "[]", string type = "local", int code = 0)
     {

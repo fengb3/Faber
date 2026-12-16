@@ -280,6 +280,8 @@ faber serve stop
 
 0.3.3 新增只读 WebSocket 主题 `printer.job`。用 `scripts/serve-check.ps1 -PrinterId <登记UUID> -Connection -Job` 查看连接、进度和任务。服务与本机 CLI 共用任务编号，外部开打也能跟踪。设备只报文件名时无法确认是哪次打印。已有插件仍可读状态，更新内置驱动和清单后才能取得新版任务证据。[任务报文](docs/proposals/serve-api.md#任务状态) · [X2D 三种来源验收](docs/versions/x2d-serve-acceptance.md#v033)
 
+升级前先停止旧服务，保留原登记和凭据的安全备份。0.3.3 可读旧登记，跟踪打印时会写入盘号、上一设备任务号等可选字段。旧版 CLI 严格检查登记格式，可能拒绝含新字段的文件。服务与命令行请使用同版，试用时另设临时 `FABER_HOME`。回退前先停服务，切回原版及其原登记目录。
+
 本机管理命令和 HTTP 接口输出 JSON。授权记录保存在登记目录的 `serve/clients.json`，其中只存客户端 ID、名称及令牌摘要。令牌跨重启有效，未兑换的配对码在服务退出后失效。丢失令牌时撤销原授权，重新配对。
 
 ## 当前可用命令

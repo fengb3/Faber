@@ -199,6 +199,10 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
             {
                 Invalidate(feed, printer);
             }
+            else
+            {
+                feed.Target = printer;
+            }
         }
         return printers;
     }
@@ -294,7 +298,7 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
                     if (Canceled()) return;
                     RefreshTargets();
                     if (Canceled() || !feed.Target.MatchesObservation(printer)) return;
-                    if (!Record(feed, printer, result, started)) return;
+                    if (!Record(feed, feed.Target, result, started)) return;
                 }
             }
         }
@@ -309,6 +313,13 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
     {
         if (result.Failure is null) feed.Verified = printer;
         bool retryNow = feed.Monitor.Record(result.Failure, started, Now);
+        if (result.Job?.SupersededBy(printer.Association) == true)
+        {
+            // The device answered, but neither job nor progress belongs to a usable sample.
+            // Keep the private candidate for the next verified report.
+            Publish(feed, null);
+            return retryNow;
+        }
         var job = result.Job is null || result.Progress is null ? null
             : feed.Jobs.Observe(result.Job, result.Progress.ObservedAt);
         Publish(feed, result.Progress, job);
