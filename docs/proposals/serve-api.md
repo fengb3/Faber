@@ -76,6 +76,10 @@ Authorization: Bearer CLIENT_TOKEN
 
 `state` 保留设备上报的字符串，未上报的遥测字段取 `null`，包括层数、任务名和温度。进度为 0–100 的整数，剩余时长以分钟计，温度以摄氏度计。登记与遥测字段分别对应登记模型和 LAN 报告解析。[登记模型](../../src/Faber.Cli/Registry/PrinterRegistry.cs) · [LAN 报告解析](../../src/Faber.Drivers.Bambu/BambuReports.cs)
 
+自动监看和 HTTP 查询仅使用当前登记及目标的已保存凭据。必填凭据缺失时不发起设备请求，凭据可选时允许匿名查询。服务不使用进程环境变量补齐打印机凭据。单次查询在发送成功响应前复核登记 ID、驱动、连接目标、凭据状态和连接版本。读取期间仅改名时返回最新名称。原 ID 已删除时返回 404，同 ID 更换连接或凭据时返回 503。
+
+状态、任务名、进度百分比、当前层、总层数、剩余分钟、喷嘴或热床温度任一有效即可作为本轮读数。文本须非空白，数值 0 有效。完全空白的状态查询返回 503，监看按无效报告处理。
+
 状态查询在 Moonraker 上限时 9 秒，其他驱动限时 19 秒。服务仅返回本次报告，失败时不会回退到缓存。应用层 HTTP 错误统一用 `{"error":{"code":"printer_not_found","message":"找不到已登记的打印机。"}}`。客户端依据状态码和稳定的 `code` 分支处理。
 
 | HTTP | `code` | 条件 |
@@ -86,7 +90,7 @@ Authorization: Bearer CLIENT_TOKEN
 | 404 | `not_found` | 已认证但路径或方法未开放 |
 | 409 | `printer_not_configured` | 读取状态所需的机身序列号或打印机凭据缺失 |
 | 429 | `rate_limited` | 配对尝试过于频繁，按 `Retry-After` 秒数重试 |
-| 503 / 504 | `printer_unavailable` / `printer_timeout` | 设备连接或认证失败 / 等待报告超时 |
+| 503 / 504 | `printer_unavailable` / `printer_timeout` | 设备连接或认证失败、无可用读数或采样期间目标或凭据变化 / 等待报告超时 |
 
 ## 主题目录
 
@@ -161,6 +165,8 @@ Authorization: Bearer CLIENT_TOKEN
   }
 }
 ```
+
+拓竹遇到无效状态后仍等待同轮有效替代报告。连续两轮仅收到无效状态才报 `protocolError`。无关消息、保留帧和静默不构成协议错误。缺少可选探测接口的旧原生驱动，未分类的读取失败按通信中断重试，持续 30 秒未恢复转为 `offline`。已分类的认证、权限和证书错误仍每 30 秒复查。
 
 错误码覆盖配置缺失或无效（`missingCredential`、`invalidConfiguration`）、登录或授权失败（`authenticationFailed`、`permissionDenied`）、证书校验失败（`certificateError`）、持续协议异常（`protocolError`）、驱动不可用（`driverUnavailable`）及原因未知（`unknown`）。首次登记仍待补齐必要资料的设备用 `unconfigured` 表示。本次运行已连通的设备丢失访问码则返回 `error` 和 `missingCredential`。客户端只按状态与错误码分支。
 

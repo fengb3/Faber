@@ -270,6 +270,8 @@ faber serve stop
 
 每个登记目录只运行一个实例。前台可用 `faber serve --foreground`，按 Ctrl+C 停止。需要另一台电脑访问时，先停止旧实例，再用 `faber serve --host 192.168.1.10 --port 8787` 指定本机的局域网 IP。HTTP 明文传输配对码、令牌和读数，仅限本机或受信局域网。后台模式不注册开机自启。
 
+服务只使用为当前登记和连接目标保存的凭据，前台、后台、自动监看和 HTTP 单次查询遵循同一规则。需要认证时用 `faber printer auth set --printerName <别名>` 为指定设备保存凭据。独立 CLI 查询仍可在没有已保存凭据时使用驱动指定的环境变量。
+
 客户端向 `POST /api/v1/pair` 提交 JSON `{"code":"PAIRING_CODE"}`，保存返回的 `clientId` 和 `accessToken`。后续请求在请求头中携带 `Authorization: Bearer CLIENT_TOKEN`。用 `GET /api/v1/printers` 获取列表，再用登记 UUID 查询 `GET /api/v1/printers/{id}` 和 `GET /api/v1/printers/{id}/status`。列表包含离线设备。状态每次重新采样，失败时返回[明确的错误码](docs/proposals/serve-api.md#http-查询)。请勿将密钥写进 URL 或日志。
 
 用 `GET /api/v1/topics?printerId=<UUID>` 发现主题，连接 `ws://127.0.0.1:8787/api/v1/events`，在 5 秒内用 `auth` 帧认证，再订阅 `printer.progress`。同机共享采样，先收快照，后按主题替换。重连时重新认证和订阅。参见[协议示例](docs/proposals/serve-api.md#websocket-消息)、[PowerShell 客户端](scripts/serve-check.ps1)和[X2D 双客户端验收](docs/versions/x2d-serve-acceptance.md#v031)。

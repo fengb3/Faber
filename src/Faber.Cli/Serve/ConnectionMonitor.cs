@@ -33,8 +33,8 @@ internal sealed class ConnectionMonitor(bool previouslyOnline = false)
     private TimeSpan? lostSince;
     private int retry;
     private bool invalidReport;
+    private bool wasOnline = previouslyOnline;
 
-    internal bool WasOnline { get; private set; } = previouslyOnline;
     internal TimeSpan Next { get; private set; }
     internal ConnectionReading Current { get; private set; } = ConnectionReading.Unknown;
 
@@ -62,13 +62,13 @@ internal sealed class ConnectionMonitor(bool previouslyOnline = false)
         retry = 0;
         if (failure is null)
         {
-            WasOnline = true;
+            wasOnline = true;
             Current = new("online", null);
             Next = started + TimeSpan.FromSeconds(2);
         }
         else
         {
-            Current = !WasOnline && failure is ProbeFailure.MissingConfiguration or ProbeFailure.MissingCredential
+            Current = !wasOnline && failure is ProbeFailure.MissingConfiguration or ProbeFailure.MissingCredential
                 ? new("unconfigured", null) : ConnectionReading.Failed(failure.Value);
             Next = now + TimeSpan.FromSeconds(30);
         }

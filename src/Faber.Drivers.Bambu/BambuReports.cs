@@ -7,10 +7,16 @@ namespace Faber.Drivers.Bambu;
 
 internal sealed partial class BambuReports
 {
+    private static readonly string[] StatusFields =
+    [
+        "gcode_state", "subtask_name", "gcode_file", "mc_percent", "layer_num", "total_layer_num",
+        "mc_remaining_time", "nozzle_temper", "bed_temper",
+    ];
+
     private static readonly string[] ReportFields =
     [
-        "job_attr", "s_obj", "plate_idx", "print_type", "support_bed_leveling", "support_timelapse", "aux", "task_id", "gcode_state", "subtask_name", "gcode_file", "mc_percent", "layer_num", "total_layer_num",
-        "mc_remaining_time", "nozzle_temper", "bed_temper", "bed_target_temper", "chamber_temper", "ctt",
+        "job_attr", "s_obj", "plate_idx", "print_type", "support_bed_leveling", "support_timelapse", "aux", "task_id",
+        .. StatusFields, "bed_target_temper", "chamber_temper", "ctt",
         "ams", "lights_report", "home_flag", "print_error", "mc_print_error_code", "hms",
         "support_chamber", "support_chamber_temp_display", "support_chamber_temp_edit",
         "bed_temp_range", "nozzle_temp_range", "support_chamber_temp_edit_range",
@@ -44,7 +50,8 @@ internal sealed partial class BambuReports
     internal bool SupportsBedControl => (functions & (1UL << 39)) != 0;
     internal int? GetExtruderIndex(string target) => hardware.GetExtruderIndex(target);
 
-    public bool Merge(ReadOnlySequence<byte> payload, DateTimeOffset receivedAt, bool allowCameraOnly = true, bool strict = false)
+    public bool Merge(ReadOnlySequence<byte> payload, DateTimeOffset receivedAt, bool allowCameraOnly = true, bool strict = false,
+        Action? invalidStatus = null)
     {
         try
         {
@@ -59,7 +66,7 @@ internal sealed partial class BambuReports
                 return false;
 
             // Some command replies omit the command name. Never treat them as control observations.
-            if (strict && command.ValueKind == JsonValueKind.Undefined && BambuControlReceipt.HasReceiptFields(print))
+            if ((strict || invalidStatus is not null) && command.ValueKind == JsonValueKind.Undefined && BambuControlReceipt.HasReceiptFields(print))
                 return false;
 
             bool full = IsFullReport(print, command, strict);
@@ -70,14 +77,28 @@ internal sealed partial class BambuReports
                 HasFullReport = false;
                 hasFullReadings = false;
             }
-            return MergePrint(print, full, receivedAt, allowCameraOnly);
+            bool merged = MergePrint(print, full, receivedAt, allowCameraOnly);
+            if (invalidStatus is not null && InvalidStatus(print, command, merged))
+                invalidStatus();
+            return merged;
         }
         catch (JsonException) when (!strict)
         {
-            // Wait for the next report if a payload is incomplete or malformed.
+            // A later usable live report can still complete this request.
+            invalidStatus?.Invoke();
             return false;
         }
     }
+
+    private bool InvalidStatus(JsonElement print, JsonElement command, bool merged) =>
+        (!merged && command.ValueKind == JsonValueKind.String)
+        || (Latest is { State: null } snapshot && !HasPartialStatus(snapshot)
+            && StatusFields.Any(name => print.TryGetProperty(name, out _)));
+
+    internal static bool HasPartialStatus(PrinterSnapshot snapshot) =>
+        snapshot.JobName is not null || snapshot.ProgressPercent is not null || snapshot.Layer is not null
+        || snapshot.TotalLayers is not null || snapshot.RemainingMinutes is not null
+        || snapshot.NozzleCelsius is not null || snapshot.BedCelsius is not null;
 
     private static bool IsFullReport(JsonElement print, JsonElement command, bool strict)
     {

@@ -160,7 +160,15 @@ if ((& $cli printer info --printerName $name | ConvertFrom-Json).id -ne $id) { t
 
 ```powershell
 & $cli printer connection set --printerName $name --via lan --host $device --device-id TEST032INVALID
-& $cli printer auth set --printerName $name   # 假码，核对错误后再继续
+```
+
+**先停在这里。** A、B 都收到 `unconfigured`、`progress:null` 后，才单独执行下一行并隐藏输入假码。两次变更若落在同一轮扫描内，可能跳过中间状态。两端都核对 `certificateError` 后，才执行最后两行恢复。
+
+```powershell
+& $cli printer auth set --printerName $name   # 仅测试用假码
+```
+
+```powershell
 & $cli printer connection set --printerName $name --via lan --host $device --device-id $serial
 & $cli printer auth set --printerName $name   # 目标 X2D 的正确码
 ```
@@ -172,9 +180,12 @@ if ((& $cli printer info --printerName $name | ConvertFrom-Json).id -ne $id) { t
 ```powershell
 $exe = (Resolve-Path (Read-Host '本轮临时 bin/faber.exe 的绝对路径')).Path
 $target = [ipaddress](Read-Host '本轮 X2D IPv4')
+$ruleLog = Join-Path (Split-Path $exe) 'faber032-rules.txt'
 function Test-FaberReadInterruption([int]$Seconds) {
     $rule = "Faber032-$([guid]::NewGuid())"
     $rule
+    # 创建前把完整名称留在本轮私有临时目录，异常退出后仍可找回。
+    Add-Content -LiteralPath $ruleLog -Value $rule -ErrorAction Stop
     New-NetFirewallRule -Name $rule -DisplayName $rule -Direction Outbound -Action Block -Program $exe -Protocol TCP -RemoteAddress $target -RemotePort 8883 -ErrorAction Stop | Out-Null
     try {
         [DateTime]::UtcNow
@@ -199,7 +210,17 @@ Test-FaberReadInterruption 8
 
 ### 复原和留证
 
-管理员终端核查本次打印出的每个完整规则名。若终端异常退出，先用 `Get-NetFirewallRule -Name <本轮完整规则名>` 确认归属，再用 `Remove-NetFirewallRule -Name <本轮完整规则名>` 单独移除，不能用通配符批量删除。确认已无残留。普通服务终端确认临时登记已恢复正确序列号、正确访问码和在线状态。A、B 输入 `q`，在原服务终端执行以下清理。
+在本机私下核查本次每个完整规则名。管理员终端异常退出后，重新打开管理员 PowerShell，从本轮临时包 `bin/faber032-rules.txt` 找回名称。若记录丢失，只用 `Get-NetFirewallRule -Name 'Faber032-*'` 列出候选，逐条核对。将下面的名称替换为选定的完整名称，只运行查询。
+
+```powershell
+$one = Get-NetFirewallRule -Name (Read-Host '本轮完整规则名') -ErrorAction Stop
+$one | Select-Object Name, Direction, Action
+$one | Get-NetFirewallApplicationFilter | Select-Object Program
+$one | Get-NetFirewallAddressFilter | Select-Object RemoteAddress
+$one | Get-NetFirewallPortFilter | Select-Object Protocol, RemotePort
+```
+
+仅在查到唯一规则，确认方向和动作为出站阻断、程序绝对路径为本轮临时包、目标为本轮 X2D 且端口为 TCP 8883 时，用 `Remove-NetFirewallRule -InputObject $one -ErrorAction Stop` 单独移除。禁止按前缀批量删除。按完整名称复查无残留后再清理临时包。普通服务终端确认临时登记已恢复正确序列号、正确访问码和在线状态。A、B 输入 `q`，在原服务终端执行以下清理。
 
 ```powershell
 if ($env:FABER_HOME -ne (Join-Path $lab.FullName home)) { throw '已离开测试目录' }

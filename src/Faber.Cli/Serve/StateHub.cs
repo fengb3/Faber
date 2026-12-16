@@ -77,6 +77,7 @@ internal sealed class Subscriber
 internal sealed class Feed(RegisteredPrinter printer)
 {
     internal RegisteredPrinter Target { get; set; } = printer;
+    internal RegisteredPrinter? Verified { get; set; }
     internal Task Worker { get; set; } = Task.CompletedTask;
     internal CancellationTokenSource? Reading { get; set; }
     internal ConnectionMonitor Monitor { get; set; } = new();
@@ -155,13 +156,10 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
         lock (gate)
         {
             RefreshTargets();
-            return feeds.TryGetValue(printer.Id, out var feed) && !feed.Removed && Matches(feed.Target, printer)
+            return feeds.TryGetValue(printer.Id, out var feed) && !feed.Removed && feed.Target.MatchesObservation(printer)
                 ? feed.Connection : ConnectionReading.Unknown;
         }
     }
-
-    private static bool Matches(RegisteredPrinter a, RegisteredPrinter b) =>
-        a.HasSameConnection(b) && a.HasSavedAccessCode == b.HasSavedAccessCode;
 
     private IReadOnlyList<RegisteredPrinter> RefreshTargets()
     {
@@ -185,7 +183,7 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
             {
                 Remove(id, feed);
             }
-            else if (feed.Removed || !Matches(feed.Target, printer))
+            else if (feed.Removed || !feed.Target.MatchesObservation(printer))
             {
                 Invalidate(feed, printer);
             }
@@ -206,15 +204,21 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
     private void Invalidate(Feed feed, RegisteredPrinter printer)
     {
         _ = feed.Reading?.CancelAsync();
-        var old = feed.Target;
-        bool sameDevice = !feed.Removed && old.Driver == printer.Driver && old.Via == printer.Via
-            && (old.DeviceId is null || printer.DeviceId is null || old.DeviceId == printer.DeviceId)
-            && (old.Host == printer.Host || (old.DeviceId is not null && old.DeviceId == printer.DeviceId));
+        // Compare with the last successful observation, never an intermediate incomplete edit.
+        if (feed.Removed || feed.Verified is { } verified && !SameDevice(verified, printer))
+            feed.Verified = null;
         feed.Removed = false;
         feed.Target = printer;
-        feed.Monitor = new(sameDevice && feed.Monitor.WasOnline);
+        feed.Monitor = new(feed.Verified is not null);
         Publish(feed, null);
     }
+
+    private static bool SameDevice(RegisteredPrinter verified, RegisteredPrinter current) =>
+        string.Equals(verified.Driver, current.Driver, StringComparison.OrdinalIgnoreCase)
+        && string.Equals(verified.Via, current.Via, StringComparison.OrdinalIgnoreCase)
+        && (verified.DeviceId is not null && current.DeviceId is not null
+            ? verified.DeviceId == current.DeviceId
+            : verified.Host == current.Host);
 
     // An outstanding read retains its slot even when the driver ignores cancellation.
     internal void Poll(Func<RegisteredPrinter, CancellationToken, Task<ProbeResult>> read, CancellationToken token)
@@ -270,10 +274,8 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
                 lock (gate)
                 {
                     if (!source.IsCancellationRequested) RefreshTargets();
-                    if (source.IsCancellationRequested || !Matches(feed.Target, printer)) return;
-                    bool retryNow = feed.Monitor.Record(result.Failure, started, Now);
-                    Publish(feed, result.Progress);
-                    if (!retryNow) return;
+                    if (source.IsCancellationRequested || !feed.Target.MatchesObservation(printer)) return;
+                    if (!Record(feed, printer, result, started)) return;
                 }
             }
         }
@@ -282,6 +284,14 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
             lock (gate) feed.Reading = null;
             source.Dispose();
         }
+    }
+
+    private bool Record(Feed feed, RegisteredPrinter printer, ProbeResult result, TimeSpan started)
+    {
+        if (result.Failure is null) feed.Verified = printer;
+        bool retryNow = feed.Monitor.Record(result.Failure, started, Now);
+        Publish(feed, result.Progress);
+        return retryNow;
     }
 
     private void Publish(Feed feed, ProgressReading? progress, bool initial = false)

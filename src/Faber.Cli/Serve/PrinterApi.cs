@@ -4,6 +4,7 @@ using System.Text.Json.Serialization;
 using Faber.Registry;
 using Faber.Sdk;
 using Microsoft.AspNetCore.Http;
+using SuperCli.Exceptions;
 
 namespace Faber.Serve;
 
@@ -54,7 +55,7 @@ internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession sessio
     internal async Task<ProbeResult> ProbeAsync(RegisteredPrinter printer, CancellationToken token)
     {
         using var limit = Deadline(printer, token);
-        return await session.RunAsync(printer, async (target, ct) =>
+        return await session.RunServiceAsync(printer, async (target, ct) =>
         {
             if (target.Driver.CheckConnection(new(printer.Host, printer.DeviceId)).Error is not null)
                 return ProbeResult.Failed(ProbeFailure.Configuration);
@@ -69,9 +70,22 @@ internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession sessio
 
             var probe = target.Probe is { } driver
                 ? await driver.ProbeAsync(ct)
-                : new PrinterProbe(await target.Driver.ReadAsync(new(["status"]), ct), null);
+                : await ProbeLegacyAsync(target.Driver, ct);
             return ProjectProbe(printer, target, probe);
         }, limit.Token);
+    }
+
+    private static async Task<PrinterProbe> ProbeLegacyAsync(IPrinterDriver driver, CancellationToken token)
+    {
+        try
+        {
+            return new(await driver.ReadAsync(new(["status"]), token), null);
+        }
+        catch (PluginServiceException) when (!token.IsCancellationRequested)
+        {
+            // The old native ABI has no failure category. Never infer one from private exception text.
+            return new(null, ProbeFailure.Transport);
+        }
     }
 
     private static ProbeResult ProjectProbe(RegisteredPrinter printer, BoundPrinter target, PrinterProbe probe)
@@ -81,9 +95,6 @@ internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession sessio
         try
         {
             var sample = Validate(printer, target, probe.Observation);
-            if (sample.State is null && sample.ProgressPercent is null && sample.Layer is null
-                && sample.NozzleCelsius is null && sample.BedCelsius is null)
-                return ProbeResult.Failed(ProbeFailure.Protocol);
             return new ProbeResult(new(sample.ObservedAt, sample.ProgressPercent, sample.Layer,
                 sample.TotalLayers, sample.RemainingMinutes), null);
         }
@@ -247,8 +258,7 @@ internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession sessio
         if (printer.Driver.Equals("bambu", StringComparison.OrdinalIgnoreCase) && printer.DeviceId is null)
             return ProbeFailure.MissingConfiguration;
         var input = target.Driver.CredentialInput;
-        if (input?.MissingForStatusMessage is not null && registry.GetSavedAccessCode(printer) is null
-            && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(input.EnvironmentVariable)))
+        if (input?.MissingForStatusMessage is not null && registry.GetSavedAccessCode(printer) is null)
             return ProbeFailure.MissingCredential;
         return null;
     }
@@ -257,6 +267,10 @@ internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession sessio
     {
         ObservationValidation.Check(observation, ["status"]);
         var status = ObservationOutput.Status(printer, observation);
+        if (string.IsNullOrWhiteSpace(status.State) && string.IsNullOrWhiteSpace(status.JobName)
+            && status.ProgressPercent is null && status.Layer is null && status.TotalLayers is null
+            && status.RemainingMinutes is null && status.NozzleCelsius is null && status.BedCelsius is null)
+            throw new InvalidOperationException("设备未返回可用的状态数据。");
         if (target.Current.ContainsCredential(status.State ?? "") || target.Current.ContainsCredential(status.JobName ?? ""))
             throw new InvalidOperationException("设备报告含有认证数据。");
         return new Sample(printer.Id, status.PrinterName, status.Source,
@@ -266,7 +280,7 @@ internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession sessio
     }
 
     private Task<Sample?> ReadAsync(RegisteredPrinter printer, CancellationToken token) =>
-        session.RunAsync(printer, async (target, ct) =>
+        session.RunServiceAsync(printer, async (target, ct) =>
         {
             if (Missing(printer, target) is not null) return null;
             return Validate(printer, target, await target.Driver.ReadAsync(new(["status"]), ct));
@@ -286,10 +300,16 @@ internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession sessio
             await ErrorAsync(context, 504, "printer_timeout", "等待打印机报告超时。");
             return;
         }
-        if (sample is null)
+        var current = registry.List().FirstOrDefault(p => p.Id == printer.Id);
+        if (current is null)
+            await ErrorAsync(context, 404, "printer_not_found", "找不到已登记的打印机。");
+        else if (!current.MatchesObservation(printer))
+            await ErrorAsync(context, 503, "printer_unavailable", "打印机连接已更改，请重试。");
+        else if (sample is null)
             await ErrorAsync(context, 409, "printer_not_configured", "请核对打印机序列号和凭据。");
         else
-            await context.Response.WriteAsJsonAsync(sample, ApiJson.Default.Sample, contentType: null, cancellationToken: context.RequestAborted);
+            await context.Response.WriteAsJsonAsync(sample with { PrinterName = current.Name }, ApiJson.Default.Sample,
+                contentType: null, cancellationToken: context.RequestAborted);
     }
 
     private static Task InvalidAsync(HttpContext context) => ErrorAsync(context, 400, "invalid_request", "请求格式无效。");

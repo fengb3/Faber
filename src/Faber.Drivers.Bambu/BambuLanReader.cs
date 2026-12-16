@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -104,7 +105,7 @@ internal static class BambuLanReader
         {
             throw new OperationCanceledException(cancellationToken);
         }
-        catch (Exception) when (deadline.IsCancellationRequested)
+        catch (Exception ex) when (deadline.IsCancellationRequested && ex is not MqttRequestException)
         {
             throw new TimeoutException("等待打印机状态超时。请核对设备地址、序列号和网络连接。");
         }
@@ -114,7 +115,10 @@ internal static class BambuLanReader
         IMqttClient client, MqttClientOptions options, string deviceId, string[] sections, Func<BambuReports, T> project,
         CancellationToken deadline, CancellationToken cancellationToken) where T : class
     {
-        bool requireState = sections.Contains("status", StringComparer.Ordinal);
+        long started = Stopwatch.GetTimestamp();
+        bool requireStatus = sections.Contains("status", StringComparer.Ordinal);
+        var invalid = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Action? signalInvalid = requireStatus ? () => invalid.TrySetResult() : null;
         bool allowCameraOnly = sections.All(section => section == "cameras");
         var reports = new BambuReports(deviceId);
         var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -125,8 +129,11 @@ internal static class BambuLanReader
             if (!IsReport(message.ApplicationMessage, deviceId))
                 return Task.CompletedTask;
 
-            if (!reports.Merge(message.ApplicationMessage.Payload, DateTimeOffset.UtcNow, allowCameraOnly)
-                || reports.Latest is not { } snapshot || (requireState && snapshot.State is null))
+            if (!reports.Merge(message.ApplicationMessage.Payload, DateTimeOffset.UtcNow, allowCameraOnly, invalidStatus: signalInvalid)
+                || reports.Latest is not { } snapshot)
+                return Task.CompletedTask;
+
+            if (requireStatus && !UsableStatus(snapshot, Volatile.Read(ref latest) is not null))
                 return Task.CompletedTask;
 
             // Store an immutable result. A later, incomplete pushall can replace
@@ -154,13 +161,38 @@ internal static class BambuLanReader
 
         if (await TryRequestReportAsync(client, options, deviceId, deadline) is { } failure)
             throw failure;
-        await received.Task.WaitAsync(deadline);
+        await WaitForReportAsync(received.Task, invalid.Task, started, deadline, cancellationToken);
         if (Volatile.Read(ref latest) is null)
             throw new IOException("读取状态时打印机断开了连接。");
 
         await WaitForFullReportAsync(fullReport.Task, deadline, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         return Volatile.Read(ref latest)!;
+    }
+
+    private static bool UsableStatus(PrinterSnapshot snapshot, bool alreadyReceived) =>
+        snapshot.State is not null || (!alreadyReceived && BambuReports.HasPartialStatus(snapshot));
+
+    private static async Task WaitForReportAsync(Task received, Task invalid, long started,
+        CancellationToken deadline, CancellationToken cancellationToken)
+    {
+        // Silence uses the full transport timeout. After malformed data, leave room for a
+        // valid replacement but classify the round before the service cancels it at 19 s.
+        if (await Task.WhenAny(received, invalid).WaitAsync(deadline) == received)
+        {
+            await received;
+            return;
+        }
+
+        var remaining = TimeSpan.FromSeconds(14) - Stopwatch.GetElapsedTime(started);
+        try
+        {
+            await received.WaitAsync(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, deadline);
+        }
+        catch (Exception ex) when (ex is TimeoutException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+            throw new MqttRequestException(ProbeFailure.Protocol, "打印机没有返回有效的状态报告。");
+        }
     }
 
     internal static async Task RequestReportAsync(

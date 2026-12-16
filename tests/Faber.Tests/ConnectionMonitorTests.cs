@@ -176,6 +176,20 @@ public sealed class ConnectionMonitorTests
         Assert.Equal("unconfigured", hub.Connection(printer).State);
     }
 
+    [Theory]
+    [InlineData("OTHER", "127.0.0.1", "unconfigured")]
+    [InlineData("TEST123", "127.0.0.2", "error")]
+    public async Task Missing_serial_does_not_erase_the_last_verified_identity(string serial, string host, string state)
+    {
+        await ReadAsync(fresh);
+        printer = printer with { DeviceId = null, HasSavedAccessCode = false };
+        await ReadAsync(ProbeResult.Failed(ProbeFailure.MissingConfiguration));
+        Assert.Equal("invalidConfiguration", hub.Connection(printer).Error!.Code);
+        printer = printer with { DeviceId = serial, Host = host };
+        await ReadAsync(ProbeResult.Failed(ProbeFailure.MissingCredential));
+        Assert.Equal(state, hub.Connection(printer).State);
+    }
+
     private Task ReadAsync(ProbeResult result)
     {
         clock.Advance(2);

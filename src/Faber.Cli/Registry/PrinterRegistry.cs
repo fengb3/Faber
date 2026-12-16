@@ -19,6 +19,9 @@ internal sealed record RegisteredPrinter(Guid Id, string Name, string Driver, st
     [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     internal Guid ConnectionRevision { get; init; }
 
+    internal bool MatchesObservation(RegisteredPrinter other) =>
+        HasSameConnection(other) && HasSavedAccessCode == other.HasSavedAccessCode;
+
     internal bool HasSameConnection(RegisteredPrinter other) =>
         Id == other.Id && ConnectionRevision == other.ConnectionRevision
         && string.Equals(Driver, other.Driver, StringComparison.OrdinalIgnoreCase)
