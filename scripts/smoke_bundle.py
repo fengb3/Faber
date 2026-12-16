@@ -321,7 +321,9 @@ def check_service(cli, env, run, desk, server):
         request("topics?printerId=bad", a, expected=400)
         request("topics?printerId=00000000-0000-0000-0000-000000000000", a, expected=404)
         assert request("topics", a) == request("topics?printerId=" + desk["id"], a) == {
-            "items": [{"topic": "printer.progress"}, {"topic": "printer.connection"}, {"topic": "printer.job"}, {"topic": "printer.alert"}]}
+            "items": [{"topic": "printer.progress"}, {"topic": "printer.connection"}, {"topic": "printer.job"}, {"topic": "printer.alert"},
+                      {"topic": "printer.temperature"}, {"topic": "printer.fans"}, {"topic": "printer.lights"},
+                      {"topic": "printer.feeders"}, {"topic": "printer.cameras"}]}
         request(printer + "/connection", expected=401)
         request(printer + "/connection?key=bad", a, expected=400)
         request("printers/00000000-0000-0000-0000-000000000000/connection", a, expected=404)

@@ -67,15 +67,16 @@ internal static class BambuLanReader
         !message.Retain && message.Topic == $"device/{deviceId}/report";
 
     internal static Task<PrinterObservation> ReadObservationAsync(
-        string host, string deviceId, string accessCode, string[] sections, CancellationToken cancellationToken) =>
+        string host, string deviceId, string accessCode, string[]? sections, CancellationToken cancellationToken) =>
         ReadObservationAsync(host, deviceId, accessCode, 8883, TrustedRoots, sections, cancellationToken);
 
     // An injected client retains the read handlers. Use it for one read and dispose it in the caller.
     internal static Task<PrinterObservation> ReadObservationAsync(
         string host, string deviceId, string accessCode, int port, X509Certificate2Collection trustedRoots,
-        string[] sections, CancellationToken cancellationToken, TimeSpan? timeout = null, IMqttClient? mqttClient = null) =>
+        string[]? sections, CancellationToken cancellationToken, TimeSpan? timeout = null, IMqttClient? mqttClient = null) =>
         ReadAsync(host, deviceId, accessCode, port, trustedRoots, timeout,
-            sections, reports => reports.Observe(sections), cancellationToken, mqttClient);
+            sections ?? ["status"], reports => sections is null ? reports.ObserveProbe() : reports.Observe(sections),
+            cancellationToken, mqttClient);
 
     internal static Task<PrinterSnapshot> ReadAsync(
         string host, string deviceId, string accessCode, int port, X509Certificate2Collection trustedRoots,

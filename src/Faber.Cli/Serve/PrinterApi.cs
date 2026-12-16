@@ -27,6 +27,7 @@ internal sealed record Sample(Guid PrinterId, string PrinterName, string Source,
 [JsonSerializable(typeof(ApiError))]
 [JsonSerializable(typeof(PrinterList))]
 [JsonSerializable(typeof(Sample))]
+[JsonSerializable(typeof(PartGroup))]
 [JsonSerializable(typeof(AlertReading))]
 [JsonSerializable(typeof(JobReading))]
 [JsonSerializable(typeof(ProgressReading))]
@@ -104,9 +105,10 @@ internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession sessio
                 || (status.Job is not null && target.Current.ContainsCredential(
                     JsonSerializer.Serialize(status.Job, ComponentJson.Default.JobDetails))))
                 return ProbeResult.Failed(ProbeFailure.Protocol);
+            var parts = PartReadings.Project(probe.Observation, target.Current.ContainsCredential);
             var tracking = registry.Track(printer, status, probe.Observation.ObservedAt, monitor: true, token);
             return new ProbeResult(new(sample.ObservedAt, sample.ProgressPercent, sample.Layer,
-                sample.TotalLayers, sample.RemainingMinutes), null, new(status, tracking), alerts);
+                sample.TotalLayers, sample.RemainingMinutes), null, new(status, tracking), alerts, parts);
         }
         catch (InvalidOperationException)
         {

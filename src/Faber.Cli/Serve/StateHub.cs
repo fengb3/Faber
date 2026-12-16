@@ -107,7 +107,8 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
     internal const string JobTopic = "printer.job";
     internal const string ProgressTopic = "printer.progress";
     internal const string ConnectionTopic = "printer.connection";
-    internal static readonly string[] Topics = [ProgressTopic, ConnectionTopic, JobTopic, "printer.alert"];
+    internal static readonly string[] Topics = [ProgressTopic, ConnectionTopic, JobTopic, "printer.alert",
+        .. PartReadings.Keys.Select(key => "printer." + key)];
     private readonly Lock gate = new();
     private readonly Dictionary<Guid, Feed> feeds = [];
     private readonly HashSet<Subscriber> listeners = [];
@@ -321,16 +322,17 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
         {
             // The device answered, but neither job nor progress belongs to a usable sample.
             // Keep the private candidate for the next verified report.
-            Publish(feed, null, alert: alert);
+            Publish(feed, null, alert: alert, parts: result.Parts);
             return retryNow;
         }
         var job = result.Job is null || result.Progress is null ? null
             : feed.Jobs.Observe(result.Job, result.Progress.ObservedAt);
-        Publish(feed, result.Progress, job, alert);
+        Publish(feed, result.Progress, job, alert, result.Parts);
         return retryNow;
     }
 
-    private void Publish(Feed feed, ProgressReading? progress, JobReading? job = null, AlertReading? alert = null, bool initial = false)
+    private void Publish(Feed feed, ProgressReading? progress, JobReading? job = null, AlertReading? alert = null,
+        Dictionary<string, JsonElement>? parts = null, bool initial = false)
     {
         var connection = feed.Monitor.Current;
         bool connectionChanged = connection != feed.Connection;
@@ -346,6 +348,7 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
         if (progressChanged) feed.Changed.Add("progress");
         if (connectionChanged) feed.Changed.Add("connection");
         feed.UpdateAlert(alert);
+        PartReadings.Apply(feed, parts);
         feed.Data["job"] = job is null ? null : JsonSerializer.SerializeToElement(job, ApiJson.Default.JobReading);
         if (connectionChanged)
             feed.Data["connection"] = JsonSerializer.SerializeToElement(connection, ApiJson.Default.ConnectionReading);

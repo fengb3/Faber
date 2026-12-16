@@ -10,14 +10,14 @@ public sealed class BambuLanDriver : IPrinterDriver, IPrinterProbeDriver
 {
     public const string DriverKey = "bambu/lan";
     private readonly ICurrentPrinter current;
-    private readonly Func<string, string, string, string[], CancellationToken, Task<PrinterObservation>> read;
+    private readonly Func<string, string, string, string[]?, CancellationToken, Task<PrinterObservation>> read;
 
     public BambuLanDriver(ICurrentPrinter current) : this(current, BambuLanReader.ReadObservationAsync)
     {
     }
 
     internal BambuLanDriver(ICurrentPrinter current,
-        Func<string, string, string, string[], CancellationToken, Task<PrinterObservation>> read)
+        Func<string, string, string, string[]?, CancellationToken, Task<PrinterObservation>> read)
     {
         this.current = current;
         this.read = read;
@@ -44,7 +44,8 @@ public sealed class BambuLanDriver : IPrinterDriver, IPrinterProbeDriver
     {
         try
         {
-            return new(await ReadAsync(new(["status", "errors"]), cancellationToken), null);
+            var (host, deviceId, accessCode) = Bind(current, cancellationToken);
+            return new(await read(host, deviceId, accessCode, null, cancellationToken), null);
         }
         catch (MqttRequestException ex)
         {
