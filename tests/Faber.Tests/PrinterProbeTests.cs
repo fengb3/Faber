@@ -1,8 +1,11 @@
+using System.Text.Json;
 using Faber.Drivers.Bambu;
 using Faber.Registry;
 using Faber.Sdk;
 using Faber.Serve;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using MQTTnet;
 using SuperCli;
 
 namespace Faber.Tests;
@@ -148,7 +151,145 @@ public sealed class PrinterProbeTests : IDisposable
         Assert.Equal("partial", Assert.Single((await read).Sections).Coverage);
     }
 
-    private CliApplication Build(BrokerPrinter broker)
+    [Theory]
+    [InlineData(true, 0)]
+    [InlineData(false, 0)]
+    [InlineData(true, 1)]
+    [InlineData(false, 1)]
+    public async Task Same_round_partial_reports_update_http_and_online_snapshot(bool http, int kind)
+    {
+        await using var broker = await BrokerPrinter.StartAsync("TEST123", "testcode");
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        using var mqtt = new MqttClientFactory().CreateMqttClient();
+        await using var app = Build(broker, mqtt);
+        await using var scope = app.CreateAsyncScope();
+        var registry = scope.ServiceProvider.GetRequiredService<PrinterRegistry>();
+        var printer = registry.Add("bench", "bambu", "lan", "127.0.0.1", "TEST123", "testcode");
+        var grants = new ClientGrants(home.FullName, TimeProvider.System);
+        var api = new PrinterApi(registry, scope.ServiceProvider.GetRequiredService<PrinterSession>(), grants, limit.Token);
+        var read = http ? ReadStatusAsync(api, grants, printer) : ReadSnapshotAsync(api, registry, limit.Token);
+        await broker.Request.Task.WaitAsync(limit.Token);
+
+        // The client's handlers run in registration order. Wait for the parser, not a timer.
+        var processed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        mqtt.ApplicationMessageReceivedAsync += _ =>
+        {
+            processed.TrySetResult();
+            return Task.CompletedTask;
+        };
+        await broker.ReportAsync("""{"print":{"command":"push_status","msg":1,"mc_percent":11,"layer_num":2}}""", limit.Token);
+        await processed.Task.WaitAsync(limit.Token);
+        Assert.False(read.IsCompleted);
+        await broker.ReportAsync($$$"""{"print":{"command":"push_status","msg":{{{kind}}},"mc_percent":53,"total_layer_num":40}}""", limit.Token);
+        var data = await read.WaitAsync(limit.Token);
+        Assert.Equal(53, data.GetProperty(http ? "progressPercent" : "percent").GetInt32());
+        Assert.Equal(40, data.GetProperty("totalLayers").GetInt32());
+        if (kind == 0) Assert.Equal(JsonValueKind.Null, data.GetProperty("layer").ValueKind);
+        else Assert.Equal(2, data.GetProperty("layer").GetInt32());
+    }
+
+    private static async Task<JsonElement> ReadStatusAsync(PrinterApi api, ClientGrants grants, RegisteredPrinter printer)
+    {
+        var context = new DefaultHttpContext();
+        context.Request.Method = HttpMethods.Get;
+        context.Request.Path = $"/api/v1/printers/{printer.Id}/status";
+        context.Request.Headers.Authorization = "Bearer " + grants.Exchange(grants.Issue("test").Code, out _)!.AccessToken;
+        using var body = new MemoryStream();
+        context.Response.Body = body;
+        await api.HandleAsync(context);
+        Assert.Equal(200, context.Response.StatusCode);
+        using var document = JsonDocument.Parse(body.ToArray());
+        return document.RootElement.Clone();
+    }
+
+    private static async Task<JsonElement> ReadSnapshotAsync(PrinterApi api, PrinterRegistry registry, CancellationToken token)
+    {
+        var hub = new StateHub(() => registry.List(), TimeProvider.System);
+        var client = new Subscriber();
+        hub.Apply(client, new("subscribe", "1", SubId: "both", Topics: ["printer.connection", "printer.progress"]));
+        hub.Poll(api.ProbeAsync, token);
+        await hub.DrainAsync();
+        Assert.Equal("subscribed", (await client.Queue.Reader.ReadAsync(token)).Type);
+        var initial = await client.Queue.Reader.ReadAsync(token);
+        Assert.Equal("unknown", initial.Data!["connection"]!.Value.GetProperty("state").GetString());
+        var online = await client.Queue.Reader.ReadAsync(token);
+        Assert.Equal("snapshot", online.Type);
+        Assert.Equal("online", online.Data!["connection"]!.Value.GetProperty("state").GetString());
+        return online.Data["progress"]!.Value;
+    }
+
+    [Fact]
+    public async Task Host_stop_while_the_driver_waits_for_a_valid_report_is_not_a_transport_failure()
+    {
+        await using var broker = await BrokerPrinter.StartAsync("TEST123", "testcode");
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        using var stop = new CancellationTokenSource();
+        await using var app = Build(broker);
+        await using var scope = app.CreateAsyncScope();
+        var registry = scope.ServiceProvider.GetRequiredService<PrinterRegistry>();
+        var printer = registry.Add("bench", "bambu", "lan", "127.0.0.1", "TEST123", "testcode");
+        var api = new PrinterApi(registry, scope.ServiceProvider.GetRequiredService<PrinterSession>(),
+            new ClientGrants(home.FullName, TimeProvider.System), stop.Token);
+        var hub = new StateHub(() => registry.List(), TimeProvider.System);
+        var client = new Subscriber();
+        hub.Apply(client, new("subscribe", "1", SubId: "both", Topics: ["printer.connection", "printer.progress"]));
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int calls = 0;
+        hub.Poll(async (p, token) =>
+        {
+            Interlocked.Increment(ref calls);
+            await start.Task.WaitAsync(token);
+            return await api.ProbeAsync(p, token);
+        }, stop.Token);
+
+        // Cancellation is LIFO. Pause propagation between the API deadline and the feed's linked source.
+        using var release = new ManualResetEventSlim();
+        using var hold = stop.Token.Register(() => release.Wait(limit.Token));
+        start.SetResult();
+        await broker.Request.Task.WaitAsync(limit.Token);
+        await broker.ReportAsync("""{"print":{"command":"push_status","msg":0,"gcode_state":""", limit.Token);
+        var cancel = stop.CancelAsync();
+        try
+        {
+            await hub.DrainAsync().WaitAsync(limit.Token);
+        }
+        finally
+        {
+            release.Set();
+            await cancel;
+        }
+        Assert.Equal("unknown", hub.Connection(printer).State);
+        Assert.Equal(1, calls);
+        Assert.Equal(1, broker.RequestCount);
+        Assert.Equal("subscribed", (await client.Queue.Reader.ReadAsync(limit.Token)).Type);
+        Assert.Equal("snapshot", (await client.Queue.Reader.ReadAsync(limit.Token)).Type);
+        Assert.False(client.Queue.Reader.TryPeek(out _));
+    }
+
+    [Fact]
+    public async Task Silent_probe_deadline_reconnects_and_accepts_the_next_report_while_host_is_running()
+    {
+        await using var broker = await BrokerPrinter.StartAsync("TEST123", "testcode");
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+        await using var app = Build(broker);
+        await using var scope = app.CreateAsyncScope();
+        var registry = scope.ServiceProvider.GetRequiredService<PrinterRegistry>();
+        var printer = registry.Add("bench", "bambu", "lan", "127.0.0.1", "TEST123", "testcode");
+        var api = new PrinterApi(registry, scope.ServiceProvider.GetRequiredService<PrinterSession>(),
+            new ClientGrants(home.FullName, TimeProvider.System), limit.Token);
+        var hub = new StateHub(() => registry.List(), TimeProvider.System);
+        hub.Poll(api.ProbeAsync, limit.Token);
+        await broker.Request.Task.WaitAsync(limit.Token);
+        Assert.Equal("unknown", hub.Connection(printer).State);
+        await broker.SecondRequest.Task.WaitAsync(limit.Token);
+        Assert.Equal("reconnecting", hub.Connection(printer).State);
+        await broker.ReportAsync("""{"print":{"msg":0,"gcode_state":"IDLE"}}""", limit.Token);
+        await hub.DrainAsync().WaitAsync(limit.Token);
+        Assert.Equal("online", hub.Connection(printer).State);
+        Assert.Equal(2, broker.RequestCount);
+    }
+
+    private CliApplication Build(BrokerPrinter broker, IMqttClient? mqtt = null)
     {
         var builder = CliApplication.CreateBuilder();
         const string key = BambuLanDriver.DriverKey;
@@ -156,7 +297,7 @@ public sealed class PrinterProbeTests : IDisposable
         builder.Services.AddScoped(sp => new PrinterRegistry(home.FullName, null, sp.GetRequiredService<PrinterDrivers>()));
         builder.Services.AddScoped(sp => new BambuLanDriver(sp.GetRequiredService<CurrentPrinter>(),
             (host, id, credential, sections, token) => BambuLanReader.ReadObservationAsync(
-                host, id, credential, broker.Port, [broker.Root], sections, token)));
+                host, id, credential, broker.Port, [broker.Root], sections, token, mqttClient: mqtt)));
         builder.Services.AddKeyedScoped<IPrinterDriver>(key, (sp, _) => sp.GetRequiredService<BambuLanDriver>());
         builder.Services.AddKeyedScoped<IPrinterProbeDriver>(key, (sp, _) => sp.GetRequiredService<BambuLanDriver>());
         return PrinterApplication.Build(builder);

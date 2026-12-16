@@ -225,6 +225,7 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
     {
         lock (gate)
         {
+            if (token.IsCancellationRequested) return;
             foreach (var printer in RefreshTargets())
             {
                 if (!feeds.TryGetValue(printer.Id, out var feed))
@@ -238,7 +239,7 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
                 if (!feed.Worker.IsCompleted || Now < feed.Monitor.Next || token.IsCancellationRequested) continue;
                 var source = CancellationTokenSource.CreateLinkedTokenSource(token);
                 feed.Reading = source;
-                feed.Worker = Task.Run(() => ObserveAsync(feed, printer, read, source), CancellationToken.None);
+                feed.Worker = Task.Run(() => ObserveAsync(feed, printer, read, source, token), CancellationToken.None);
             }
         }
     }
@@ -249,11 +250,15 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
     }
 
     private async Task ObserveAsync(Feed feed, RegisteredPrinter printer,
-        Func<RegisteredPrinter, CancellationToken, Task<ProbeResult>> read, CancellationTokenSource source)
+        Func<RegisteredPrinter, CancellationToken, Task<ProbeResult>> read, CancellationTokenSource source,
+        CancellationToken stopping)
     {
+        // The API deadline can observe host shutdown before cancellation reaches this feed.
+        bool Canceled() => stopping.IsCancellationRequested || source.IsCancellationRequested;
+
         try
         {
-            while (!source.IsCancellationRequested)
+            while (!Canceled())
             {
                 var started = Now;
                 ProbeResult result;
@@ -273,8 +278,9 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
                 }
                 lock (gate)
                 {
-                    if (!source.IsCancellationRequested) RefreshTargets();
-                    if (source.IsCancellationRequested || !feed.Target.MatchesObservation(printer)) return;
+                    if (Canceled()) return;
+                    RefreshTargets();
+                    if (Canceled() || !feed.Target.MatchesObservation(printer)) return;
                     if (!Record(feed, printer, result, started)) return;
                 }
             }

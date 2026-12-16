@@ -190,6 +190,46 @@ public sealed class ConnectionMonitorTests
         Assert.Equal(state, hub.Connection(printer).State);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Host_stop_discards_a_late_callback_even_before_the_feed_token_is_canceled(bool success)
+    {
+        Subscribe();
+        await ReadAsync(fresh);
+        AssertState("snapshot", "unknown");
+        AssertState("snapshot", "online");
+        clock.Advance(2);
+        using var stop = new CancellationTokenSource();
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var pending = new TaskCompletionSource<ProbeResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int calls = 0;
+        hub.Poll((_, _) =>
+        {
+            Interlocked.Increment(ref calls);
+            entered.TrySetResult();
+            return pending.Task;
+        }, stop.Token);
+        await entered.Task.WaitAsync(limit.Token);
+        using var release = new ManualResetEventSlim();
+        using var hold = stop.Token.Register(() => release.Wait(limit.Token));
+        var cancel = stop.CancelAsync();
+        try
+        {
+            pending.SetResult(success ? new(new(DateTime.UnixEpoch, 70, 2, 4, 3), null) : ProbeResult.Failed(ProbeFailure.Transport));
+            await hub.DrainAsync().WaitAsync(limit.Token);
+        }
+        finally
+        {
+            release.Set();
+            await cancel;
+        }
+        Assert.Equal(1, calls);
+        Assert.Equal("online", hub.Connection(printer).State);
+        Assert.False(client.Queue.Reader.TryPeek(out _));
+    }
+
     private Task ReadAsync(ProbeResult result)
     {
         clock.Advance(2);

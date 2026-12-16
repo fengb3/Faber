@@ -124,16 +124,18 @@ internal static class BambuLanReader
         var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var fullReport = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         T? latest = null;
+        bool hasState = false;
         client.ApplicationMessageReceivedAsync += message =>
         {
             if (!IsReport(message.ApplicationMessage, deviceId))
                 return Task.CompletedTask;
 
+            long previousFull = reports.FullRevision;
             if (!reports.Merge(message.ApplicationMessage.Payload, DateTimeOffset.UtcNow, allowCameraOnly, invalidStatus: signalInvalid)
                 || reports.Latest is not { } snapshot)
                 return Task.CompletedTask;
 
-            if (requireStatus && !UsableStatus(snapshot, Volatile.Read(ref latest) is not null))
+            if (requireStatus && !UsableStatus(snapshot, hasState))
                 return Task.CompletedTask;
 
             // Store an immutable result. A later, incomplete pushall can replace
@@ -141,8 +143,9 @@ internal static class BambuLanReader
             try
             {
                 Volatile.Write(ref latest, project(reports));
+                hasState = snapshot.State is not null;
                 received.TrySetResult();
-                if (reports.HasFullReport)
+                if (CompletesBaseline(reports, requireStatus, previousFull))
                     fullReport.TrySetResult();
             }
             catch (Exception ex)
@@ -170,8 +173,13 @@ internal static class BambuLanReader
         return Volatile.Read(ref latest)!;
     }
 
-    private static bool UsableStatus(PrinterSnapshot snapshot, bool alreadyReceived) =>
-        snapshot.State is not null || (!alreadyReceived && BambuReports.HasPartialStatus(snapshot));
+    // A partial result can improve on another partial result, but cannot replace a known state.
+    private static bool UsableStatus(PrinterSnapshot snapshot, bool hasState) =>
+        snapshot.State is not null || (!hasState && BambuReports.HasPartialStatus(snapshot));
+
+    // An earlier unusable pushall must not make a later status delta finish the wait.
+    private static bool CompletesBaseline(BambuReports reports, bool requireStatus, long previousFull) =>
+        requireStatus ? reports.FullRevision != previousFull : reports.HasFullReport;
 
     private static async Task WaitForReportAsync(Task received, Task invalid, long started,
         CancellationToken deadline, CancellationToken cancellationToken)
