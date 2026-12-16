@@ -1,24 +1,74 @@
 # Faber CLI
 
-Faber CLI 可以在本机登记 3D 打印机，通过局域网查询部件、持续监看打印状态，并从支持的相机获取单帧或连续的 H.264 数据。每个平台的安装包均附带拓竹 LAN 和 Klipper / Moonraker 两个驱动，也可以安装第三方驱动。
+[![GitHub Release](https://img.shields.io/github/v/release/fengb3/Faber?include_prereleases&label=Release&logo=github)](https://github.com/fengb3/Faber/releases)
+[![NuGet](https://img.shields.io/nuget/vpre/Faber.Cli?logo=nuget&label=NuGet)](https://www.nuget.org/packages/Faber.Cli/0.2.0-rc.1)
+[![npm](https://img.shields.io/npm/v/@fengb3/faber/rc?logo=npm&label=npm)](https://www.npmjs.com/package/@fengb3/faber)
+[![PyPI](https://img.shields.io/pypi/v/faber-cli?logo=pypi&label=PyPI)](https://pypi.org/project/faber-cli/)
+[![Code quality](https://img.shields.io/github/actions/workflow/status/fengb3/Faber/code-quality.yml?event=pull_request&label=Code%20quality)](https://github.com/fengb3/Faber/actions/workflows/code-quality.yml)
+[![License](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
 
-**0.2.0** 新增[单机打印任务](#单机打印任务)。X2D 支持从本机发送切片、显式开打和控制当前任务。正式 CLI 已在一台 X2D 上实测五项主流程，详见[真机记录与限制](docs/versions/0.2.x-print-jobs.md#x2d-真机验收清单)。
+**Faber 是一款通过局域网查看和控制 3D 打印机的命令行工具。** 在终端里，你可以一次查看多台打印机的进度和温度，持续监看任务变化，或把切片文件发送到支持的打印机。默认输出 JSON，方便脚本处理。加上 `--output markdown` 可以直接阅读状态。
 
-**0.1.5** 新增[部件设置和一次性动作](#部件设置和一次性动作)，首个适配机型为拓竹 X2D。已在一台 X2D 上逐项核对温度目标、四路风扇档位、舱温模式和舱灯。点动已验证驱动拦截，实际位移待[机旁验收](docs/versions/0.1.x-printer-routes.md#v015-hardware)。
+[安装](#安装) · [连接第一台打印机](#连接第一台打印机) · [发送与控制任务](#单机打印任务) · [命令速查](#当前可用命令) · [路线图](ROADMAP.md)
 
-## 从源码运行
+| 随包驱动 | 可以做什么 |
+| --- | --- |
+| 拓竹 Bambu LAN | 在 X2D 上查看状态、AMS 和相机画面，调节温度与风扇，发送切片、启动打印、暂停、继续、跳件或终止任务。[实机验证范围](docs/versions/0.2.x-print-jobs.md#x2d-真机验收清单) |
+| Klipper / Moonraker | 只读查询打印状态、进度、温度和工具头信息，持续监看变化。 |
 
-使用 .NET 10 SDK 10.0.405 或更高的 10.0 补丁版本，以及本机的 [Native AOT 构建工具](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites)。首次运行或测试会编译两个原生插件，后续构建复用未变化的产物。
+## 安装
 
-向 `main` 提交 PR 时，**Code quality** 会构建解决方案并运行代码分析，任何警告都会使检查失败。原生插件和安装包的三平台验证可在 GitHub Actions 中手动运行 **Driver bundles**，其中裁剪和 AOT 编译警告同样会使验证失败。
+当前公开版本为 **0.2.0-rc.1 预览版**，支持 Windows x64、Linux x64 和 macOS Apple Silicon。以下四种方式任选一种，安装后都使用 `faber` 命令。
+
+### 直接下载
+
+无需安装 .NET、Node.js 或 Python。下载对应的原生包，用 [SHA256SUMS](https://github.com/fengb3/Faber/releases/download/v0.2.0-rc.1/SHA256SUMS) 核对文件，完整解压并保留可执行文件旁的 `plugins/` 目录。
+
+| 平台 | 下载 | 在解压目录中验证 |
+| --- | --- | --- |
+| Windows x64 | [ZIP](https://github.com/fengb3/Faber/releases/download/v0.2.0-rc.1/faber-0.2.0-rc.1-win-x64.zip) | `.\faber.exe --version` |
+| Linux x64 | [tar.gz](https://github.com/fengb3/Faber/releases/download/v0.2.0-rc.1/faber-0.2.0-rc.1-linux-x64.tar.gz) | `./faber --version` |
+| macOS arm64 | [tar.gz](https://github.com/fengb3/Faber/releases/download/v0.2.0-rc.1/faber-0.2.0-rc.1-osx-arm64.tar.gz) | `./faber --version` |
+
+将解压目录加入 `PATH`，或在下文中将 `faber` 换成表中的可执行文件路径。
+
+> 预览版未做 Windows 发行者签名或 macOS Developer ID 签名与公证。系统可能阻止程序或驱动运行。请保留系统保护。SHA-256 可核对文件内容，不能证明发行者身份。
+
+### .NET Tool · NuGet
+
+使用 .NET 10 SDK。已全局安装时，将 `install` 换成 `update`。
+
+```sh
+dotnet tool install --global Faber.Cli --framework net10.0 --version 0.2.0-rc.1
+```
+
+### Node.js · npm
+
+使用 Node.js 22 或更高版本。请保留可选依赖，主包会据此安装当前平台的原生程序。
+
+```sh
+npm install --global @fengb3/faber@0.2.0-rc.1 --include=optional
+```
+
+### Python · PyPI
+
+使用 Python 3.9 或更高版本，建议在已激活的虚拟环境中安装。Linux wheel 要求 glibc 2.34 或更高版本，macOS wheel 要求 macOS 15 或更高版本。
+
+```sh
+python -m pip install faber-cli==0.2.0rc1
+```
+
+## 连接第一台打印机
+
+先运行 `faber --version` 和 `faber printer --help` 检查安装，无需连接设备。然后按打印机类型选择下面一组命令。登记只需做一次，后续用别名即可查询。
 
 ### 拓竹 LAN
 
-在仓库根目录运行以下命令。将地址和 `YOURSERIAL` 换成打印机的内网 IP 和机身序列号。`--prompt` 在登记时隐藏输入一次机身网络设置中的 LAN 访问码。
+将地址和 `YOURSERIAL` 换成打印机的内网 IP 和机身序列号。`--prompt` 在登记时隐藏输入一次机身网络设置中的 LAN 访问码。
 
 ```powershell
-dotnet run --project src/Faber.Cli -- printer register bambu --printerName home --host 192.168.1.40 --device-id YOURSERIAL --prompt
-dotnet run --project src/Faber.Cli -- printer status --printerName home
+faber printer register bambu --printerName home --host 192.168.1.40 --device-id YOURSERIAL --prompt
+faber printer status --printerName home
 ```
 
 电脑需要能访问打印机的 TCP 8883 端口。对于已经登记的设备，运行 `printer auth set --printerName home` 即可补录或更新访问码。脚本在运行 `printer register bambu` 或 `auth set` 前可以通过进程环境变量 `FABER_BAMBU_ACCESS_CODE` 提供访问码。保存成功后即可清除该变量。
@@ -28,8 +78,8 @@ dotnet run --project src/Faber.Cli -- printer status --printerName home
 ### Klipper / Moonraker
 
 ```powershell
-dotnet run --project src/Faber.Cli -- printer register moonraker --printerName klipper --host 192.168.1.41
-dotnet run --project src/Faber.Cli -- printer status --printerName klipper --output json
+faber printer register moonraker --printerName klipper --host 192.168.1.41
+faber printer status --printerName klipper --output json
 ```
 
 `--host` 可填 IP 或主机名，默认连接 HTTP 7125 端口。也可填 `192.168.1.41:7126` 或 `https://klipper.local` 这样的服务根地址。Moonraker 使用地址查找设备，登记命令只需别名和地址。
@@ -37,6 +87,18 @@ dotnet run --project src/Faber.Cli -- printer status --printerName klipper --out
 受信任的客户端可直接查询。需要 API Key 时，可在登记时加 `--prompt`，或在设置 `FABER_MOONRAKER_API_KEY` 后运行 `printer auth set --printerName klipper` 保存。查询优先使用已保存的 Key，再读取环境变量。切换 Moonraker 的服务端点后，需要重新保存该端点对应的 Key。同一端点的等价写法会保留 Key。
 
 Moonraker 会在 Klipper 上报层数和温度时填充相应字段。剩余时间 `remainingMinutes` 当前为 `null`。
+
+## 查询与控制
+
+```sh
+# 一次查看所有已登记的打印机
+faber printer status --output markdown
+
+# 持续监看一台打印机，按 Ctrl+C 退出
+faber printer watch --printerName home --output markdown
+```
+
+下文以 `home` 为例，请换成你登记的别名。[发送切片](#单机打印任务)时默认只传文件，显式添加 `--print` 才会请求开打。
 
 ### 状态输出
 
@@ -233,6 +295,14 @@ faber printer watch --printerName home --output markdown
 
 状态查询会验证拓竹的设备证书和机身序列号，并通过 MQTT 请求一份状态报告。证书来自 [Bambu Studio 的打印机 CA 集合](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/resources/cert/printer.cer)。
 
+## 从源码运行
+
+使用 .NET 10 SDK 10.0.405 或更高的 10.0 补丁版本，以及本机的 [Native AOT 构建工具](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites)。首次运行或测试会编译两个原生插件，后续构建复用未变化的产物。
+
+向 `main` 提交 PR 时，**Code quality** 会构建解决方案并运行代码分析，任何警告都会使检查失败。原生插件和安装包的三平台验证可在 GitHub Actions 中手动运行 **Driver bundles**，其中裁剪和 AOT 编译警告同样会使验证失败。
+
+在仓库根目录执行 `dotnet run --project src/Faber.Cli -- printer --help`。要运行其他示例，将开头的 `faber` 替换为 `dotnet run --project src/Faber.Cli --`。
+
 ## 打包和安装
 
 下载或构建与平台对应的原生主包（`win-x64`、`linux-x64` 或 `osx-arm64`），将整个压缩包解压到同一目录。可执行文件和 `plugins/` 需保持相邻。在解压目录内，Windows 运行 `.\faber.exe printer --help`，Linux 和 macOS 运行 `./faber printer --help`。无需另行安装 .NET 运行时。升级时将新版本解压到新目录，切换可执行文件即可。已有登记和凭据保留在原处。
@@ -250,7 +320,7 @@ dotnet tool install Faber.Cli --version 0.2.0 --framework net10.0 --add-source .
 
 ### 在本机演练四种发行包
 
-以下是 **0.2.0 本地候选包** 的构建与安装方法。仓库公开不代表已经发布软件。包名尚待确认，请勿从公共包源按候选名安装。
+以下是 **0.2.0 本地候选包** 的构建与安装方法。这些命令用于开发验证。安装公开预览版请使用[上方的发行包](#安装)。
 
 在上述工具之外准备 Python 3.13（含 pip 和 venv）、Node.js 22 和 npm。Linux x64 先在专用 Python 环境运行 `python -m pip install --only-binary=:all: --require-hashes -r scripts/auditwheel-requirements.txt`。从仓库根目录运行以下命令，替换为当前平台的 RID，每次使用新的空输出目录。
 
@@ -311,7 +381,7 @@ Copyright (c) 2026 Bohan Feng。Faber 项目及其原创代码和文档仅采用
 
 各渠道候选包（含工具索引包和 `Faber.Sdk`）附带 `LICENSE`、[对应源码说明](SOURCE.md) 和历史 MIT 声明。从干净 Git 工作区运行打包脚本会将完整提交号和源码归档链接写入 `SOURCE.md`。分发时须提供匹配的完整对应源码。修改版支持网络远程交互时，参见许可第 13 节。
 
-原生程序旁的[第三方声明](THIRD-PARTY-NOTICES.md)和 `licenses/` 保留各组件的条款。SuperCli 0.2.2、SuperCli.PluginSdk 0.2.2 及其生成代码仍采用 MIT。发行前仍须落实对应源码获取方式并分别核实拓竹机型数据和 CA 证书的分发依据。
+原生程序旁的[第三方声明](THIRD-PARTY-NOTICES.md)和 `licenses/` 保留各组件的条款。SuperCli 0.2.2、SuperCli.PluginSdk 0.2.2 及其生成代码仍采用 MIT。对应源码获取方式见 [SOURCE.md](SOURCE.md)。拓竹机型数据和 CA 证书的单独分发依据仍待核实。
 
 ## 后续版本
 
