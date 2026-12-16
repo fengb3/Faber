@@ -69,7 +69,15 @@ public sealed record PrintStatus(
     string? State, string? JobName, int? ProgressPercent, int? Layer, int? TotalLayers,
     int? RemainingMinutes, double? NozzleCelsius, double? BedCelsius,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DeviceTaskId = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Active = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Active = null)
+{
+    /// <summary>Optional job facts for this observation. Omit when unsupported.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JobDetails? Job { get; init; }
+}
+
+/// <summary>Driver-normalized phase, project, and terminal evidence. See SDK README for allowed values.</summary>
+public sealed record JobDetails(string Phase, int? Plate, int[]? SkippedObjectIds, int? ErrorCode, string? EndEvidence);
 
 /// <summary>Source-generated JSON metadata for the standard v1 component payloads.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]

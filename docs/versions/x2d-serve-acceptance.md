@@ -1,5 +1,7 @@
 # Faber 常驻服务 · X2D 验收
 
+[0.3.0 HTTP](#v030) · [0.3.1 双端](#v031) · [0.3.2 连接](#v032) · [0.3.3 打印任务](#v033)
+
 <a id="v030"></a>
 
 [0.3.0 局域网 HTTP 双客户端验收](0.3.x-serve.md#x2d-http)保留原步骤。单独验收 0.3.0 时使用[对应源码](https://github.com/fengb3/Faber/tree/f0cf90c748957db1db8c08d51feab95c16cc2dcb)，该版本没有 WebSocket。
@@ -237,3 +239,139 @@ if ((& $cli serve status | ConvertFrom-Json).running) { throw '服务未停止' 
 ```
 
 确认临时登记已空、测试进程无新连接、日常服务和机身任务不受影响。关闭专用终端以还原环境，按本轮唯一路径清理临时目录。异常中断也要清理规则、临时授权和凭据。留证用提交 SHA、包版本、系统与固件、A/B 代号、UTC 时间线、状态和错误码、快照类型、进度四项、机身差异和各项通过或待查结论。禁止附原始报文、终端截图、网络包、文件名、地址、机器名、序列号、各类 UUID、配对码、令牌、访问码或凭据文件。
+
+<a id="v033"></a>
+
+## 0.3.3 · 打印任务状态
+
+**待用户在 X2D 上验收。** 本版验证 Faber、Bambu Studio、机身面板三种发起方式。至少留出三次小打印的时间。服务只读，打印动作由机旁操作者逐项决定。设备故障、迟到取消码和断线换单用[自动回放](#v033-replay)，无需故意制造异常或改变网络规则。[结果依据](0.3.x-serve.md#v033) · [任务报文](../proposals/serve-api.md#任务状态)
+
+### 准备与复用
+
+- 复用 [0.3.2](#v032) 的环境检查、双端布置和清理方法。在本版固定提交下重新构建并使用同版脚本。可以在本版同时核对前版的进度、连接、订阅恢复和撤销，分开记录源码版本。不要接用旧服务、令牌或日常登记目录。
+- Windows x64、PowerShell 7.4+、[构建工具](../../README.md#打包和安装)，两台受信客户端 A、B，至少一台通过受信局域网访问。只能本机双窗口时将跨机项标成待验。HTTP/WS 明文，关闭录屏、终端转录和跟踪。不要开放公网访问。
+- 机旁确认设备空闲、允许 LAN 访问，核对地址、序列号、USB 空间及实际料槽。准备适配本机喷嘴、打印板和耗材的单盘单色双件 `.gcode.3mf`，左右形状可区分、独立打印、保留一件也能正常完成。预览切片路径和第一层，预留操作时间。USB 开打也可能挤出内置历史，提前保全需要的文件。每单前确认上一单已停止、取件并清盘。不要用曾拒绝暂停的裸 G-code 代验。
+- 可复用 [0.2.0 双件测试设计](0.2.x-print-jobs.md#x2d-待补验项目)。Studio 必须实际发起，不能用 OrcaSlicer 替代。前版跳件后终止和本版跳件后完成是不同用例。
+
+### 构建、启动和订阅
+
+从本版 PR 的固定提交进入源码根目录，保留这个新开的普通权限服务终端直到清理完成。命令中的地址、路径、料槽及对象编号仅在现场核对。
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+git rev-parse HEAD
+dotnet --version
+$env:FaberStrictBuild = 'true'
+$env:FABER_BAMBU_ACCESS_CODE = $null
+$env:FABER_MOONRAKER_API_KEY = $null
+$lab = New-Item -ItemType Directory -Path (Join-Path $env:TEMP "faber-033-$([guid]::NewGuid())")
+$env:FABER_HOME = Join-Path $lab.FullName home
+python -B scripts/publish_bundle.py --rid win-x64 --verify
+Expand-Archive ./artifacts/release/win-x64/faber-0.3.3-win-x64.zip (Join-Path $lab.FullName bin)
+$cli = (Resolve-Path (Join-Path $lab.FullName bin/faber.exe)).Path
+if ((& $cli --version) -ne '0.3.3') { throw '版本不符' }
+if ((& $cli serve status | ConvertFrom-Json).running) { throw '已有服务' }
+$device = [ipaddress](Read-Host 'X2D IPv4')
+$serial = Read-Host '机身序列号' -MaskInput
+$ip = Read-Host '服务电脑受信 IPv4 或本机 127.0.0.1'
+$name = 'x2d-033'
+$id = (& $cli printer register bambu --printerName $name --host $device | ConvertFrom-Json).id
+if (-not $id) { throw '未取得临时登记 UUID' }
+& $cli printer connection set --printerName $name --via lan --host $device --device-id $serial
+& $cli printer auth set --printerName $name
+& $cli printer status --printerName $name
+& $cli printer inspect --printerName $name --section storage
+& $cli printer inspect --printerName $name --section feeders
+& $cli serve --host $ip --port 18788
+& $cli serve status
+$id
+```
+
+按隐藏提示输入机身访问码。核对设备和监听地址，若端口占用请另选空闲端口并同步客户端。按 A、B 顺序单独执行，每次让对应端在 5 分钟内兑换后再生成下一份。
+
+```powershell
+& $cli serve pair --client-name x2d-033-A
+& $cli serve pair --client-name x2d-033-B
+```
+
+A、B 各在同版源码根目录运行，按提示输入各自的配对码。
+
+```powershell
+$ip = Read-Host '服务电脑 IPv4'
+$id = Read-Host '临时登记 UUID'
+pwsh -NoProfile -File ./scripts/serve-check.ps1 -Server "http://${ip}:18788" -PrinterId $id -Connection -Job
+```
+
+预期依次收到 `ready`、`subscribed` 和含 `connection`、`progress`、`job` 的 `snapshot`。用 `f` 持续逐帧读取，等到在线。每个 `update` 只替换出现的主题。按 `h` 单查连接，`d` 断开，`r` 重连取得新快照。只见旧 `FINISH` 时 `result` 应为空。每单活动期间用服务终端的 `& $cli printer status --printerName $name` 对照两端和面板。不要把一次非零层数、100% 或命令受理当作结论。
+
+### 三单实机步骤
+
+**第一单 · Faber 正常完成。** 确认单盘为第 1 盘、只用切片耗材 1，并把真实已核对的完整料槽 ID 输入变量。下列发送命令会实际开打，只执行一次。
+
+```powershell
+$file = (Resolve-Path (Read-Host '本次切片包路径')).Path
+$slot = Read-Host '对应料槽 ID，例如 ams-0/slot-1'
+& $cli job send --printerName $name --file $file --storage usb --print --plate 1 --filament "1=$slot"
+```
+
+核对发送编号、设备随后出现的新编号、双端任务名和盘号。若刚开始仍在准备，记录实际状态。确认首层正常后让 B 输入 `d`，A 继续收进度。进度变化后 B 输入 `r`，应直接看到当前任务。保持两端在线，让打印自然完成。核对两件成品、同单 `FINISH`、`phase=ended` 和 `result=completed`。这是必验项。记录从最后活动报告到结束的时间线，`endedAt` 应为空。若直接回到空闲且漏采结束，记待复验。
+
+**第二单 · 机身面板同名重打，暂停、继续和直接终止。** 面板选择第一单保存在 USB 的同一文件同一盘。确认新设备编号和新本机编号，无旧结果和跳件。名称可能去掉后缀。每行命令分开执行，每步用面板和两端复查同一活动单后再继续。
+
+```powershell
+& $cli printer status --printerName $name
+& $cli job pause --printerName $name
+# 等面板和双端都确认 PAUSE / paused
+& $cli job resume --printerName $name
+# 确认 RUNNING / running 且恢复出料，操作者决定结束这次重打后才执行
+& $cli job terminate --printerName $name
+& $cli printer status --printerName $name
+& $cli printer inspect --printerName $name --section errors
+```
+
+暂停、继续应保留同一编号。终止后面板确认停止，独立 CLI 的活动编号可清空。订阅保留同单结束关联。只有 `FAILED` 时先等新报告，原因仍不明时为 `endedUnknown`。若同单报告 50348044 则应变为 `terminated`。分别记录首次读回和后续帧，未采到取消码就保留未知，不重复终止。
+
+**第三单 · Studio 开打，跳件后正常完成。** 清盘后在 Bambu Studio 直接发起双件任务，不执行 Faber 发送命令。确认出现新的任务关联，按[选件图说明](0.2.x-print-jobs.md#还原打印件俯视轮廓)比对当前盘的清单、左右位置和编号。图不可信、归属不明、仅剩一件或已经换单时停止跳件测试。
+
+```powershell
+& $cli job objects --printerName $name
+$object = [int](Read-Host '核实后要跳过的一件的编号')
+& $cli printer status --printerName $name
+# 复核同单，在安全阶段仅跳过这一件
+& $cli job skip --printerName $name --object-id $object
+& $cli job objects --printerName $name
+```
+
+对照实物、面板和两端。已确认无跳件时清单为 `[]`，无法核实时为 `null`。确认被跳件不再打印，另一件继续，双端 `skippedObjectIds` 包含所选编号。让剩余件自然完成，核对同单 `completed` 和已跳编号，不能把跳件记为整单终止。
+
+<a id="v033-replay"></a>
+
+### 回放、异常恢复与清理
+
+在源码根目录用合成报告和回环复查失败、迟到码、换单和撤销。这条命令不需要打印机。
+
+```powershell
+dotnet test tests/Faber.Tests -c Release --filter 'FullyQualifiedName~JobMonitorTests|FullyQualifiedName~Service_reuses_submission|FullyQualifiedName~Job_only_peers'
+```
+
+若断开，先看面板和独立状态。服务采不到报告时任务和进度应置空，恢复后应先给当前快照。脚本等待超过 120 秒或队列满会退出，重新配对并记录新增授权。遇到发送结果不明、故障、证书异常或任务不符时停止后续命令，按设备提示处置，确认现场状态后再决定是否继续。不要为验证故障码制造故障。停止服务不会终止打印。
+
+最后确认设备安全、任务已结束。撤销 A，核对 A 断开而 B 输入 `h` 仍在线，B 输入 `q`。在原服务终端仅清理本轮授权和登记，包含重试产生的授权。
+
+```powershell
+if ($env:FABER_HOME -ne (Join-Path $lab.FullName home)) { throw '已离开测试目录' }
+if ((& $cli printer info --printerName $name | ConvertFrom-Json).id -ne $id) { throw '登记不匹配' }
+& $cli serve clients
+& $cli serve revoke --client-id (Read-Host '本轮 A 的 clientId')
+# 核对 B 后执行下一行，每个剩余的本轮授权执行一次
+& $cli serve revoke --client-id (Read-Host '本轮剩余 clientId')
+& $cli serve clients
+& $cli serve stop
+if ((& $cli serve status | ConvertFrom-Json).running) { throw '服务未停止' }
+& $cli printer remove --printerName $name
+& $cli printer list
+$lab.FullName
+```
+
+确认临时列表为空，再按显示的唯一路径清理本轮临时目录并关闭专用终端。中断时按实际完成的步骤清理，不操作日常登记、USB 文件或历史记录。留证仅记提交 SHA、系统、固件、来源、UTC 时间、A/B、用代号区分的任务与设备、盘号、阶段、结果、错误码、已跳编号、成品和面板差异、通过或待查项。文件名、地址、机器名、序列号、各类真实 ID、密钥、令牌、配对码、原始报文和截图不入记录。

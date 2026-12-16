@@ -42,6 +42,9 @@ internal sealed partial class BambuReports
         model = BambuModels.Resolve(null, devicePrefix);
     }
 
+    // Single-read status probes establish their own task baseline. Continuous CLI
+    // watches retain their existing delta and control semantics.
+    internal bool IncludeJob { get; init; }
     internal BambuCameraState Cameras { get; } = new();
     public PrinterSnapshot? Latest { get; private set; }
     internal long FullRevision { get; private set; }
@@ -163,7 +166,10 @@ internal sealed partial class BambuReports
         if (sections.Contains("status", StringComparer.Ordinal))
             builder.Root.Add(FaberComponents.PrintStatus, new PrintStatus(status.State, status.JobName,
                 status.ProgressPercent, status.Layer, status.TotalLayers, status.RemainingMinutes,
-                status.NozzleCelsius, status.BedCelsius, status.DeviceTaskId, JobActive(status.State)));
+                status.NozzleCelsius, status.BedCelsius, status.DeviceTaskId, JobActive(status.State))
+            {
+                Job = IncludeJob ? JobDetailsFor(status, isX2D) : null
+            });
 
         var chamberNode = hardware.AddEntities(builder, sections);
         airduct.AddEntities(builder, sections, model, chamberNode);
@@ -234,10 +240,13 @@ internal sealed partial class BambuReports
 
     private void MergeReadings(JsonElement print, bool full, DateTimeOffset receivedAt)
     {
-        MergeJob(print, full);
-        var previous = full ? null : Latest;
-        subtaskName = ReadString(print, "subtask_name", full ? null : subtaskName);
-        gcodeFile = ReadString(print, "gcode_file", full ? null : gcodeFile);
+        var task = ReadTaskId(print, full ? null : Latest?.DeviceTaskId);
+        bool reset = full || (IncludeJob && Latest is not null && task != Latest.DeviceTaskId);
+        MergeJob(print, full, reset);
+        var previous = reset ? null : Latest;
+        var temperatures = full ? null : Latest;
+        subtaskName = ReadString(print, "subtask_name", reset ? null : subtaskName);
+        gcodeFile = ReadString(print, "gcode_file", reset ? null : gcodeFile);
         Latest = new PrinterSnapshot(
             ReadString(print, "gcode_state", previous?.State),
             subtaskName ?? gcodeFile,
@@ -245,9 +254,9 @@ internal sealed partial class BambuReports
             ReadInt(print, "layer_num", previous?.Layer),
             ReadInt(print, "total_layer_num", previous?.TotalLayers),
             ReadInt(print, "mc_remaining_time", previous?.RemainingMinutes),
-            ReadTemperature(print, "nozzle_temper", previous?.NozzleCelsius),
-            ReadTemperature(print, "bed_temper", previous?.BedCelsius),
-            receivedAt) { DeviceTaskId = ReadTaskId(print, previous?.DeviceTaskId) };
+            ReadTemperature(print, "nozzle_temper", temperatures?.NozzleCelsius),
+            ReadTemperature(print, "bed_temper", temperatures?.BedCelsius),
+            receivedAt) { DeviceTaskId = task };
 
         if (full)
         {

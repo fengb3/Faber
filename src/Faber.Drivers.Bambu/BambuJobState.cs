@@ -22,13 +22,56 @@ internal sealed partial class BambuReports
     internal int[]? Skipped => skipped;
     internal bool CanSkip => (functions & (1UL << 49)) != 0;
 
-    private void MergeJob(JsonElement print, bool full)
+    private JobDetails JobDetailsFor(PrinterSnapshot status, bool isX2D)
     {
+        string phase = status.State switch
+        {
+            "IDLE" => "idle",
+            "PREPARE" or "SLICING" => "preparing",
+            "RUNNING" => "running",
+            "PAUSE" => "paused",
+            "FINISH" or "FAILED" => "ended",
+            _ => "unknown"
+        };
+        if (!isX2D || !hasFullReadings || status.DeviceTaskId is null || phase is "idle" or "unknown")
+            return new(phase, null, null, null, null);
+
+        // Only classify documented X2D print_error values, never HMS or a command reply.
+        // See docs/versions/0.3.x-serve.md#v033 for the pinned Studio code table.
+        string? evidence = JobError switch
+        {
+            0x0300400C or 0x0500400E => "cancel",
+            0x03004000 or 0x03004002 or 0x05004003 => "fault",
+            _ => null
+        };
+        string? end = status.State switch
+        {
+            "FINISH" => evidence is null ? "finish" : "conflict",
+            "FAILED" => evidence ?? "stop",
+            _ => null
+        };
+        bool project = printType == "local" && subtaskName is not null && PlateMatches();
+        return new(phase, plateId is > 0 ? plateId : null, project ? skipped : null, JobError, end);
+    }
+
+    private bool PlateMatches()
+    {
+        string member = string.Create(CultureInfo.InvariantCulture, $"plate_{plateId}.gcode");
+        return plateId is > 0 && (gcodeFile == member || gcodeFile == "Metadata/" + member || gcodeFile == "/data/Metadata/" + member);
+    }
+
+    private void MergeJob(JsonElement print, bool full, bool reset)
+    {
+        if (reset) jobAttributes = null;
         jobAttributes = ReadInt(print, "job_attr", full ? 0 : jobAttributes);
-        JobError = ReadInt(print, "print_error", full ? null : JobError);
-        printType = ReadString(print, "print_type", full ? null : printType);
-        plateId = ReadInt(print, "plate_idx", full ? null : plateId);
-        if (full) skipped = null;
+        JobError = ReadInt(print, "print_error", reset ? null : JobError);
+        printType = ReadString(print, "print_type", reset ? null : printType);
+        var previousPlate = plateId;
+        plateId = ReadInt(print, "plate_idx", reset ? null : plateId);
+        if (reset || plateId != previousPlate
+            || ReadString(print, "gcode_file", gcodeFile) != gcodeFile
+            || ReadString(print, "subtask_name", subtaskName) != subtaskName)
+            skipped = null;
         MergeOptions(print, full);
         if (print.TryGetProperty("s_obj", out var objects))
             skipped = ReadSkipped(objects);
@@ -97,9 +140,8 @@ internal sealed partial class BambuReports
     internal ProjectIdentity Project()
     {
         CheckJob("objects");
-        string member = string.Create(CultureInfo.InvariantCulture, $"plate_{plateId}.gcode");
         if (Latest?.DeviceTaskId is not { } task || Latest.JobName is not { } title || plateId is not > 0 || skipped is null
-            || printType != "local" || gcodeFile is null || (gcodeFile != member && gcodeFile != "Metadata/" + member && gcodeFile != "/data/Metadata/" + member))
+            || printType != "local" || gcodeFile is null || !PlateMatches())
             throw new InvalidOperationException("无法核实当前工程、盘号与对象清单的归属。");
         return new(task, title, plateId.Value, gcodeFile, projectRevision);
     }

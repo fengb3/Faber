@@ -128,7 +128,7 @@ def check_events(port, env, manage, desk, server):
     if not shutil.which("pwsh"):
         return
     args = ["pwsh", "-NoProfile", "-File", Path(__file__).with_name("serve-check.ps1"),
-            "-Server", f"http://127.0.0.1:{port}", "-PrinterId", desk["id"], "-Connection"]
+            "-Server", f"http://127.0.0.1:{port}", "-PrinterId", desk["id"], "-Connection", "-Job"]
 
     def send(process, line):
         process.stdin.write(line + "\n")
@@ -141,11 +141,13 @@ def check_events(port, env, manage, desk, server):
             event = json.loads(line)
             assert event["type"] == expected, event
             if expected == "snapshot":
+                assert event["job"]["result"] is None and event["job"]["jobId"] is None, event
                 assert event["connection"] == {"state": "online", "error": None}, event
             elif event["progress"] is None:
+                assert event["job"] is None, event
                 assert event["connection"] == {"state": "reconnecting", "error": None}, event
             else:
-                assert "connection" not in event
+                assert "connection" not in event and "job" not in event
             return event["progress"]
         assert line == expected
 
@@ -319,7 +321,7 @@ def check_service(cli, env, run, desk, server):
         request("topics?printerId=bad", a, expected=400)
         request("topics?printerId=00000000-0000-0000-0000-000000000000", a, expected=404)
         assert request("topics", a) == request("topics?printerId=" + desk["id"], a) == {
-            "items": [{"topic": "printer.progress"}, {"topic": "printer.connection"}]}
+            "items": [{"topic": "printer.progress"}, {"topic": "printer.connection"}, {"topic": "printer.job"}]}
         request(printer + "/connection", expected=401)
         request(printer + "/connection?key=bad", a, expected=400)
         request("printers/00000000-0000-0000-0000-000000000000/connection", a, expected=404)

@@ -1,6 +1,6 @@
 # Faber 0.3.x · 只读 HTTP API 与后续提案
 
-0.3.0 开发版已实现配对和三个打印机查询接口，尚未发布。0.3.1 增加主题发现与 WebSocket 打印进度订阅。0.3.2 开发版增加连接查询与订阅，尚未发布。各小版本的功能范围、验收标准和真机验证进度见[常驻服务与打印机状态同步](../versions/0.3.x-serve.md)。[项目路线图](../../ROADMAP.md#v03) · [当前 CLI 用法](../../README.md)
+0.3.0 开发版已实现配对和三个打印机查询接口，尚未发布。0.3.1 增加主题发现与 WebSocket 打印进度订阅。0.3.2 增加连接查询与订阅。0.3.3 开发版增加只读任务订阅，尚未发布。各小版本的功能范围、验收标准和真机验证进度见[常驻服务与打印机状态同步](../versions/0.3.x-serve.md)。[项目路线图](../../ROADMAP.md#v03) · [当前 CLI 用法](../../README.md)
 
 ## 查询与订阅
 
@@ -94,10 +94,10 @@ Authorization: Bearer CLIENT_TOKEN
 
 ## 主题目录
 
-以下是 0.3.2 对 `GET /api/v1/topics?printerId=bb646f75-a8cf-4315-92f0-1cb8c933b8aa` 的示例响应。省略过滤参数时返回全局目录。当前开放打印进度和连接状态。过滤参数必须是唯一的登记 UUID，格式错误返回 400，未登记返回 404。表中后续主题仍为提案。
+以下是 0.3.3 对 `GET /api/v1/topics?printerId=bb646f75-a8cf-4315-92f0-1cb8c933b8aa` 的示例响应。省略过滤参数时返回全局目录。当前开放进度、连接和任务三个主题。过滤参数必须是唯一的登记 UUID，格式错误返回 400，未登记返回 404。表中后续主题仍为提案。
 
 ```json
-{"items":[{"topic":"printer.progress"},{"topic":"printer.connection"}]}
+{"items":[{"topic":"printer.progress"},{"topic":"printer.connection"},{"topic":"printer.job"}]}
 ```
 
 | 主题 | 快照中的键 | 内容与版本 |
@@ -138,6 +138,28 @@ Authorization: Bearer CLIENT_TOKEN
 **0.3.2 采集与恢复**　服务为每台登记设备维护一份连接状态及进度，零订阅时仍主动采样。每秒检查登记和到期探测。全局目录与单机目录都可发现两个主题。仅订阅进度时仍等待首次结果。同时订阅两个主题时，在首读完成前可先收到 `unknown` 与空进度。改名保留当前观测。连接参数或访问码变更会使旧样本失效，重新核实时连接变为 `unknown`。新订阅若已收到含 `unknown` 的快照，删除该登记时也会收到清除快照。服务重启后重新探测。[时间与身份边界](../versions/0.3.x-serve.md#v032)
 
 每条入站文本消息的 UTF-8 载荷合计最多 16 KiB，允许在达到上限后用空分片结束。`requestId` 和 `subId` 各为 1 至 128 个字符，每连接至多 32 个有效订阅。省略可选参数时直接移除该键，显式 `null` 无效。订阅参数错误返回 `invalid_request`，未知主题返回 `unknown_topic`。二进制、超长消息、发送超过 10 秒或待发送队列超过 64 帧时结束该连接。撤销授权同时中止该客户端的连接，其他授权继续有效。[双端操作示例](../versions/x2d-serve-acceptance.md#v031)
+
+## 任务状态
+
+0.3.3 的 `printer.job` 与连接和进度共享同一轮探测。单独订阅任务时等待首轮结果。订阅还包含连接时，可以先收到连接未知、其余主题为空的快照。未订阅的键不会出现。以下是认证后只订阅任务的示例。
+
+```jsonl
+{"op":"subscribe","requestId":"3","subId":"task","topics":["printer.job"]}
+{"type":"subscribed","requestId":"3","subId":"task"}
+{"type":"snapshot","subId":"task","printerId":"bb646f75-a8cf-4315-92f0-1cb8c933b8aa","data":{"job":{"observedAt":"2026-12-16T01:00:00Z","jobId":"job-0123456789abcdef0123456789abcdef","deviceTaskId":"71","jobName":"pair","plate":1,"state":"RUNNING","phase":"running","result":null,"errorCode":0,"skippedObjectIds":[3],"endedAt":null}}}
+{"type":"update","subId":"task","printerId":"bb646f75-a8cf-4315-92f0-1cb8c933b8aa","data":{"job":{"observedAt":"2026-12-16T01:05:00Z","jobId":"job-0123456789abcdef0123456789abcdef","deviceTaskId":"71","jobName":"pair","plate":1,"state":"FINISH","phase":"ended","result":"completed","errorCode":0,"skippedObjectIds":[3],"endedAt":null}}}
+```
+
+| 字段 | 解释 |
+|---|---|
+| `observedAt`、`endedAt` | UTC 观测时间和实际结束时间。当前未获得后者，固定为 `null`。 |
+| `jobId`、`deviceTaskId` | 本机编号与设备任务编号，均为可空字符串。设备编号只在本机登记和设备范围内比较。同名不代表同一单。 |
+| `jobName`、`plate` | 可空任务名和整数盘号。发起软件无法从标题可靠识别。 |
+| `state`、`phase` | 可空原始状态和阶段。阶段为 `idle`、`preparing`、`running`、`paused`、`ended` 或 `unknown`。X2D 的 `RUNNING` 可能仍在准备。 |
+| `result`、`errorCode` | 结果取 `completed`、`terminated`、`failed`、`endedUnknown` 或 `null`。错误码为十进制整数或空值。首个无原因的 `FAILED` 暂留空，复查仍无原因才给 `endedUnknown`，若同单随后报告 50348044 则更新为 `terminated`。详见[判定依据](../versions/0.3.x-serve.md#v033)。 |
+| `skippedObjectIds` | 已跳打印件编号数组。已确认无跳件为 `[]`，无法核实为 `null`。 |
+
+失联时 `job` 整体为 `null`，恢复后先收新快照。进入空闲时保留阶段和原始状态，清空任务标识及结果。改名保留观测，换机或变更连接配置使缓存失效。旧插件和 Moonraker 可提供原始状态或名称，未给阶段时返回 `unknown`，不能由宿主套用 X2D 码表。HTTP 单次查询保持原字段，远程不提供任务控制。
 
 ## 连接异常
 

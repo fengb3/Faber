@@ -115,6 +115,38 @@ public sealed class PrinterApiTests : IAsyncLifetime
         Assert.Equal(remaining, probe.Progress?.RemainingMinutes);
     }
 
+    [Theory]
+    [InlineData("task")]
+    [InlineData("objects")]
+    [InlineData("name")]
+    public async Task Probe_rejects_echoed_credentials_before_associating_a_job(string field)
+    {
+        const string secret = "87654321";
+        var saved = registry.SetAccessCode(printer, secret);
+        status = new("PRINTING", field == "name" ? secret : "part", 10, 1, 10, null, null, null,
+            field == "task" ? secret : "71", true)
+        {
+            Job = new("running", 1, field == "objects" ? [87654321] : [], null, null)
+        };
+        var result = await api.ProbeAsync(saved, CancellationToken.None);
+        Assert.Equal(ProbeFailure.Protocol, result.Failure);
+        Assert.Null(result.Job);
+        Assert.Null(registry.Get("bench").Association);
+    }
+
+    [Fact]
+    public async Task Legacy_raw_state_and_filename_do_not_imply_identity_or_a_result()
+    {
+        status = new("FINISH", "same", 100, 1, 1, 0, null, null);
+        var result = await api.ProbeAsync(printer, CancellationToken.None);
+        var job = new JobMonitor().Observe(result.Job!, result.Progress!.ObservedAt);
+        Assert.Equal("FINISH", job.State);
+        Assert.Equal("unknown", job.Phase);
+        Assert.Null(job.JobId);
+        Assert.Null(job.Result);
+        Assert.Null(job.SkippedObjectIds);
+    }
+
     private async Task<JsonElement> StatusAsync(int expected)
     {
         var context = new DefaultHttpContext();

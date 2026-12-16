@@ -48,7 +48,7 @@ internal sealed partial class PrinterRegistry
         });
     }
 
-    internal string? Track(RegisteredPrinter printer, PrintStatus status, string observedAt)
+    internal string? Track(RegisteredPrinter printer, PrintStatus status, string observedAt, bool monitor = false)
     {
         if (!status.Active.HasValue) return null;
         var time = DateTimeOffset.Parse(observedAt, CultureInfo.InvariantCulture);
@@ -56,14 +56,23 @@ internal sealed partial class PrinterRegistry
         {
             var current = FindUnchangedConnection(printers, printer);
             var before = current.Association;
+            if (monitor && (!current.MatchesObservation(printer) || UnrelatedEnd(before, status))) return null;
             if (before is not null && before.ObservedAt > time) return VisibleId(before, status);
             var next = Observe(current, status, time);
+            // Don't rewrite the registry every two seconds while a monitored job is unchanged.
+            if (monitor && next is not null && before is not null && next with { ObservedAt = before.ObservedAt } == before)
+                return VisibleId(before, status);
             if (next == before) return VisibleId(next, status);
             printers[printers.IndexOf(current)] = current with { Association = next };
             Save(printers);
             return VisibleId(next, status);
         });
     }
+
+    // A delayed end report from a previous print must not retire a newer CLI submission.
+    private static bool UnrelatedEnd(JobAssociation? before, PrintStatus status) =>
+        before is { Active: true, DeviceId: not null } && status.Job?.Phase == "ended"
+        && (before.DeviceId != status.DeviceTaskId || NameChanged(before, status));
 
     private static string? VisibleId(JobAssociation? association, PrintStatus status) =>
         status.Active == true && association?.DeviceId is not null && association.DeviceId == status.DeviceTaskId
