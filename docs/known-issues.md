@@ -1,6 +1,6 @@
 # Faber 已知问题与待验证事项
 
-截至 2026-12-15，[0.2.0 实现](https://github.com/fengb3/Faber/pull/12)已合并，正式 CLI 在一台 X2D 上完成[五项主流程实测](versions/0.2.x-print-jobs.md#x2d-真机验收清单)。下列问题和补验事项尚未安排修复版本。[发布决定与分发记录](versions/0.2.x-print-jobs.md#合并与发布记录)单独跟踪。
+截至 2026-12-16，[0.2.0 实现](https://github.com/fengb3/Faber/pull/12)已合并，正式 CLI 在一台 X2D 上完成[五项主流程实测](versions/0.2.x-print-jobs.md#x2d-真机验收清单)。[三平台原生包复验](versions/0.2.x-print-jobs.md#本机自动验证)已完成，[四渠道已发布 v0.2.0-rc.1 预览版](versions/0.2.x-print-jobs.md#合并与发布记录)。稳定版尚未发布。下列异常和能力限制尚未安排修复版本。
 
 ## 已观察到的异常
 
@@ -32,7 +32,8 @@
 | Bambu Studio 发起的任务 | 0.2.0 正式 CLI 已验证面板和 OrcaSlicer 发起的任务。Studio 发起的任务仅有[临时程序记录](research/2026-12-13-bambu-job-identity.md#verification)。 | 用正式 CLI 核对任务识别、选件图、暂停、继续、跳件及运行中和暂停后两种终止路径。分开记录请求受理和后续取消码。[补验步骤](versions/0.2.x-print-jobs.md#x2d-待补验项目) |
 | X2D 同单多耗材 | 棕色和透明 PETG 已分单验证实际进料。同单组合仅有[回环与回放证据](versions/0.2.x-print-jobs.md#本机自动验证)。 | 用同一盘实际使用两种耗材的切片，逐项核对槽位映射、设备报告、实际进料和成品位置。[补验步骤](versions/0.2.x-print-jobs.md#x2d-待补验项目) |
 | USB 文件可见性与内置区开打 | 面板可打开 USB 双盘包，裸 G-code 经 CLI 传输并自然打完。内置历史区仅验证切片包写入和完整回读。 | 核对面板是否列出 USB 裸文件、内置区能否读写裸文件及支持哪些开打格式。[存储限制](versions/0.2.x-print-jobs.md#x2d-待补验项目) |
-| 跨平台原生包 | [0.1.5](versions/0.1.x-printer-routes.md#自动化与原生包回归) 已核对 Windows x64。[0.2.0](versions/0.2.x-print-jobs.md#本机自动验证) 在 Windows x64 和 Linux x64（WSL）均验证过原生包、工具安装和第三方插件。Windows 最终 Debug、Release 各通过 925 项，WSL 较早阶段 Release 通过 921 项。 | 对同一提交运行 [Driver bundles](../.github/workflows/driver-bundles.yml)，补齐本版 macOS arm64 首验和 Linux 新增用例，逐平台记录提交、产物、测试、工具安装及插件加载结果。 |
+
+0.2.x 的 [Studio、同单多耗材和存储三组补验](versions/0.2.x-print-jobs.md#x2d-待补验项目)仍待验收。回环能复现文件通道的关闭过程和暂停被拒后的处理，无法确定现场握手中断的原因或裸文件暂停限制的适用条件。空闲加热时舱温目标归零来自 [0.1.5 的独立观测](versions/0.1.x-printer-routes.md#v015-thermal)，继续由 [#9](https://github.com/fengb3/Faber/issues/9) 跟踪。
 
 ## 开发与测试环境
 

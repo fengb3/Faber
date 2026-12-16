@@ -40,7 +40,9 @@
 
 ### 0.2.0 · 发送、暂停、继续、终止与跳过打印件
 
-[实现已合并](https://github.com/fengb3/Faber/pull/12)。正式 CLI 已在一台 X2D 上实测[五项主流程](docs/versions/0.2.x-print-jobs.md#x2d-真机验收清单)，外部任务覆盖机身面板和 OrcaSlicer。Bambu Studio 发起的任务、同单多耗材及部分存储能力[待补验](docs/versions/0.2.x-print-jobs.md#x2d-待补验项目)。[跨平台验证](docs/versions/0.2.x-print-jobs.md#本机自动验证)尚未完成，[正式发布记录](docs/versions/0.2.x-print-jobs.md#合并与发布记录)待核实。
+[实现已合并](https://github.com/fengb3/Faber/pull/12)。[v0.2.0-rc.1](https://github.com/fengb3/Faber/releases/tag/v0.2.0-rc.1)（`2e3ed5c`）已通过 [Windows x64、Linux x64 和 macOS arm64 复验](docs/versions/0.2.x-print-jobs.md#本机自动验证)，[四渠道预览包已发布](docs/versions/0.2.x-print-jobs.md#合并与发布记录)。0.2.0 稳定版尚未发布，发布决定待定。
+
+正式 CLI 已在一台 X2D 上实测[五项主流程](docs/versions/0.2.x-print-jobs.md#x2d-真机验收清单)，外部任务覆盖机身面板和 OrcaSlicer。Bambu Studio 发起的任务、同单多耗材、USB 裸文件可见性与内置存储能力仍[待验收](docs/versions/0.2.x-print-jobs.md#x2d-待补验项目)。
 
 `job send` 默认只传文件，加 `--print` 后按所选打印盘和手动耗材映射开打。驱动探测存储目标和打印选项，用户可为每台机器保存默认值。暂停、继续、终止和跳件直接操作当前任务，无需传任务编号。通过 `printer status` 和 `watch` 核对状态。Moonraker 保持只读。[命令与验收标准](docs/versions/0.2.x-print-jobs.md#v020) · [X2D 发送与开打](docs/research/2026-12-13-bambu-job-send.md) · [任务编号与控制](docs/research/2026-12-13-bambu-job-identity.md)
 
