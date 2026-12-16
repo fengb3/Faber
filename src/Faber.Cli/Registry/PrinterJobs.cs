@@ -1,10 +1,33 @@
 using System.Globalization;
+using System.Text.Json.Serialization;
 using Faber.Sdk;
 
 namespace Faber.Registry;
 
 internal sealed record JobDefaults(string? Storage, JobSetting[] Options);
-internal sealed record JobAssociation(string? DeviceId, string? JobId, DateTimeOffset ObservedAt, bool Active, string? Name, StartEvidence? Pending = null);
+internal sealed record JobAssociation(string? DeviceId, string? JobId, DateTimeOffset ObservedAt, bool Active, string? Name, StartEvidence? Pending = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Plate { get; init; }
+
+    // Guard one displaced task, without assuming numeric ordering or keeping job history.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PreviousDeviceId { get; init; }
+
+    internal static bool Conflicts(string? name, int? plate, PrintStatus status) =>
+        (name is not null && status.JobName is not null && name != status.JobName)
+        || (plate.HasValue && status.Job?.Plate is int reported && plate.Value != reported);
+
+    internal string? VisibleId(PrintStatus status) =>
+        status.Active == true && Active && DeviceId is not null && DeviceId == status.DeviceTaskId
+        && !Conflicts(status) ? JobId : null;
+
+    internal bool Conflicts(PrintStatus status) => Conflicts(Name, Plate, status);
+}
+
+internal enum JobDisposition { Accepted, Unidentified, Rejected, Conflict }
+
+internal readonly record struct JobTracking(string? JobId, JobDisposition Disposition, JobAssociation? Expected = null);
 
 internal sealed partial class PrinterRegistry
 {
@@ -41,71 +64,104 @@ internal sealed partial class PrinterRegistry
         {
             var current = FindUnchangedConnection(printers, printer);
             var next = new JobAssociation(result.DeviceTaskId, jobId, DateTimeOffset.UtcNow,
-                true, result.Evidence?.Title, result.DeviceTaskId is null ? result.Evidence : null);
+                true, result.Evidence?.Title, result.DeviceTaskId is null ? result.Evidence : null)
+            {
+                PreviousDeviceId = result.Evidence?.PreviousDeviceTaskId ?? current.Association?.DeviceId
+            };
             printers[printers.IndexOf(current)] = current with { Association = next };
             Save(printers);
             return true;
         });
     }
 
-    internal string? Track(RegisteredPrinter printer, PrintStatus status, string observedAt)
+    internal string? Track(RegisteredPrinter printer, PrintStatus status, string observedAt) =>
+        Track(printer, status, observedAt, monitor: false).JobId;
+
+    internal JobTracking Track(RegisteredPrinter printer, PrintStatus status, string observedAt, bool monitor,
+        CancellationToken token = default)
     {
-        if (!status.Active.HasValue) return null;
+        if (!status.Active.HasValue) return new(null, JobDisposition.Unidentified);
         var time = DateTimeOffset.Parse(observedAt, CultureInfo.InvariantCulture);
         return WithLock(printers =>
         {
             var current = FindUnchangedConnection(printers, printer);
-            var before = current.Association;
-            if (before is not null && before.ObservedAt > time) return VisibleId(before, status);
-            var next = Observe(current, status, time);
-            if (next == before) return VisibleId(next, status);
-            printers[printers.IndexOf(current)] = current with { Association = next };
-            Save(printers);
-            return VisibleId(next, status);
-        });
+            if (monitor && !current.MatchesObservation(printer)) return new JobTracking(null, JobDisposition.Rejected);
+            var decision = Observe(current, status, time);
+            // Publication ignores timestamp-only changes. Independent CLI processes still
+            // need the latest accepted observation time under the same writer lock.
+            if (decision.Expected is { } next && next != current.Association)
+            {
+                token.ThrowIfCancellationRequested();
+                printers[printers.IndexOf(current)] = current with { Association = next };
+                Save(printers, token: token);
+            }
+            return decision;
+        }, token);
     }
 
-    private static string? VisibleId(JobAssociation? association, PrintStatus status) =>
-        status.Active == true && association?.DeviceId is not null && association.DeviceId == status.DeviceTaskId
-        && association.Active && !NameChanged(association, status) ? association.JobId : null;
+    private static JobTracking Accepted(JobAssociation next) =>
+        new(next.Active ? next.JobId : null, JobDisposition.Accepted, next);
 
-    private static bool NameChanged(JobAssociation association, PrintStatus status) =>
-        association.Name is not null && status.JobName is not null && association.Name != status.JobName;
-
-    private JobAssociation? Observe(RegisteredPrinter printer, PrintStatus status, DateTimeOffset time)
+    private JobTracking Observe(RegisteredPrinter printer, PrintStatus status, DateTimeOffset time)
     {
         var before = printer.Association;
         var device = status.DeviceTaskId;
+        if (before is not null && before.ObservedAt > time)
+        {
+            // An older CLI sample may display a matching active ID, but cannot change state.
+            return new(before.VisibleId(status), JobDisposition.Rejected);
+        }
         if (before?.Pending is { } proof && time - before.ObservedAt < TimeSpan.FromSeconds(30))
         {
-            var pending = PendingObservation(before, status, time, proof);
-            if (pending is not null) return pending;
+            if (device is null || device == proof.PreviousDeviceTaskId) return new(null, JobDisposition.Rejected);
+            if (status.Active == true && status.JobName == proof.Title)
+                return Accepted(before with { DeviceId = device, ObservedAt = time, Pending = null, Plate = status.Job?.Plate });
         }
-        if (status.Active != true)
-        {
-            var last = device ?? before?.DeviceId;
-            return last is null ? null : new(last, null, time, false, null);
-        }
-        if (device is null) return before;
-        if (before?.DeviceId == device)
-        {
-            if (!before.Active || NameChanged(before, status))
-                return new(device, null, time, false, null);
-            return before with { ObservedAt = time, Name = status.JobName ?? before.Name };
-        }
-        if (string.IsNullOrWhiteSpace(status.JobName)) return before;
-        // The submitter owns assignment while a start receipt is in flight.
-        try { using var idle = LockSubmission(printer); }
-        catch (IOException) { return before; }
-        return new(device, NewJobId(), time, true, status.JobName);
+        if (status.Job?.Phase == "idle")
+            return Accepted(new(null, null, time, false, null));
+        if (string.IsNullOrWhiteSpace(device)) return new(null, JobDisposition.Unidentified);
+        if (before?.DeviceId == device) return Continue(before, status, time);
+        return DifferentTask(printer, status, time, device);
     }
 
-    private static JobAssociation? PendingObservation(JobAssociation before, PrintStatus status, DateTimeOffset time, StartEvidence proof)
+    private static JobTracking Continue(JobAssociation before, PrintStatus status, DateTimeOffset time)
     {
-        var device = status.DeviceTaskId;
-        if (status.Active == true && status.JobName == proof.Title && device is not null && device != proof.PreviousDeviceTaskId)
-            return new(device, before.JobId, time, true, status.JobName);
-        if (device is null || device == proof.PreviousDeviceTaskId) return before;
-        return null;
+        if (before.Conflicts(status))
+            return new(null, JobDisposition.Conflict, new(before.DeviceId, null, time, false, null));
+        if (!before.Active && status.Active == true) return new(null, JobDisposition.Rejected);
+
+        var next = before with
+        {
+            ObservedAt = time,
+            Name = status.JobName ?? before.Name,
+            Plate = status.Job?.Plate ?? before.Plate
+        };
+        if (status.Job?.EndEvidence is "partialStop" or "partialFinish")
+            return new(null, JobDisposition.Unidentified, next);
+        // Keep the correlation key privately until idle or replacement. Another CLI may
+        // have seen a reprint using the same device number between monitor samples.
+        if (status.Active == false) next = next with { Active = false };
+        return Accepted(next);
+    }
+
+    private JobTracking DifferentTask(RegisteredPrinter printer, PrintStatus status, DateTimeOffset time, string device)
+    {
+        var before = printer.Association;
+        if (status.Active == false)
+        {
+            if (before?.DeviceId is not null) return new(null, JobDisposition.Rejected);
+            return new(null, JobDisposition.Unidentified);
+        }
+        if (before?.PreviousDeviceId == device) return new(null, JobDisposition.Rejected);
+        if (string.IsNullOrWhiteSpace(status.JobName)) return new(null, JobDisposition.Unidentified);
+
+        // The submitter owns assignment while a start receipt is in flight.
+        try { using var idle = LockSubmission(printer); }
+        catch (IOException) { return new(null, JobDisposition.Unidentified); }
+        return Accepted(new(device, NewJobId(), time, true, status.JobName)
+        {
+            Plate = status.Job?.Plate,
+            PreviousDeviceId = before?.DeviceId
+        });
     }
 }

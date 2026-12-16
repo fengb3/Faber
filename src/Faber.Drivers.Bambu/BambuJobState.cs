@@ -12,6 +12,8 @@ internal sealed partial class BambuReports
     private int? plateId;
     private int? jobAttributes;
     private int[]? skipped;
+    private bool sawStop;
+    private bool sawFinish;
     internal int? JobError { get; private set; }
     private bool? hasTimelapse;
     private int? levelingModes;
@@ -22,13 +24,86 @@ internal sealed partial class BambuReports
     internal int[]? Skipped => skipped;
     internal bool CanSkip => (functions & (1UL << 49)) != 0;
 
-    private void MergeJob(JsonElement print, bool full)
+    private JobDetails JobDetailsFor(PrinterSnapshot status, bool isX2D)
     {
+        string phase = status.State switch
+        {
+            "IDLE" => "idle",
+            "PREPARE" or "SLICING" => "preparing",
+            "RUNNING" => "running",
+            "PAUSE" => "paused",
+            "FINISH" or "FAILED" => "ended",
+            _ => "unknown"
+        };
+        if (!isX2D || status.DeviceTaskId is null || phase is "idle" or "unknown")
+            return new(phase, null, null, null, null);
+
+        // An explicit plate can disprove identity even without a usable full report.
+        int? plate = plateId is > 0 ? plateId : null;
+        if (!hasJobBaseline && phase == "ended")
+            return new("unknown", plate, null, null, status.State == "FAILED" ? "partialStop" : "partialFinish");
+        if (!hasJobBaseline) return new(phase, plate, null, null, null);
+
+        bool project = printType == "local" && subtaskName is not null && PlateMatches();
+        return new(phase, plate, project ? skipped : null, JobError, EndEvidence(status.State));
+    }
+
+    // A pushall replaces readings, but cannot erase a contradictory delta for the same print.
+    private void TrackTerminalStates(string? task, string? state, bool changed)
+    {
+        if (changed || state == "IDLE" || JobActive(state) == true)
+        {
+            sawStop = false;
+            sawFinish = false;
+        }
+        if (task is null) return;
+        sawStop |= state == "FAILED";
+        sawFinish |= state == "FINISH";
+    }
+
+    private string? EndEvidence(string? state)
+    {
+        if (sawStop && sawFinish) return "conflict";
+
+        // Only classify documented X2D print_error values, never HMS or a command reply.
+        // See docs/versions/0.3.x-serve.md#v033 for the pinned Studio code table.
+        string? evidence = JobError switch
+        {
+            0x0300400C or 0x0500400E => "cancel",
+            0x03004000 or 0x03004002 or 0x05004003 => "fault",
+            _ => null
+        };
+        return state switch
+        {
+            "FINISH" => evidence is null ? "finish" : "conflict",
+            "FAILED" => evidence ?? "stop",
+            _ => null
+        };
+    }
+
+    private bool PlateMatches()
+    {
+        string member = string.Create(CultureInfo.InvariantCulture, $"plate_{plateId}.gcode");
+        return plateId is > 0 && (gcodeFile == member || gcodeFile == "Metadata/" + member || gcodeFile == "/data/Metadata/" + member);
+    }
+
+    private bool ProjectChanged(JsonElement print) =>
+        (plateId.HasValue && ReadInt(print, "plate_idx", plateId) != plateId)
+        || (subtaskName is not null && ReadString(print, "subtask_name", subtaskName) != subtaskName)
+        || (gcodeFile is not null && ReadString(print, "gcode_file", gcodeFile) != gcodeFile);
+
+    private void MergeJob(JsonElement print, bool full, bool reset)
+    {
+        if (reset) jobAttributes = null;
         jobAttributes = ReadInt(print, "job_attr", full ? 0 : jobAttributes);
-        JobError = ReadInt(print, "print_error", full ? null : JobError);
-        printType = ReadString(print, "print_type", full ? null : printType);
-        plateId = ReadInt(print, "plate_idx", full ? null : plateId);
-        if (full) skipped = null;
+        JobError = ReadInt(print, "print_error", reset ? null : JobError);
+        printType = ReadString(print, "print_type", reset ? null : printType);
+        var previousPlate = plateId;
+        plateId = ReadInt(print, "plate_idx", reset ? null : plateId);
+        if (reset || plateId != previousPlate
+            || ReadString(print, "gcode_file", gcodeFile) != gcodeFile
+            || ReadString(print, "subtask_name", subtaskName) != subtaskName)
+            skipped = null;
         MergeOptions(print, full);
         if (print.TryGetProperty("s_obj", out var objects))
             skipped = ReadSkipped(objects);
@@ -97,9 +172,8 @@ internal sealed partial class BambuReports
     internal ProjectIdentity Project()
     {
         CheckJob("objects");
-        string member = string.Create(CultureInfo.InvariantCulture, $"plate_{plateId}.gcode");
         if (Latest?.DeviceTaskId is not { } task || Latest.JobName is not { } title || plateId is not > 0 || skipped is null
-            || printType != "local" || gcodeFile is null || (gcodeFile != member && gcodeFile != "Metadata/" + member && gcodeFile != "/data/Metadata/" + member))
+            || printType != "local" || gcodeFile is null || !PlateMatches())
             throw new InvalidOperationException("无法核实当前工程、盘号与对象清单的归属。");
         return new(task, title, plateId.Value, gcodeFile, projectRevision);
     }

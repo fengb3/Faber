@@ -293,6 +293,82 @@ public sealed class EventSocketTests : IAsyncLifetime, IDisposable
         Assert.Equal(68, await ReadPercentAsync(b, "update"));
     }
 
+    [Fact]
+    public async Task Job_only_peers_share_reading_recover_and_revoke_independently()
+    {
+        printers = [desk];
+        using var a = await ConnectAsync();
+        using var b = await ConnectAsync();
+        int reads = 0;
+        string taskId = "71";
+        string jobId = "job-a";
+        async Task SampleAsync(string phase, bool fail = false, int? plate = 1)
+        {
+            clock.Advance(2);
+            hub.Poll((_, _) =>
+            {
+                Interlocked.Increment(ref reads);
+                if (fail) return Task.FromResult(ProbeResult.Failed(Sdk.ProbeFailure.Transport));
+                return Task.FromResult(
+                    new ProbeResult(new(DateTime.UtcNow, 100, 1, 1, 0), null,
+                        new(new(phase, "part", 100, 1, 1, 0, null, null, taskId, phase != "ended")
+                        {
+                            Job = new(phase, plate, [], null, phase == "ended" ? "finish" : null)
+                        }, phase == "ended" ? null : jobId)));
+            }, limit.Token);
+            await hub.DrainAsync();
+        }
+
+        await JoinJobAsync(a, phone);
+        await JoinJobAsync(b, Pair("tablet"));
+        await SampleAsync("running");
+        Assert.Equal(1, reads);
+        foreach (var socket in new[] { a, b })
+        {
+            var data = (await ReadAsync(socket, "snapshot")).GetProperty("data");
+            Assert.Equal("running", Assert.Single(data.EnumerateObject()).Value.GetProperty("phase").GetString());
+        }
+        await SampleAsync("running");
+        await SampleAsync("paused", plate: null);
+        foreach (var socket in new[] { a, b })
+            Assert.Equal("paused", (await ReadAsync(socket, "update")).GetProperty("data").GetProperty("job").GetProperty("phase").GetString());
+        await SampleAsync("ended", plate: 2);
+        await VerifyConflictAsync(a, b);
+        taskId = "72";
+        jobId = "job-b";
+        await SampleAsync("running");
+        foreach (var socket in new[] { a, b })
+            Assert.Equal("job-b", (await ReadAsync(socket, "update")).GetProperty("data").GetProperty("job").GetProperty("jobId").GetString());
+        Assert.Equal(5, reads);
+        Assert.True(grants.Revoke(phone.ClientId));
+        await Assert.ThrowsAnyAsync<WebSocketException>(async () =>
+            await a.ReceiveAsync(new byte[256].AsMemory(), limit.Token));
+        await SampleAsync("", fail: true);
+        Assert.Equal(JsonValueKind.Null, (await ReadAsync(b, "update")).GetProperty("data").GetProperty("job").ValueKind);
+        await SampleAsync("ended");
+        var end = (await ReadAsync(b, "snapshot")).GetProperty("data").GetProperty("job");
+        Assert.Equal("completed", end.GetProperty("result").GetString());
+        Assert.Equal("job-b", end.GetProperty("jobId").GetString());
+    }
+
+    private async Task VerifyConflictAsync(ClientWebSocket a, ClientWebSocket b)
+    {
+        foreach (var socket in new[] { a, b })
+        {
+            var conflict = (await ReadAsync(socket, "update")).GetProperty("data").GetProperty("job");
+            Assert.Null(conflict.GetProperty("result").GetString());
+            Assert.Null(conflict.GetProperty("jobId").GetString());
+        }
+    }
+
+    private async Task JoinJobAsync(ClientWebSocket socket, Authorization grant)
+    {
+        await AuthenticateAsync(socket, grant);
+        await ReadAsync(socket, "ready");
+        await SendAsync(socket, """{"op":"subscribe","requestId":"2","subId":"j","topics":["printer.job"]}""");
+        await ReadAsync(socket, "subscribed");
+    }
+
     private Authorization Pair(string name) => grants.Exchange(grants.Issue(name).Code, out _)!;
 
     private async Task<ClientWebSocket> ConnectAsync(string path = "/api/v1/events")

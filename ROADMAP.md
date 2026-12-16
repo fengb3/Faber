@@ -50,7 +50,7 @@
 
 ## 0.3.x · 常驻服务与打印机状态同步
 
-[#13](https://github.com/fengb3/Faber/pull/13) 已合并本系列和 [0.4.x](#v04) 的规划。0.3.0 实现单次查询。0.3.1 支持按主题订阅。0.3.2 开发版持续监看所有登记设备，恢复连接后发送新快照。[系列规划与验收](docs/versions/0.3.x-serve.md) · [HTTP API 与后续提案](docs/proposals/serve-api.md)
+[#13](https://github.com/fengb3/Faber/pull/13) 已合并本系列和 [0.4.x](#v04) 的规划。0.3.0 实现单次查询。0.3.1 支持按主题订阅。0.3.2 持续监看所有登记设备，恢复连接后发送新快照。0.3.3 开发版同步当前任务。[系列规划与验收](docs/versions/0.3.x-serve.md) · [HTTP API 与后续提案](docs/proposals/serve-api.md)
 
 ### 0.3.0 · 常驻服务与只读 HTTP API
 
@@ -66,7 +66,7 @@
 
 ### 0.3.3 · 打印任务状态
 
-跟踪任务阶段、已跳打印件和结束结果，核实 X2D 正常完成、失败与主动终止。[任务判定与验收](docs/versions/0.3.x-serve.md#v033)
+开发版已实现，未发布，待 [X2D 任务验收](docs/versions/x2d-serve-acceptance.md#v033)。按同一任务的报告同步阶段、已跳打印件和结束结果。[任务判定与验收](docs/versions/0.3.x-serve.md#v033)
 
 ### 0.3.4 · 告警状态
 

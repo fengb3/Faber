@@ -289,6 +289,58 @@ public sealed class PrinterProbeTests : IDisposable
         Assert.Equal(2, broker.RequestCount);
     }
 
+    [Fact]
+    public async Task Service_reuses_submission_then_tracks_external_reprints_over_fresh_broker_connections()
+    {
+        const string serial = "20P000000000001";
+        await using var broker = await BrokerPrinter.StartAsync(serial, "testcode");
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await using var app = Build(broker);
+        await using var scope = app.CreateAsyncScope();
+        var registry = scope.ServiceProvider.GetRequiredService<PrinterRegistry>();
+        var printer = registry.Add("bench", "bambu", "lan", "127.0.0.1", serial, "testcode");
+        registry.Accept(printer, "job-submit", new("accepted", "ok", "701", new("same", "700")));
+        var api = new PrinterApi(registry, scope.ServiceProvider.GetRequiredService<PrinterSession>(),
+            new ClientGrants(home.FullName, TimeProvider.System), limit.Token);
+        var clock = new TestClock();
+        var hub = new StateHub(() => registry.List(), clock);
+        var client = new Subscriber();
+        hub.Apply(client, new("subscribe", "1", SubId: "j", Topics: ["printer.job"]));
+        Assert.Equal("subscribed", (await client.Queue.Reader.ReadAsync(limit.Token)).Type);
+
+        async Task<JsonElement> SampleAsync(int task, string state, int error = 0)
+        {
+            clock.Advance(2);
+            hub.Poll(api.ProbeAsync, limit.Token);
+            var request = await broker.JobRequests.Reader.ReadAsync(limit.Token);
+            Assert.Contains("pushall", request.ConvertPayloadToString(), StringComparison.Ordinal);
+            await broker.ReportAsync($$$"""
+                {"print":{"msg":0,"printer_type":"N6","task_id":{{{task}}},"gcode_state":"{{{state}}}","print_error":{{{error}}},
+                "subtask_name":"same","print_type":"local","plate_idx":1,"gcode_file":"Metadata/plate_1.gcode","s_obj":[]}}
+                """, limit.Token);
+            await hub.DrainAsync().WaitAsync(limit.Token);
+            var frame = await client.Queue.Reader.ReadAsync(limit.Token);
+            if (frame.Data!["job"] is not { } job) return default;
+            Assert.DoesNotContain("testcode", job.GetRawText(), StringComparison.Ordinal);
+            return job;
+        }
+
+        Assert.Equal("job-submit", (await SampleAsync(701, "RUNNING")).GetProperty("jobId").GetString());
+        Assert.Equal("completed", (await SampleAsync(701, "FINISH")).GetProperty("result").GetString());
+        var external = (await SampleAsync(702, "RUNNING")).GetProperty("jobId").GetString();
+        Assert.StartsWith("job-", external, StringComparison.Ordinal);
+        Assert.NotEqual("job-submit", external, StringComparer.Ordinal);
+        Assert.Equal(external, registry.Get("bench").Association!.JobId);
+        Assert.Equal(JsonValueKind.Undefined, (await SampleAsync(701, "FAILED", 50348044)).ValueKind);
+        Assert.Equal(external, registry.Get("bench").Association!.JobId);
+        Assert.Equal(JsonValueKind.Null, (await SampleAsync(702, "FAILED")).GetProperty("result").ValueKind);
+        var ended = await SampleAsync(702, "FAILED", 50348044);
+        Assert.Equal("terminated", ended.GetProperty("result").GetString());
+        Assert.Equal(external, ended.GetProperty("jobId").GetString());
+        Assert.NotEqual(external, (await SampleAsync(703, "RUNNING")).GetProperty("jobId").GetString(), StringComparer.Ordinal);
+        Assert.Equal(7, broker.RequestCount);
+    }
+
     private CliApplication Build(BrokerPrinter broker, IMqttClient? mqtt = null)
     {
         var builder = CliApplication.CreateBuilder();

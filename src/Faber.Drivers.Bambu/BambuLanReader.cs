@@ -120,7 +120,7 @@ internal static class BambuLanReader
         var invalid = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Action? signalInvalid = requireStatus ? () => invalid.TrySetResult() : null;
         bool allowCameraOnly = sections.All(section => section == "cameras");
-        var reports = new BambuReports(deviceId);
+        var reports = new BambuReports(deviceId) { IncludeJob = requireStatus };
         var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var fullReport = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         T? latest = null;

@@ -187,12 +187,13 @@ internal sealed partial class PrinterRegistry
             throw new InvalidOperationException($"打印机别名“{name}”已被使用。");
     }
 
-    private T WithLock<T>(Func<List<RegisteredPrinter>, T> operation)
+    private T WithLock<T>(Func<List<RegisteredPrinter>, T> operation, CancellationToken token = default)
     {
         try
         {
             Directory.CreateDirectory(directory);
-            using var writerLock = AcquireWriterLock();
+            using var writerLock = AcquireWriterLock(token);
+            token.ThrowIfCancellationRequested();
             return operation(Load());
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -202,19 +203,21 @@ internal sealed partial class PrinterRegistry
     }
 
     // Keep the lock file in place so competing processes always lock the same inode.
-    private FileStream AcquireWriterLock()
+    private FileStream AcquireWriterLock(CancellationToken token)
     {
         var path = Path.Combine(directory, "printers.lock");
         var timer = Stopwatch.StartNew();
         while (true)
         {
+            token.ThrowIfCancellationRequested();
             try
             {
                 return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             }
             catch (IOException ex) when ((ex.HResult & 0xffff) is 11 or 32 or 33 or 35 && timer.Elapsed < TimeSpan.FromSeconds(5))
             {
-                Thread.Sleep(25);
+                if (token.CanBeCanceled) token.WaitHandle.WaitOne(25);
+                else Thread.Sleep(25);
             }
         }
     }
@@ -265,7 +268,8 @@ internal sealed partial class PrinterRegistry
         }
     }
 
-    private void Save(List<RegisteredPrinter> printers, Guid? credentialId = null, string? accessCode = null)
+    private void Save(List<RegisteredPrinter> printers, Guid? credentialId = null, string? accessCode = null,
+        CancellationToken token = default)
     {
         string temporaryPath = Path.Combine(directory, $"printers.{Guid.NewGuid():N}.tmp");
         try
@@ -276,6 +280,7 @@ internal sealed partial class PrinterRegistry
                 file.Flush(flushToDisk: true);
             }
 
+            token.ThrowIfCancellationRequested();
             // Stage the metadata first so only its atomic replacement can fail after a credential change.
             string? previousCode = null;
             if (credentialId is Guid id)

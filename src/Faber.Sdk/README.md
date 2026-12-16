@@ -2,7 +2,7 @@
 
 本版 SDK 仅按 GNU AGPL 第 3 版（`AGPL-3.0-only`）提供。许可、历史 MIT 声明和对应源码获取方式见包内 `LICENSE`、`licenses/Faber-MIT.txt` 和 `SOURCE.md`。分发插件时请核实与 SDK 组合后的适用条款。
 
-Faber.Sdk 0.3.2 提供 Faber 打印机驱动的公共接口和组件类型。驱动插件同时引用 `SuperCli.PluginSdk` 0.2.2，按宿主的运行时标识（RID）发布为 Native AOT 原生库。
+Faber.Sdk 0.3.3 提供 Faber 打印机驱动的公共接口和组件类型。驱动插件同时引用 `SuperCli.PluginSdk` 0.2.2，按宿主的运行时标识（RID）发布为 Native AOT 原生库。
 
 实现 `IPrinterDriver`，通过 `CheckConnection` 离线校验登记参数，通过 `ReadAsync` 返回一次观测。在插件服务注册入口导入 `ICurrentPrinter`，将驱动以 `driver/via` 为 key 导出。品牌命令和驱动服务可以解析同一个 scoped 协议客户端。在实际查询时以该 key 调用 `GetTarget`，需要凭据时再调用 `ReadCredential`。
 
@@ -36,6 +36,14 @@ PrinterObservation observation = snapshot.Build();
 `Sections` 非空时，`ReadAsync` 为每个请求的范围返回 `complete`、`partial` 或 `unsupported`。通用 `status` 在根实体上使用 `FaberComponents.PrintStatus`。插件自定义组件应使用自己的命名空间、正整数版本和源生成的 `JsonTypeInfo<T>`。载荷必须是 JSON 对象。
 
 `PrinterObservation` 增加发现字段后，服务指纹已更新。为 0.1.2 宿主重新发布各 RID 的原生库和清单，并整体替换旧插件。
+
+## 0.3.3 可选任务证据
+
+[PrintStatus.Job](StandardComponents.cs) 是 v1 组件的可选字段，无需新服务或额外设备请求。省略时宿主只展示已有字段。驱动解析设备协议，宿主核实跨报告关联。不要从文件名推测任务编号、来源或结果。
+
+- `Phase` 在 `Active=true` 时可为 `preparing`、`running`、`paused`，在 `Active=false` 时可为 `idle`、`ended`。其他情况使用 `unknown`。
+- `Plate` 为盘号。`SkippedObjectIds` 只含本单本盘确认跳过的正整数编号，不能核实时传 `null`，确定无跳件传空数组。`ErrorCode` 为设备当前报告的整数码。
+- `EndEvidence` 须关联当前任务。完整证据确认正常结束用 `finish`，明确取消用 `cancel`，明确故障结束用 `fault`，只能确认停止用 `stop`，证据冲突用 `conflict`。缺少当前任务的有效完整基线时，可用 `Phase=unknown` 和 `partialStop` 或 `partialFinish` 表示仅在增量看到停止或完成，供复核冲突。这两种值不能确认结束。缺少判断能力时留空。所有字段不得含凭据或诊断文本。
 
 ## 0.3.2 可选连接探测
 

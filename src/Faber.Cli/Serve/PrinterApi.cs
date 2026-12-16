@@ -27,6 +27,7 @@ internal sealed record Sample(Guid PrinterId, string PrinterName, string Source,
 [JsonSerializable(typeof(ApiError))]
 [JsonSerializable(typeof(PrinterList))]
 [JsonSerializable(typeof(Sample))]
+[JsonSerializable(typeof(JobReading))]
 [JsonSerializable(typeof(ProgressReading))]
 [JsonSerializable(typeof(ConnectionReading))]
 internal sealed partial class ApiJson : JsonSerializerContext;
@@ -71,7 +72,8 @@ internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession sessio
             var probe = target.Probe is { } driver
                 ? await driver.ProbeAsync(ct)
                 : await ProbeLegacyAsync(target.Driver, ct);
-            return ProjectProbe(printer, target, probe);
+            ct.ThrowIfCancellationRequested();
+            return ProjectProbe(printer, target, probe, ct);
         }, limit.Token);
     }
 
@@ -88,15 +90,21 @@ internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession sessio
         }
     }
 
-    private static ProbeResult ProjectProbe(RegisteredPrinter printer, BoundPrinter target, PrinterProbe probe)
+    private ProbeResult ProjectProbe(RegisteredPrinter printer, BoundPrinter target, PrinterProbe probe, CancellationToken token)
     {
         if (probe.Failure is { } failure) return ProbeResult.Failed(failure);
         if (probe.Observation is null) return ProbeResult.Failed(ProbeFailure.Protocol);
         try
         {
             var sample = Validate(printer, target, probe.Observation);
+            var status = ObservationOutput.Summary(probe.Observation);
+            if (target.Current.ContainsCredential(status.DeviceTaskId ?? "")
+                || (status.Job is not null && target.Current.ContainsCredential(
+                    JsonSerializer.Serialize(status.Job, ComponentJson.Default.JobDetails))))
+                return ProbeResult.Failed(ProbeFailure.Protocol);
+            var tracking = registry.Track(printer, status, probe.Observation.ObservedAt, monitor: true, token);
             return new ProbeResult(new(sample.ObservedAt, sample.ProgressPercent, sample.Layer,
-                sample.TotalLayers, sample.RemainingMinutes), null);
+                sample.TotalLayers, sample.RemainingMinutes), null, new(status, tracking));
         }
         catch (InvalidOperationException)
         {
@@ -213,7 +221,7 @@ internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession sessio
             if (!registry.List().Any(p => p.Id == id))
                 return ErrorAsync(context, 404, "printer_not_found", "找不到已登记的打印机。");
         }
-        var result = new TopicList([new(StateHub.ProgressTopic), new(StateHub.ConnectionTopic)]);
+        var result = new TopicList([new(StateHub.ProgressTopic), new(StateHub.ConnectionTopic), new(StateHub.JobTopic)]);
         return context.Response.WriteAsJsonAsync(result, EventJson.Default.TopicList, contentType: null, cancellationToken: context.RequestAborted);
     }
 

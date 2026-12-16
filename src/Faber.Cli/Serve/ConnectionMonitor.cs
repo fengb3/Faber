@@ -2,7 +2,7 @@ using Faber.Sdk;
 
 namespace Faber.Serve;
 
-internal sealed record ProbeResult(ProgressReading? Progress, ProbeFailure? Failure)
+internal sealed record ProbeResult(ProgressReading? Progress, ProbeFailure? Failure, JobObservation? Job = null)
 {
     internal static ProbeResult Failed(ProbeFailure failure) => new(null, failure);
 }
