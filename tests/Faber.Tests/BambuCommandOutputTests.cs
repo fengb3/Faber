@@ -22,7 +22,7 @@ public sealed class BambuCommandOutputTests
         var reports = new BambuReports();
         var report = """{"print":{"msg":1,"ams":{"ams":[{"id":"0","tray":[{"id":"0","tray_type":"PETG"},{"id":"1"}]}]}}}""";
         reports.Merge(new ReadOnlySequence<byte>(Encoding.UTF8.GetBytes(report)), DateTimeOffset.UtcNow);
-        var driver = new BambuLanDriver(new FixedPrinter("test"), (_, _, _, sections, _) => Task.FromResult(reports.Observe(sections)));
+        var driver = new BambuLanDriver(new FixedPrinter("test"), (_, _, _, sections, _) => Task.FromResult(sections is null ? reports.ObserveProbe() : reports.Observe(sections)));
         var formatter = new BambuPlugin::SuperCli.OutputFormatterImpl(new() { OutputFormat = format });
         var command = new BambuCommands.AmsCommands(driver, new CommandHost(), formatter);
         using var output = new StringWriter();

@@ -86,7 +86,7 @@ public sealed class BambuComponentsTests
         var reports = new BambuReports();
         Merge(reports, DualAms);
         var current = new TestCurrent();
-        var client = new BambuLanDriver(current, (_, _, _, sections, _) => Task.FromResult(reports.Observe(sections)));
+        var client = new BambuLanDriver(current, (_, _, _, sections, _) => Task.FromResult(sections is null ? reports.ObserveProbe() : reports.Observe(sections)));
         var units = await client.ListAmsAsync(default);
         Assert.Equal("complete", units.Coverage);
         Assert.Equal(2, units.Units.Length);

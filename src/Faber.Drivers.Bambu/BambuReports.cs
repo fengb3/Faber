@@ -131,6 +131,7 @@ internal sealed partial class BambuReports
         // objects can satisfy discovery or a camera-only query without other readings.
         bool validReport = hasReadings || camera.ValueKind == JsonValueKind.Object;
         Cameras.Merge(print, full && validReport);
+        TrackSections(print);
         if (!hasReadings && (!allowCameraOnly || !validReport))
             return true;
 
@@ -155,7 +156,9 @@ internal sealed partial class BambuReports
         return true;
     }
 
-    public PrinterObservation Observe(string[] sections)
+    public PrinterObservation Observe(string[] sections) => Observe(sections, probe: false);
+
+    private PrinterObservation Observe(string[] sections, bool probe)
     {
         var status = Latest ?? throw new InvalidOperationException("打印机尚未提供报告。");
         var builder = new SnapshotBuilder(status.ObservedAt.ToString("O", CultureInfo.InvariantCulture));
@@ -183,7 +186,7 @@ internal sealed partial class BambuReports
         AddErrors(builder, sections);
         if (sections.Contains("cameras", StringComparer.Ordinal))
             Cameras.AddEntities(builder);
-        GetControls(sections)?.Attach(builder);
+        if (!probe) GetControls(sections)?.Attach(builder);
 
         foreach (string section in sections.Distinct(StringComparer.Ordinal))
             builder.SetCoverage(section, section switch

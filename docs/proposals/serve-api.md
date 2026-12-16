@@ -1,6 +1,6 @@
 # Faber 0.3.x · 只读 HTTP API 与后续提案
 
-0.3.0 开发版已实现配对和三个打印机查询接口，尚未发布。0.3.1 增加主题发现与 WebSocket 打印进度订阅。0.3.2 增加连接查询与订阅。0.3.3 增加只读任务订阅。0.3.4 开发版增加告警。各小版本的功能范围、验收标准和真机验证进度见[常驻服务与打印机状态同步](../versions/0.3.x-serve.md)。[项目路线图](../../ROADMAP.md#v03) · [当前 CLI 用法](../../README.md)
+0.3.0 开发版已实现配对和三个打印机查询接口，尚未发布。0.3.1 增加主题发现与 WebSocket 打印进度订阅。0.3.2 增加连接查询与订阅。0.3.3 增加只读任务订阅。0.3.4 增加告警。0.3.5 开发版增加部件订阅。各小版本的功能范围、验收标准和真机验证进度见[常驻服务与打印机状态同步](../versions/0.3.x-serve.md)。[项目路线图](../../ROADMAP.md#v03) · [当前 CLI 用法](../../README.md)
 
 ## 查询与订阅
 
@@ -94,10 +94,10 @@ Authorization: Bearer CLIENT_TOKEN
 
 ## 主题目录
 
-以下是 0.3.4 对 `GET /api/v1/topics?printerId=bb646f75-a8cf-4315-92f0-1cb8c933b8aa` 的示例响应。省略过滤参数时返回全局目录。当前开放进度、连接、任务和告警。过滤参数必须是唯一的登记 UUID，格式错误返回 400，未登记返回 404。表中后续主题仍为提案。
+以下是 0.3.5 对 `GET /api/v1/topics?printerId=bb646f75-a8cf-4315-92f0-1cb8c933b8aa` 的示例响应。省略过滤参数时返回全局目录。当前开放以下九个主题。过滤参数必须是唯一的登记 UUID，格式错误返回 400，未登记返回 404。
 
 ```json
-{"items":[{"topic":"printer.progress"},{"topic":"printer.connection"},{"topic":"printer.job"},{"topic":"printer.alert"}]}
+{"items":[{"topic":"printer.progress"},{"topic":"printer.connection"},{"topic":"printer.job"},{"topic":"printer.alert"},{"topic":"printer.temperature"},{"topic":"printer.fans"},{"topic":"printer.lights"},{"topic":"printer.feeders"},{"topic":"printer.cameras"}]}
 ```
 
 | 主题 | 快照中的键 | 内容与版本 |
@@ -201,6 +201,16 @@ Authorization: Bearer CLIENT_TOKEN
 订阅 `printer.alert`，按整份 `data.alert` 替换。失联或无兼容证据时为 `null`。`sources` 逐项返回 `source`、`coverage`、`observedAt`、`active` 和该来源最近一批确认解除的 `cleared`。增量省略来源时保留其时间。完整报告缺字段或畸形时标为 `partial`，未复核的活动项标为 `confirmed: false`。完整空清单才确认 HMS 全部解除。
 
 每项有 `alertId`、`code`、`attr`、`firstObservedAt`、`observedAt`、`confirmed` 与 `clearedObservedAt`。设备未给出真实时间时 `occurredAt` 和 `clearedAt` 均为 `null`。以 ID 去重，已解除批次可重复出现在后续快照。换序和单纯观测时间变化不推送。拓竹 `print_error` 的两种已知取消码只参与任务判定。
+
+## 部件状态
+
+用 [PowerShell 客户端](../../scripts/serve-check.ps1) 的 `-Parts temperature,fans,lights,feeders,cameras` 选择主题。每项以 `observedAt`、`coverage` 和 `items` 组成，变化时整项替换。失联或无该主题读数返回 `null`。只收到增量时，未涉及的主题沿用原值及时间，重连后不复用旧读数。服务不向镜头订阅发送媒体或打印机取流地址。
+
+```json
+{"type":"update","subId":"screen","printerId":"bb646f75-a8cf-4315-92f0-1cb8c933b8aa","data":{"lights":{"observedAt":"2026-12-16T12:00:00.0000000+00:00","coverage":"complete","items":[{"id":"lights/chamber_light","type":"faber.light","values":{"node":"chamber_light","purpose":"chamber","mode":"on"}}]}}}
+```
+
+`id` 与 `inspect` 相同。`values` 中温区使用 `celsius`、`targetCelsius`，风扇使用 `speedPercent`、`forcedOff` 等可读字段。供料单元和料槽分列，料槽如 `ams-0/slot-0`，`occupied` 的 `null` 表示未知，`false` 表示空槽。另有 `material` 和 `color`。镜头如 `cameras/4`，以 `current`、`available`、`snapshot`、`live` 核对选择和能力。旧插件和 Moonraker 仅保留原先支持的主题读数。
 
 <a id="camera-urls"></a>
 

@@ -1,8 +1,10 @@
+using System.Text.Json;
 using Faber.Sdk;
 
 namespace Faber.Serve;
 
-internal sealed record ProbeResult(ProgressReading? Progress, ProbeFailure? Failure, JobObservation? Job = null, ProbeAlerts? Alerts = null)
+internal sealed record ProbeResult(ProgressReading? Progress, ProbeFailure? Failure, JobObservation? Job = null, ProbeAlerts? Alerts = null,
+    Dictionary<string, JsonElement>? Parts = null)
 {
     internal static ProbeResult Failed(ProbeFailure failure) => new(null, failure);
 }

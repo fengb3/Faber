@@ -4,9 +4,11 @@ param(
     [uri]$Server = 'http://127.0.0.1:8787',
     [switch]$Connection,
     [switch]$Job,
-    [switch]$Alert
+    [switch]$Alert,
+    [ValidateSet('temperature','fans','lights','feeders','cameras')][string[]]$Parts = @()
 )
 $ErrorActionPreference = 'Stop'
+$Parts = @($Parts | ForEach-Object { $_.ToLowerInvariant() } | Select-Object -Unique)
 if ($Server.Scheme -ne 'http' -or $Server.UserInfo -or $Server.Query -or $Server.Fragment -or $Server.AbsolutePath -ne '/') {
     throw '请提供受信网络上的 http://主机:端口。'
 }
@@ -107,6 +109,9 @@ function Receive-EventFrame([string]$Expected, [string]$RequestId) {
                 if ($Connection -and $frame.data.Contains('connection')) { $outputFrame.connection = $frame.data.connection }
                 if ($Job -and $frame.data.Contains('job')) { $outputFrame.job = $frame.data.job }
                 if ($Alert -and $frame.data.Contains('alert')) { $outputFrame.alert = $frame.data.alert }
+                foreach ($part in $Parts) {
+                    if ($frame.data.Contains($part)) { $outputFrame[$part] = $frame.data[$part] }
+                }
                 [Console]::WriteLine(($outputFrame | ConvertTo-Json -Depth 10 -Compress))
                 if ($Expected -eq 'frame' -or $frame.type -ceq $Expected) { return }
                 # Print recovery snapshots, but n must still observe a real update.
@@ -129,6 +134,7 @@ function Start-ProgressSubscription {
     $request = (++$script:sequence).ToString()
     $selected = @('printer.progress')
     if ($Job) { $selected += 'printer.job' }
+    foreach ($part in $Parts) { $selected += "printer.$part" }
     if ($Alert) { $selected += 'printer.alert' }
     if ($Connection) { $selected += 'printer.connection' }
     Send-EventCommand @{op='subscribe'; requestId=$request; subId='screen'; topics=$selected; printerIds=@($PrinterId.ToString())}
@@ -150,6 +156,9 @@ try {
     if ('printer.progress' -notin $topics.items.topic) { throw '缺少进度主题' }
     if ($Connection -and 'printer.connection' -notin $topics.items.topic) { throw '缺少连接主题' }
     if ($Job -and 'printer.job' -notin $topics.items.topic) { throw '缺少任务主题' }
+    foreach ($part in $Parts) {
+        if ("printer.$part" -notin $topics.items.topic) { throw "缺少部件主题 $part" }
+    }
     if ($Alert -and 'printer.alert' -notin $topics.items.topic) { throw '缺少告警主题' }
     $action = 'r'
     while ($true) {
