@@ -118,6 +118,8 @@ faber printer inspect --printerName home --section errors
 
 部件单查返回 `observedAt`、`sections`、`entities` 和 `relations`。`sections` 中的 `complete` 表示已取得所查范围的清单或摘要，`partial` 表示只确认了部分信息，`unsupported` 表示驱动无法提供该范围。用 `--section feeders` 查看供料器，拓竹用户也可运行 `faber bambu ams list --printerName home --output markdown`。Moonraker 支持 `status` 和 `toolheads`。
 
+拓竹 `toolheads` 保留原有 `faber.nozzle` 和温度组件，另在每个已列出的喷嘴上提供 `bambu.nozzle`。查看 `extruderId`（当前绑定）、`diameterMm`、`typeCode`、`material` 和 `flowType`。例如 `HH01` 代表硬化钢、高流量。字段未知时为 `null`。清单完整也可能缺少规格。两种口径证据冲突时 `conflict=true`，请核对 `reportedDiameterMm`、`typeDiameterMm` 和机身设置。不要按清单顺序推断左右或将整机读数套用到两头。[字段和映射依据](src/Faber.Drivers.Bambu/hardware-reports.md#nozzle-specs)
+
 拓竹新增 `temperatures`、`fans`、`chamber`、`lights`、`motion` 和 `errors`。`errors` 按来源列出设备上报的错误和 HMS 记录，查询失败仍通过命令的错误通道返回。HMS 的 `active` 表示设备仍在上报，可能包含面板不显示的内部项。已在一台 X2D 上读到完整清单并逐项查询，运动和报错数据仅部分可用。[查询范围、样本与验收](docs/versions/0.1.x-printer-routes.md#v012)
 
 ### 单机打印任务
@@ -138,6 +140,8 @@ faber job send --printerName home --file ./parts.gcode.3mf --print --plate 2 --f
 开打时，单盘自动选择，多盘用 `--plate`。每种实际使用的切片耗材都要指定完整料槽 ID。材质、颜色或占用情况未知时无法开打。只放宽本次已知颜色差异可加 `--allow-color-mismatch`。X2D 额外开打选项目前仅用于切片包。裸 G-code 需要 Studio 的机型、实际使用的耗材编号、材质、颜色及打印路径。
 
 部分 Bambu Studio 切片包的盘级机型编号为空。这时 Faber 会查验项目配置和所选盘的 G-code，两者均须明确指向 X2D，并且所用耗材的编号、材质和颜色须一致。
+
+X2D 的 `job send --print` 在上传前及发送启动指令前，都会将所选盘实际使用的每个挤出机对应的喷嘴口径、流量档与设备报告比较。切片包和裸 G-code 需要 Studio 写入用料到喷嘴的映射、物理挤出机映射和规格。缺失、冲突、无法确定绑定或规格不同都会阻止开打，颜色豁免不适用。请按机身实际配置重新切片。若在第二次核对时失败，文件可能已存入 USB，请先核对现场。省略 `--print` 仍只传文件，不做喷嘴匹配。
 
 `job defaults --printerName home` 查看该机默认值，用 `--storage usb` 和可重复的 `--option 名称=值` 保存，用 `--clear` 清除。选项按本次命令、该机配置、驱动默认值的顺序逐项取值。可设置的名称、值和当前限制以 `print-options` 为准。存储详情的 `writable` 和 `printable` 列出已支持的后缀，其余组合的能力待核实。
 

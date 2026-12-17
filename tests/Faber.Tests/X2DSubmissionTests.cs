@@ -24,6 +24,8 @@ public sealed class X2DSubmissionTests
     private const string Report = """
         {"print":{"command":"push_status","msg":0,"gcode_state":"FAILED","task_id":"700","subtask_name":"previous",
         "ipcam":{"timelapse":"disable"},"home_flag":256,
+        "device":{"nozzle":{"exist":2,"info":[{"id":1,"diameter":0.6,"type":"HH01"}]},
+        "extruder":{"info":[{"id":1,"hnow":1,"info":8}]}},
         "ams":{"ams_exist_bits":"1","tray_exist_bits":"3","ams":[{"id":"0","tray":[
         {"id":"0","tray_type":"PETG","tray_color":"00000000"},{"id":"1","tray_type":"PETG","tray_color":"112233FF"}]}]}}}
         """;
@@ -34,7 +36,9 @@ public sealed class X2DSubmissionTests
     [InlineData(false, true, false)]
     [InlineData(true, true, false)]
     [InlineData(true, true, true)]
-    public async Task OneCliInvocationUploadsReadsBackAndStartsOnlyWhenRequested(bool package, bool print, bool twoPlates)
+    [InlineData(true, true, false, 2)]
+    [InlineData(true, true, false, 3)]
+    public async Task OneCliInvocationUploadsReadsBackAndStartsOnlyWhenRequested(bool package, bool print, bool twoPlates, int mismatchAt = 0)
     {
         var home = Directory.CreateTempSubdirectory("faber-job-loopback-");
         try
@@ -47,10 +51,10 @@ public sealed class X2DSubmissionTests
             files.Start();
             string name = package ? "pair.gcode.3mf" : "pair.gcode";
             string path = Path.Combine(home.FullName, name);
-            var content = SliceBytes(package, twoPlates);
+            var content = SliceBytes(package, twoPlates, print);
             await File.WriteAllBytesAsync(path, content, token);
-            var transfer = ServeFilesAsync(files, leaf, content, name, print, token);
-            var commands = print ? ServeMqttAsync(mqtt, name, package, twoPlates, token) : Task.CompletedTask;
+            var transfer = ServeFilesAsync(files, leaf, content, name, (print, mismatchAt), token);
+            var commands = print ? ServeMqttAsync(mqtt, name, package, twoPlates, mismatchAt, token) : Task.CompletedTask;
             var registry = ManagedDrivers.Registry(home.FullName);
             registry.Add("home", "bambu", "lan", "127.0.0.1", Serial, Code);
             var builder = CliApplication.CreateBuilder();
@@ -75,19 +79,27 @@ public sealed class X2DSubmissionTests
                 };
                 var cli = app.RunAsync(["job", "send", "--printerName", "home", "--file", path, .. options]);
                 await Task.WhenAll(transfer, commands, cli).WaitAsync(token);
-                Assert.Equal(0, await cli);
+                Assert.Equal(mismatchAt == 0 ? 0 : 1, await cli);
             }
             finally { Console.SetOut(previous); }
-            VerifySubmission(output.ToString(), print, registry.Get("home").Association?.JobId);
-            Assert.Equal(print ? 5 : 0, mqtt.RequestCount);
-            if (!print) Assert.Equal(0, mqtt.ConnectCount);
+            VerifySubmission(output.ToString(), print, registry.Get("home").Association?.JobId, mismatchAt, files, mqtt);
         }
         finally { home.Delete(recursive: true); }
     }
 
-    private static void VerifySubmission(string output, bool print, string? trackedJob)
+    private static void VerifySubmission(string output, bool print, string? trackedJob, int mismatchAt, TcpListener files, BrokerPrinter mqtt)
     {
         using var result = JsonDocument.Parse(output);
+        if (mismatchAt != 0)
+        {
+            Assert.False(result.RootElement.GetProperty("success").GetBoolean());
+            Assert.Null(trackedJob);
+            Assert.False(files.Pending());
+            Assert.Equal(mismatchAt, mqtt.RequestCount);
+            return;
+        }
+        Assert.Equal(print ? 5 : 0, mqtt.RequestCount);
+        if (!print) Assert.Equal(0, mqtt.ConnectCount);
         Assert.True(result.RootElement.GetProperty("success").GetBoolean());
         Assert.Equal(print ? "701" : null, result.RootElement.GetProperty("deviceTaskId").GetString());
         var jobId = result.RootElement.GetProperty("jobId").GetString();
@@ -333,7 +345,7 @@ public sealed class X2DSubmissionTests
         await BambuFileChannelTests.DownloadAsync(stream, request, data, FirmwareDigest(data), token);
     }
 
-    private static byte[] SliceBytes(bool package, bool twoPlates)
+    private static byte[] SliceBytes(bool package, bool twoPlates, bool print)
     {
         const string instructions = """
             ; HEADER_BLOCK_START
@@ -343,6 +355,11 @@ public sealed class X2DSubmissionTests
             ; printer_model = Bambu Lab X2D
             ; filament_type = PETG
             ; filament_colour = #112233
+            ; physical_extruder_map = 1,0
+            ; nozzle_diameter = 0.6,0.6
+            ; nozzle_volume_type = High Flow,High Flow
+            ; filament_map = 1
+            ; filament_nozzle_map = 0
             ; CONFIG_BLOCK_END
             G1 X10 Y10 E1
             """;
@@ -351,14 +368,23 @@ public sealed class X2DSubmissionTests
         using (var zip = new ZipArchive(bytes, ZipArchiveMode.Create, leaveOpen: true))
         {
             Add(zip, "Metadata/plate_1.gcode", instructions);
-            const string first = """<plate><metadata key="index" value="1"/><metadata key="printer_model_id" value="N6"/><filament id="1" type="PETG" color="#112233"/></plate>""";
-            const string second = """<plate><metadata key="index" value="2"/><metadata key="printer_model_id" value=""/><filament id="1" type="PETG" color="#00000000"/></plate>""";
+            const string settings = """
+                group_id="0" nozzle_diameter="0.60" volume_type="High Flow"/>
+                <nozzle id="0" extruder_id="1" nozzle_diameter="0.6" volume_type="High Flow"/></plate>
+                """;
+            const string first = """<plate><metadata key="index" value="1"/><metadata key="printer_model_id" value="N6"/><filament id="1" type="PETG" color="#112233" """ + settings;
+            const string second = """<plate><metadata key="index" value="2"/><metadata key="printer_model_id" value=""/><filament id="1" type="PETG" color="#00000000" """ + settings;
             if (twoPlates)
             {
                 Add(zip, "Metadata/project_settings.config", """{"printer_model":"Bambu Lab X2D"}""");
                 Add(zip, "Metadata/plate_2.gcode", instructions.Replace("#112233", "#00000000", StringComparison.Ordinal));
             }
-            Add(zip, "Metadata/slice_info.config", $"<config>{first}{(twoPlates ? second : string.Empty)}</config>");
+            // A conflicting plate must still be storable without --print and
+            // must not interfere with printing a different plate.
+            string plateOne = !print || twoPlates
+                ? first.Replace("</plate>", """<metadata key="filament_maps" value="2"/></plate>""", StringComparison.Ordinal)
+                : first;
+            Add(zip, "Metadata/slice_info.config", $"<config>{plateOne}{(twoPlates ? second : string.Empty)}</config>");
         }
         return bytes.ToArray();
     }
@@ -369,22 +395,17 @@ public sealed class X2DSubmissionTests
         writer.Write(content);
     }
 
-    private static async Task ServeMqttAsync(BrokerPrinter broker, string name, bool package, bool twoPlates, CancellationToken token)
+    private static async Task ServeMqttAsync(BrokerPrinter broker, string name, bool package, bool twoPlates, int mismatchAt, CancellationToken token)
     {
         string? title = null;
-        for (int index = 0; index < 5; index++)
+        int expected = mismatchAt == 0 ? 5 : mismatchAt;
+        for (int index = 0; index < expected; index++)
         {
             var message = await broker.JobRequests.Reader.ReadAsync(token);
             using var doc = JsonDocument.Parse(message.Payload);
             if (doc.RootElement.TryGetProperty("pushing", out _))
             {
-                string status = title switch
-                {
-                    null => Report,
-                    _ when twoPlates => Active.Replace("pair", title, StringComparison.Ordinal),
-                    _ => Report.Replace("FAILED", "RUNNING", StringComparison.Ordinal)
-                        .Replace("700", "701", StringComparison.Ordinal).Replace("previous", title, StringComparison.Ordinal),
-                };
+                string status = StatusForRequest(title, twoPlates, index + 1 == mismatchAt);
                 await broker.ReportAsync(status, token);
                 continue;
             }
@@ -399,8 +420,17 @@ public sealed class X2DSubmissionTests
             string? seq = command.GetProperty("sequence_id").GetString();
             await broker.ReportAsync($$$"""{"print":{"command":"{{{action}}}","sequence_id":"{{{seq}}}","result":"SUCCESS","err_code":0}}""", token);
         }
-        Assert.NotNull(title);
+        Assert.Equal(mismatchAt == 0, title is not null);
     }
+
+    private static string StatusForRequest(string? title, bool twoPlates, bool mismatch) => title switch
+    {
+        null when mismatch => Report.Replace("HH01", "HS01", StringComparison.Ordinal),
+        null => Report,
+        _ when twoPlates => Active.Replace("pair", title, StringComparison.Ordinal),
+        _ => Report.Replace("FAILED", "RUNNING", StringComparison.Ordinal)
+            .Replace("700", "701", StringComparison.Ordinal).Replace("previous", title, StringComparison.Ordinal),
+    };
 
     private static void VerifyProjectCommand(JsonElement command, string name, bool twoPlates)
     {
@@ -417,9 +447,16 @@ public sealed class X2DSubmissionTests
         Assert.False(command.GetProperty("timelapse").GetBoolean());
     }
 
-    private static async Task ServeFilesAsync(TcpListener listener, X509Certificate2 leaf, byte[] bytes, string name, bool print, CancellationToken token)
+    private static async Task ServeFilesAsync(TcpListener listener, X509Certificate2 leaf, byte[] bytes, string name,
+        (bool Print, int MismatchAt) scenario, CancellationToken token)
     {
-        for (int connection = 0; connection < (print ? 3 : 2); connection++)
+        int connections = scenario switch
+        {
+            (false, _) => 2,
+            (true, 2) => 1,
+            _ => 3,
+        };
+        for (int connection = 0; connection < connections; connection++)
         {
             using var peer = await listener.AcceptTcpClientAsync(token);
             using var tls = new SslStream(peer.GetStream());

@@ -307,7 +307,7 @@ pwsh -NoProfile -File ./scripts/serve-check.ps1 -Server "http://${ip}:18788" -Pr
 
 ### 三单实机步骤
 
-**第一单 · Faber 正常完成。** 确认单盘为第 1 盘、只用切片耗材 1，并把真实已核对的完整料槽 ID 输入变量。下列发送命令会实际开打，只执行一次。
+**第一单 · Faber 正常完成。** 确认单盘为第 1 盘、只用切片耗材 1，并把真实已核对的完整料槽 ID 输入变量。使用含喷嘴预检修复的候选包时，先执行 `& $cli printer inspect --printerName $name --section toolheads`。逐一核对本盘实际使用的挤出机、口径和流量档与机身配置。未知或不符先停下查证，不要沿用旧切片或手动跳过告警。下列发送命令会实际开打，只执行一次。
 
 ```powershell
 $file = (Resolve-Path (Read-Host '本次切片包路径')).Path

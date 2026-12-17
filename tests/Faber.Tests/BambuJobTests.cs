@@ -13,6 +13,8 @@ public sealed class BambuJobTests
     private const string Frame = """
         {"print":{"msg":0,"command":"push_status","gcode_state":"RUNNING","task_id":"701","print_type":"local",
         "subtask_name":"pair","gcode_file":"Metadata/plate_2.gcode","plate_idx":2,"s_obj":[],"fun":"2000000000000",
+        "device":{"nozzle":{"exist":1,"info":[{"id":0,"type":"HS01","diameter":0.4}]},
+        "extruder":{"info":[{"id":1,"hnow":0,"info":8}]}},
         "ams":{"ams_exist_bits":"1","tray_exist_bits":"2","ams":[{"id":"0","tray":[{"id":"1","tray_type":"PETG","tray_color":"33AA44FF"}]}]}}}
         """;
 
@@ -42,7 +44,7 @@ public sealed class BambuJobTests
     {
         var reports = new BambuReports(Serial);
         Merge(reports, Frame.Replace("RUNNING", "FAILED", StringComparison.Ordinal));
-        var slice = new BambuSlice(2, [new(1, "PETG", "#33AA44")]);
+        var slice = new BambuSlice(2, [new(1, "PETG", "#33AA44")]) { Nozzles = [new(1, 0.4m, "Standard")] };
         string path = "/media/usb0/" + (package ? "bracket_1.gcode.3mf" : "bracket_1.gcode");
         var request = new PrintRequest(new("usb", "test", "original"), 2, [new("1", "ams-0/slot-1")], false, []);
         var cmd = BambuJobs.StartCommand(reports, request, slice, path, "submission", package);

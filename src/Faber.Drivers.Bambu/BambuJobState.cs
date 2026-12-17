@@ -203,6 +203,7 @@ internal sealed partial class BambuReports
     internal int[] Prepare(BambuSlice slice, PrintRequest request)
     {
         CheckJob("start");
+        slice.RequireMatchingNozzles(hardware);
         if (request.Options.Length != 0 && request.File.Name.EndsWith(".gcode", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("裸 G-code 的启动协议未验证额外打印选项。请先清除该机选项默认值。");
         var available = JobOptions().ToDictionary(o => o.Descriptor.Name, StringComparer.Ordinal);

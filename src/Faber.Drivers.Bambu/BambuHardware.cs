@@ -22,12 +22,13 @@ internal sealed class BambuHardware
     {
         public int? Nozzle;
         public BambuTemperature Temperature;
-        public bool NozzleUnavailable;
+        public bool? Installed;
+        public bool NozzleUnavailable => Installed == false;
     }
 
     private readonly SortedDictionary<int, Unit> units = [];
     private readonly SortedDictionary<int, Extruder> extruders = [];
-    private readonly SortedSet<int> nozzles = [];
+    private readonly SortedDictionary<int, BambuNozzle> nozzles = [];
     private ulong? amsMask;
     private ulong? occupiedMask;
     private int? nozzleMask;
@@ -39,7 +40,7 @@ internal sealed class BambuHardware
     public string FeederCoverage => Coverage(fullUnits && HasAllUnits() && AllReportedSlotsAccountedFor(), seenAms);
 
     public string ToolheadCoverage => Coverage(fullNozzles && nozzleMask is >= 0 and < 65536 &&
-        Enumerable.Range(0, 16).All(i => (nozzleMask.Value & 1 << i) == 0 || nozzles.Contains(i)), seenNozzles);
+        Enumerable.Range(0, 16).All(i => (nozzleMask.Value & 1 << i) == 0 || nozzles.ContainsKey(i)), seenNozzles);
 
     public bool HasChamberTemperature => chamber.HasValue;
     internal BambuTemperature? Chamber => chamber;
@@ -107,16 +108,23 @@ internal sealed class BambuHardware
 
     private void MergeToolheads(JsonElement device, bool full)
     {
-        // Invalidate old bindings before accepting any new ones from this frame.
-        if (device.TryGetProperty("nozzle", out var nozzle))
-            MergeNozzles(nozzle, full);
+        // Discard old evidence before merging fresh specs, even on a simultaneous swap.
+        JsonElement tools = default;
         if (device.TryGetProperty("extruder", out var extruder))
         {
-            if (HasInvalidInfo(extruder, JsonValueKind.Array, out var tools))
+            if (HasInvalidInfo(extruder, JsonValueKind.Array, out tools))
+            {
+                foreach (int id in nozzles.Keys.ToArray())
+                    nozzles[id] = new BambuNozzle();
                 extruders.Clear();
+            }
             else if (tools.ValueKind == JsonValueKind.Array)
-                MergeExtruders(tools);
+                ForgetChangedBindings(tools);
         }
+        if (device.TryGetProperty("nozzle", out var nozzle))
+            MergeNozzles(nozzle, full);
+        if (tools.ValueKind == JsonValueKind.Array)
+            MergeExtruders(tools);
 
         if (nozzle.ValueKind == JsonValueKind.Object && nozzle.TryGetProperty("exist", out var exist))
         {
@@ -124,6 +132,30 @@ internal sealed class BambuHardware
             if (nozzleMask is >= 0 and < 65536 and int mask)
                 ForgetAbsentNozzleBindings(mask);
         }
+    }
+
+    private void ForgetChangedBindings(JsonElement tools)
+    {
+        foreach (var item in tools.EnumerateArray())
+        {
+            if (Id(item) is not int id) continue;
+            // A newly reported row has no previous binding. Its target may
+            // still have old inventory data from before the row was seen.
+            var tool = extruders.GetValueOrDefault(id);
+            var previous = tool?.Nozzle;
+            // hnow can change to 255 or null before the hotend removal bit arrives.
+            var next = ReadNumber(item, "hnow", previous);
+            if (next == previous) continue;
+            ForgetSpec(previous);
+            ForgetSpec(next);
+            if (tool?.Installed == true) tool.Installed = null;
+        }
+    }
+
+    private void ForgetSpec(int? nozzle)
+    {
+        if (nozzle is int id && nozzles.ContainsKey(id))
+            nozzles[id] = new BambuNozzle();
     }
 
     private static bool HasInvalidInfo(JsonElement component, JsonValueKind expected, out JsonElement info)
@@ -135,11 +167,14 @@ internal sealed class BambuHardware
 
     private void ForgetAbsentNozzleBindings(int mask)
     {
+        foreach (int id in nozzles.Keys.Where(id => id < 16 && (mask & 1 << id) == 0).ToArray())
+            nozzles[id] = new BambuNozzle();
         foreach (var tool in extruders.Values)
         {
             if (tool.Nozzle is >= 0 and < 16 and int id && (mask & 1 << id) == 0)
             {
                 tool.Nozzle = null;
+                tool.Installed = null;
                 tool.Temperature = default;
             }
         }
@@ -160,13 +195,17 @@ internal sealed class BambuHardware
         if (list.ValueKind == JsonValueKind.Undefined)
             return;
 
+        var seen = new HashSet<int>();
         bool parsed = true;
         foreach (var item in list.EnumerateArray())
         {
-            if (Id(item) is int id)
-                nozzles.Add(id);
-            else
+            if (Id(item) is not int id || !seen.Add(id))
+            {
                 parsed = false;
+                continue;
+            }
+            var previous = nozzles.GetValueOrDefault(id) ?? new BambuNozzle();
+            nozzles[id] = previous.Merge(item);
         }
         if (full || !parsed)
             fullNozzles = full && parsed;
@@ -184,12 +223,12 @@ internal sealed class BambuHardware
             }
             if (!extruders.TryGetValue(id, out var tool))
                 extruders[id] = tool = new();
-            int? nozzle = ReadNumber(item, "hnow", tool.Nozzle);
-            if (nozzle != tool.Nozzle)
+            var previous = tool.Nozzle;
+            tool.Nozzle = ReadNumber(item, "hnow", previous);
+            if (tool.Nozzle != previous)
                 tool.Temperature = default;
-            tool.Nozzle = nozzle;
             if (item.TryGetProperty("info", out var info))
-                tool.NozzleUnavailable = !HotendDetected(info);
+                UpdatePresence(tool, info);
 
             if (item.TryGetProperty("temp", out var temperature))
             {
@@ -199,8 +238,12 @@ internal sealed class BambuHardware
         }
     }
 
-    private static bool HotendDetected(JsonElement info) =>
-        info.ValueKind == JsonValueKind.Number && info.TryGetUInt32(out uint flags) && (flags & 8) != 0;
+    private void UpdatePresence(Extruder tool, JsonElement info)
+    {
+        tool.Installed = info.ValueKind == JsonValueKind.Number && info.TryGetUInt32(out uint flags) && (flags & 8) != 0;
+        // The previous nozzle may already have a new owner and fresh specs.
+        if (tool.NozzleUnavailable) ForgetSpec(tool.Nozzle);
+    }
 
     internal bool NozzleUnavailable(int id) => BoundExtruder(id)?.Value.NozzleUnavailable == true;
 
@@ -316,6 +359,11 @@ internal sealed class BambuHardware
         {
             head ??= snapshot.Root.AddChild("head-0", FaberComponents.Toolhead);
             var node = mounted[id] = head.AddChild($"nozzle-{id}", FaberComponents.Nozzle);
+            if (includeToolheads)
+            {
+                var spec = nozzles[id] with { ExtruderId = GetExtruderIndex(node.Id) };
+                node.Add("bambu.nozzle", 1, spec, BambuNozzleJson.Default.BambuNozzle);
+            }
             var temperature = NozzleTemperature(id);
             if (includeToolheads && temperature.Celsius is double value)
                 node.Add(FaberComponents.Temperature, new Temperature(value));
@@ -327,7 +375,15 @@ internal sealed class BambuHardware
     // Studio's nozzle ID high nibble marks rack nozzles. Only enumerate
     // explicitly present head-mounted nozzles. Rack topology is not mapped.
     internal IEnumerable<int> MountedNozzles() =>
-        nozzles.Where(id => id < 16 && nozzleMask is >= 0 && (nozzleMask & 1 << id) != 0);
+        nozzles.Keys.Where(id => id < 16 && nozzleMask is >= 0 && (nozzleMask & 1 << id) != 0);
+
+    internal BambuNozzle? InstalledNozzle(int extruderId)
+    {
+        if (!extruders.TryGetValue(extruderId, out var tool) || tool.Installed != true || tool.Nozzle is not int id
+            || GetExtruderIndex($"nozzle-{id}") != extruderId)
+            return null;
+        return nozzles[id];
+    }
 
     internal int? GetExtruderIndex(string target)
     {
