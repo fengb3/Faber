@@ -58,8 +58,12 @@ public sealed class BambuLanSnapshotTests
         Assert.Equal(new SectionResult("status", "complete"), Assert.Single((await status).Sections));
     }
 
-    [Fact]
-    public async Task Does_not_lose_last_live_status_to_a_later_report_without_state()
+    [Theory]
+    [InlineData("""{"print":{"msg":0,"bed_temper":51}}""")]
+    [InlineData("""{"print":{"command":"push_status","msg":0}}""")]
+    [InlineData("""{"print":{"msg":0,"gcode_state":42,"mc_percent":-1}}""")]
+    [InlineData("""{"print":{"command":"push_status","msg":0,"gcode_state":""")]
+    public async Task Does_not_lose_last_live_status_to_a_later_report_without_state(string replacement)
     {
         const string serial = "01P00A000000001";
         const string code = "testcode";
@@ -68,8 +72,42 @@ public sealed class BambuLanSnapshotTests
         var read = BambuLanReader.ReadAsync("127.0.0.1", serial, code, printer.Port, [printer.Root], deadline.Token);
         await printer.Request.Task.WaitAsync(deadline.Token);
         await printer.ReportAsync("""{"print":{"msg":1,"gcode_state":"PAUSE","mc_percent":40}}""", deadline.Token);
-        await printer.ReportAsync("""{"print":{"msg":0,"bed_temper":51}}""", deadline.Token);
-        Assert.Equal("PAUSE", (await read).State);
+        await printer.ReportAsync(replacement, deadline.Token);
+        var snapshot = await read;
+        Assert.Equal("PAUSE", snapshot.State);
+        Assert.Equal(40, snapshot.ProgressPercent);
+        Assert.Null(snapshot.BedCelsius);
+    }
+
+    [Fact]
+    public async Task Partial_readings_are_scoped_to_one_request_and_can_be_replaced_by_complete_status()
+    {
+        const string serial = "01P00A000000001";
+        const string code = "testcode";
+        await using var printer = await BrokerPrinter.StartAsync(serial, code);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var first = BambuLanReader.ReadAsync("127.0.0.1", serial, code, printer.Port, [printer.Root], deadline.Token);
+        await printer.Request.Task.WaitAsync(deadline.Token);
+        await printer.ReportAsync("""{"print":{"msg":1,"mc_percent":11,"layer_num":2}}""", deadline.Token);
+        await printer.ReportAsync("""{"print":{"msg":0,"gcode_state":"RUNNING","mc_percent":53,"total_layer_num":40}}""", deadline.Token);
+        var complete = await first;
+        Assert.Equal("RUNNING", complete.State);
+        Assert.Equal(53, complete.ProgressPercent);
+        Assert.Equal(40, complete.TotalLayers);
+        Assert.Null(complete.Layer);
+
+        var second = BambuLanReader.ReadAsync("127.0.0.1", serial, code, printer.Port, [printer.Root], deadline.Token);
+        await printer.SecondRequest.Task.WaitAsync(deadline.Token);
+        await printer.ReportAsync("""{"print":{"msg":0,"mc_percent":-1}}""", deadline.Token);
+        await printer.ReportAsync("""{"print":{"msg":1,"mc_percent":0}}""", deadline.Token);
+        // The failed baseline must not close the two-second window on the first usable delta.
+        await Assert.ThrowsAsync<TimeoutException>(() => second.WaitAsync(TimeSpan.FromMilliseconds(250), deadline.Token));
+        await printer.ReportAsync("""{"print":{"msg":1,"layer_num":3}}""", deadline.Token);
+        var partial = await second;
+        Assert.Equal(3, partial.Layer);
+        Assert.Null(partial.State);
+        Assert.Null(partial.TotalLayers);
+        Assert.Equal(0, partial.ProgressPercent);
     }
 
     [Fact]

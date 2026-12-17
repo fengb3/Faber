@@ -1,0 +1,209 @@
+using System.Text.Json;
+using Faber.Registry;
+using Faber.Sdk;
+using Faber.Serve;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using SuperCli;
+
+namespace Faber.Tests;
+
+[Collection("Access code environment")]
+public sealed class PrinterApiTests : IAsyncLifetime
+{
+    private const string Key = "test/lan";
+    private const string Variable = "FABER_TEST_SERVICE_KEY";
+    private readonly DirectoryInfo home = Directory.CreateTempSubdirectory("faber-api-");
+    private readonly string token;
+    private readonly CliApplication app;
+    private readonly SuperCli.Plugins.PluginServiceScope scope;
+    private readonly PrinterRegistry registry;
+    private readonly PrinterSession session;
+    private readonly PrinterApi api;
+    private readonly RegisteredPrinter printer;
+    private readonly string? previous = Environment.GetEnvironmentVariable(Variable);
+    private PrintStatus status = new("idle", null, null, null, null, null, null, null);
+    private Action? beforeReturn;
+    private bool required;
+    private string? issued;
+
+    public PrinterApiTests()
+    {
+        var builder = CliApplication.CreateBuilder();
+        builder.Services.AddSingleton(new DriverCatalog(new HashSet<string>(StringComparer.Ordinal) { Key }));
+        builder.Services.AddScoped(sp => new PrinterRegistry(home.FullName, null, sp.GetRequiredService<PrinterDrivers>()));
+        builder.Services.AddKeyedScoped<IPrinterDriver>(Key, (sp, _) => new Reader(this, sp.GetRequiredService<CurrentPrinter>()));
+        app = PrinterApplication.Build(builder);
+        var grants = new ClientGrants(home.FullName, TimeProvider.System);
+        token = grants.Exchange(grants.Issue("test").Code, out _)!.AccessToken;
+        scope = app.CreateAsyncScope();
+        registry = scope.ServiceProvider.GetRequiredService<PrinterRegistry>();
+        session = scope.ServiceProvider.GetRequiredService<PrinterSession>();
+        api = new PrinterApi(registry, session, grants, CancellationToken.None);
+        printer = registry.Add("bench", "test", "lan", "127.0.0.1", null);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Only_explicit_cli_queries_can_fall_back_to_environment(bool mandatory)
+    {
+        required = mandatory;
+        Environment.SetEnvironmentVariable(Variable, "test-local");
+        var probe = await api.ProbeAsync(printer, CancellationToken.None);
+        Assert.True(issued is null);
+        Assert.Equal(mandatory ? ProbeFailure.MissingCredential : (ProbeFailure?)null, probe.Failure);
+        await StatusAsync(mandatory ? 409 : 200);
+        Assert.True(issued is null);
+        await session.RunAsync(printer, (target, ct) => target.Driver.ReadAsync(new(["status"]), ct), CancellationToken.None);
+        Assert.True(issued == "test-local");
+        var saved = registry.SetAccessCode(printer, "test-bound");
+        await api.ProbeAsync(saved, CancellationToken.None);
+        Assert.True(issued == "test-bound");
+        issued = null;
+        await StatusAsync(200);
+        Assert.True(issued == "test-bound");
+    }
+
+    [Theory]
+    [InlineData("endpoint", 503)]
+    [InlineData("rotate", 503)]
+    [InlineData("first", 503)]
+    [InlineData("replace", 404)]
+    [InlineData("rename", 200)]
+    public async Task Http_rechecks_target_after_the_driver_returns(string change, int expected)
+    {
+        if (change == "rotate") registry.SetAccessCode(printer, "test-before");
+        beforeReturn = () =>
+        {
+            switch (change)
+            {
+                case "endpoint":
+                    registry.SetConnection("bench", "lan", "127.0.0.2", null);
+                    registry.SetConnection("bench", "lan", "127.0.0.1", null);
+                    break;
+                case "replace":
+                    registry.Remove("bench");
+                    registry.Add("bench", "test", "lan", "127.0.0.1", null);
+                    break;
+                case "rename":
+                    registry.Rename("bench", "moved");
+                    break;
+                default:
+                    registry.SetAccessCode("bench", "test-after");
+                    break;
+            }
+        };
+        var body = await StatusAsync(expected);
+        if (expected == 200) Assert.Equal("moved", body.GetProperty("printerName").GetString());
+        else Assert.False(body.TryGetProperty("state", out _));
+    }
+
+    [Theory]
+    [InlineData(27, null, null, true)]
+    [InlineData(null, 0, null, true)]
+    [InlineData(null, null, "part", true)]
+    [InlineData(null, null, null, false)]
+    [InlineData(null, null, " ", false)]
+    public async Task Http_and_monitor_agree_on_usable_fields(int? total, int? remaining, string? job, bool valid)
+    {
+        status = new(null, job, null, null, total, remaining, null, null);
+        await StatusAsync(valid ? 200 : 503);
+        var probe = await api.ProbeAsync(printer, CancellationToken.None);
+        Assert.Equal(valid ? null : (ProbeFailure?)ProbeFailure.Protocol, probe.Failure);
+        Assert.Equal(total, probe.Progress?.TotalLayers);
+        Assert.Equal(remaining, probe.Progress?.RemainingMinutes);
+    }
+
+    [Theory]
+    [InlineData("task")]
+    [InlineData("objects")]
+    [InlineData("name")]
+    public async Task Probe_rejects_echoed_credentials_before_associating_a_job(string field)
+    {
+        const string secret = "87654321";
+        var saved = registry.SetAccessCode(printer, secret);
+        status = new("PRINTING", field == "name" ? secret : "part", 10, 1, 10, null, null, null,
+            field == "task" ? secret : "71", true)
+        {
+            Job = new("running", 1, field == "objects" ? [87654321] : [], null, null)
+        };
+        var result = await api.ProbeAsync(saved, CancellationToken.None);
+        Assert.Equal(ProbeFailure.Protocol, result.Failure);
+        Assert.Null(result.Job);
+        Assert.Null(registry.Get("bench").Association);
+    }
+
+    [Fact]
+    public async Task Legacy_raw_state_and_filename_do_not_imply_identity_or_a_result()
+    {
+        status = new("FINISH", "same", 100, 1, 1, 0, null, null);
+        var result = await api.ProbeAsync(printer, CancellationToken.None);
+        var job = new JobMonitor().Observe(result.Job!, result.Progress!.ObservedAt);
+        Assert.Equal("FINISH", job.State);
+        Assert.Equal("unknown", job.Phase);
+        Assert.Null(job.JobId);
+        Assert.Null(job.Result);
+        Assert.Null(job.SkippedObjectIds);
+    }
+
+    [Fact]
+    public async Task Cancelled_probe_does_not_commit_after_waiting_for_the_registry_lock()
+    {
+        status = new("RUNNING", "part", 1, 1, 10, null, null, null, "71", true);
+        using var stop = new CancellationTokenSource();
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        beforeReturn = () => ready.SetResult();
+        Task<ProbeResult> probe;
+        using (var writer = new FileStream(Path.Combine(home.FullName, "printers.lock"),
+            FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+        {
+            probe = Task.Run(() => api.ProbeAsync(printer, stop.Token), stop.Token);
+            await ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await Task.Delay(200);
+            Assert.False(probe.IsCompleted);
+            await stop.CancelAsync();
+        }
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => probe);
+        Assert.Null(registry.Get("bench").Association);
+    }
+
+    private async Task<JsonElement> StatusAsync(int expected)
+    {
+        var context = new DefaultHttpContext();
+        context.Request.Method = HttpMethods.Get;
+        context.Request.Path = $"/api/v1/printers/{printer.Id}/status";
+        context.Request.Headers.Authorization = "Bearer " + token;
+        using var body = new MemoryStream();
+        context.Response.Body = body;
+        await api.HandleAsync(context);
+        Assert.Equal(expected, context.Response.StatusCode);
+        using var document = JsonDocument.Parse(body.ToArray());
+        return document.RootElement.Clone();
+    }
+
+    private sealed class Reader(PrinterApiTests test, ICurrentPrinter current) : IPrinterDriver
+    {
+        public CredentialInput CredentialInput => new(Variable, "prompt", "empty", test.required ? "required" : null);
+        public ConnectionCheck CheckConnection(PrinterConnection connection) => new(null, connection.Host);
+        public Task<PrinterObservation> ReadAsync(PrinterReadRequest request, CancellationToken cancellationToken)
+        {
+            test.issued = current.ReadCredential(Key);
+            var snapshot = new SnapshotBuilder("2026-01-01T00:00:00.0000000+00:00");
+            snapshot.SetCoverage("status", "complete");
+            snapshot.Root.Add(FaberComponents.PrintStatus, test.status);
+            test.beforeReturn?.Invoke();
+            return Task.FromResult(snapshot.Build());
+        }
+    }
+
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    public async Task DisposeAsync()
+    {
+        Environment.SetEnvironmentVariable(Variable, previous);
+        await scope.DisposeAsync();
+        await app.DisposeAsync();
+        home.Delete(recursive: true);
+    }
+}

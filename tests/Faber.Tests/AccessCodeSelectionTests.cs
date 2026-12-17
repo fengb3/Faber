@@ -51,9 +51,10 @@ public sealed class AccessCodeSelectionTests : IDisposable
         Environment.SetEnvironmentVariable(Variable, "temporary-test-code");
         Assert.Equal("temporary-test-code", AccessCodes.ReadForStatus(registry.GetSavedAccessCode(printer)));
         Assert.False(File.Exists(Path.Combine(home.FullName, "credentials.json")));
-        Assert.Equal(printer, registry.SetAccessCode(printer, "restored-test-code"));
+        var repaired = registry.SetAccessCode(printer, "restored-test-code");
+        Assert.NotEqual(printer.ConnectionRevision, repaired.ConnectionRevision);
         var reopened = ManagedDrivers.Registry(home.FullName);
-        Assert.Equal("restored-test-code", AccessCodes.ReadForStatus(reopened.GetSavedAccessCode(printer)));
+        Assert.Equal("restored-test-code", AccessCodes.ReadForStatus(reopened.GetSavedAccessCode(repaired)));
     }
 
     [Fact]

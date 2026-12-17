@@ -17,7 +17,11 @@ internal sealed class BambuJobSession : IDisposable
     private readonly BambuReports reports;
     private TaskCompletionSource? refresh;
     private readonly TaskCompletionSource<JobReadback> matched = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource stopPending = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private JobReadback? observed;
+    private int? baselinePlate;
+    private bool conflictingEvidence;
+    private bool sawFailure;
     private int? skippedId;
     private ProjectIdentity? skipProject;
     private readonly Lock gate = new();
@@ -28,6 +32,7 @@ internal sealed class BambuJobSession : IDisposable
     private BambuControlCommand? pending;
     private string? baseline;
     private string? baselineName;
+    private string? baselineFile;
     private string? title;
     private bool ended;
 
@@ -67,6 +72,7 @@ internal sealed class BambuJobSession : IDisposable
     {
         ended = true;
         refresh?.TrySetResult();
+        matched.TrySetCanceled();
         ready.TrySetResult();
         receipt.TrySetResult(new("unknown", "连接中断，执行结果未知。"));
         confirmedId.TrySetResult(string.Empty);
@@ -96,6 +102,10 @@ internal sealed class BambuJobSession : IDisposable
         if (!reports.Merge(payload, DateTimeOffset.UtcNow, allowCameraOnly: false, strict: true)) return;
         if (reports.HasFullReport) ready.TrySetResult();
         if (before != reports.FullRevision) refresh?.TrySetResult();
+        // Even before the first post-receipt pushall, an intervening switch
+        // disqualifies later evidence. Returning to the original name is insufficient.
+        if (pending is not null && title is null && reports.Latest is { } sample)
+            TrackControlIdentity(sample);
         if (!receipt.Task.IsCompletedSuccessfully || receipt.Task.Result.Outcome != "accepted" || reports.Latest is not { } latest) return;
         if (title is not null)
         {
@@ -107,14 +117,31 @@ internal sealed class BambuJobSession : IDisposable
         RecordControlReadback(latest);
     }
 
+    private void TrackControlIdentity(PrinterSnapshot sample)
+    {
+        // Later reports can supply missing project fields but never a missing task ID.
+        baselineName ??= reports.JobTitle;
+        baselinePlate ??= reports.JobPlate;
+        baselineFile ??= reports.JobFile;
+        conflictingEvidence |= sample.DeviceTaskId != baseline
+            || baselineName != reports.JobTitle
+            || baselineFile != reports.JobFile
+            || reports.ConflictingPlatePath
+            || baselinePlate != reports.JobPlate
+            || (skipProject is not null && !reports.IsCurrentProject(skipProject));
+        if (pending?.Command != "stop") return;
+        conflictingEvidence |= sample.State is "FINISH" or "IDLE" || (sawFailure && sample.State != "FAILED");
+        sawFailure |= sample.State == "FAILED";
+        conflictingEvidence |= sawFailure && reports.HasJobFault;
+    }
+
     private void RecordControlReadback(PrinterSnapshot latest)
     {
-        bool changed = latest.DeviceTaskId != baseline
-            || (baselineName is not null && latest.JobName is not null && baselineName != latest.JobName)
-            || (skipProject is not null && !reports.IsCurrentProject(skipProject));
-        bool? matches = baseline is not null && !changed ? MatchesControl(latest.State) : null;
+        bool? matches = baseline is not null && !conflictingEvidence ? MatchesControl(latest.State) : null;
         observed = new(latest.State, latest.DeviceTaskId, reports.Skipped, reports.JobError, matches);
-        if (matches == true || changed) matched.TrySetResult(observed);
+        if (matches == true || conflictingEvidence) matched.TrySetResult(observed);
+        else if (pending?.Command == "stop" && matches == false && latest.State == "FAILED" && reports.JobError is null or 0)
+            stopPending.TrySetResult();
     }
 
     private bool? MatchesControl(string? state) => pending?.Command switch
@@ -167,7 +194,10 @@ internal sealed class BambuJobSession : IDisposable
                 skipProject = skippedId.HasValue ? reports.Project() : null;
                 title = expectedTitle;
                 baseline = reports.Latest?.DeviceTaskId;
-                baselineName = reports.Latest?.JobName;
+                baselineName = reports.JobTitle;
+                baselineFile = reports.JobFile;
+                conflictingEvidence = reports.ConflictingPlatePath;
+                baselinePlate = reports.JobPlate;
                 pending = command;
                 publish = client.PublishAsync(message, token);
             }
@@ -193,12 +223,27 @@ internal sealed class BambuJobSession : IDisposable
         try
         {
             await BambuLanReader.RequestFullReportAsync(client, deviceId, token);
-            return result with { Readback = await matched.Task.WaitAsync(TimeSpan.FromSeconds(5), token) };
+            var window = TimeSpan.FromSeconds(5);
+            // A stop can have two stages: FAILED with zero, then the cancellation
+            // code. Only the first provisional stop opens one more observation
+            // window on the existing connection. Never republish the command.
+            await Task.WhenAny(matched.Task, stopPending.Task).WaitAsync(window, token);
+            var reading = await matched.Task.WaitAsync(window, token);
+            return WithReadback(result, reading);
         }
         catch (Exception)
         {
-            lock (gate) return result with { Readback = observed };
+            lock (gate) return WithReadback(result, observed);
         }
+    }
+
+    private JobResult WithReadback(JobResult result, JobReadback? reading)
+    {
+        if (pending?.Command != "stop") return result with { Readback = reading };
+        var message = reading?.Matches == true
+            ? "设备已受理终止请求，已读回同一任务的取消码。"
+            : "设备已受理终止请求，尚未确认同一任务已取消。请核对任务编号和取消码，不要重发。";
+        return result with { Readback = reading, Message = message };
     }
 
     private JobResult Failure(Exception ex)

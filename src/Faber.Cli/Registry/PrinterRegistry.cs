@@ -18,6 +18,15 @@ internal sealed record RegisteredPrinter(Guid Id, string Name, string Driver, st
     // Detect a serial that changed away and back while a status command was reading its credential.
     [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     internal Guid ConnectionRevision { get; init; }
+
+    internal bool MatchesObservation(RegisteredPrinter other) =>
+        HasSameConnection(other) && HasSavedAccessCode == other.HasSavedAccessCode;
+
+    internal bool HasSameConnection(RegisteredPrinter other) =>
+        Id == other.Id && ConnectionRevision == other.ConnectionRevision
+        && string.Equals(Driver, other.Driver, StringComparison.OrdinalIgnoreCase)
+        && string.Equals(Via, other.Via, StringComparison.OrdinalIgnoreCase)
+        && Host == other.Host && DeviceId == other.DeviceId;
 }
 
 internal sealed partial class PrinterRegistry
@@ -37,10 +46,12 @@ internal sealed partial class PrinterRegistry
     private readonly IPrinterCredentialStore credentials;
     private readonly PrinterDrivers drivers;
 
-    public PrinterRegistry(PrinterDrivers drivers) : this(Environment.GetEnvironmentVariable("FABER_HOME") is { Length: > 0 } home
+    internal static string Home => Environment.GetEnvironmentVariable("FABER_HOME") is { Length: > 0 } home
         ? home
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData,
-            Environment.SpecialFolderOption.DoNotVerify), "Faber"), null, drivers)
+            Environment.SpecialFolderOption.DoNotVerify), "Faber");
+
+    public PrinterRegistry(PrinterDrivers drivers) : this(Home, null, drivers)
     {
     }
 
@@ -93,13 +104,12 @@ internal sealed partial class PrinterRegistry
         return WithLock(printers =>
         {
             var current = FindUnchangedConnection(printers, printer);
-            if (current.HasSavedAccessCode)
+            // Rotate the generation even when the saved flag stays true. Never persist a hash of the code.
+            var updated = current with
             {
-                credentials.Write(current.Id, accessCode);
-                return current;
-            }
-
-            var updated = current with { HasSavedAccessCode = true };
+                HasSavedAccessCode = true,
+                ConnectionRevision = current.HasSavedAccessCode ? Guid.NewGuid() : current.ConnectionRevision
+            };
             printers[printers.IndexOf(current)] = updated;
             Save(printers, updated.Id, accessCode);
             return updated;
@@ -141,7 +151,7 @@ internal sealed partial class PrinterRegistry
                 HasSavedAccessCode = current.HasSavedAccessCode && !identityChanged,
                 Association = identityChanged ? null : current.Association,
                 Defaults = identityChanged ? null : current.Defaults,
-                ConnectionRevision = identityChanged ? Guid.NewGuid() : current.ConnectionRevision
+                ConnectionRevision = Guid.NewGuid()
             };
             printers[printers.IndexOf(current)] = updated;
             Save(printers, current.HasSavedAccessCode && identityChanged ? current.Id : null);
@@ -159,9 +169,7 @@ internal sealed partial class PrinterRegistry
     private static RegisteredPrinter FindUnchangedConnection(List<RegisteredPrinter> printers, RegisteredPrinter expected)
     {
         var current = printers.Find(p => p.Id == expected.Id);
-        if (current is null || !Names.Equals(current.Driver, expected.Driver) || !Names.Equals(current.Via, expected.Via) ||
-            current.Host != expected.Host || current.DeviceId != expected.DeviceId ||
-            current.ConnectionRevision != expected.ConnectionRevision)
+        if (current is null || !current.HasSameConnection(expected))
             throw new InvalidOperationException("打印机登记或连接已更改，请确认目标后重试。");
         return current;
     }
@@ -179,12 +187,13 @@ internal sealed partial class PrinterRegistry
             throw new InvalidOperationException($"打印机别名“{name}”已被使用。");
     }
 
-    private T WithLock<T>(Func<List<RegisteredPrinter>, T> operation)
+    private T WithLock<T>(Func<List<RegisteredPrinter>, T> operation, CancellationToken token = default)
     {
         try
         {
             Directory.CreateDirectory(directory);
-            using var writerLock = AcquireWriterLock();
+            using var writerLock = AcquireWriterLock(token);
+            token.ThrowIfCancellationRequested();
             return operation(Load());
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -194,19 +203,21 @@ internal sealed partial class PrinterRegistry
     }
 
     // Keep the lock file in place so competing processes always lock the same inode.
-    private FileStream AcquireWriterLock()
+    private FileStream AcquireWriterLock(CancellationToken token)
     {
         var path = Path.Combine(directory, "printers.lock");
         var timer = Stopwatch.StartNew();
         while (true)
         {
+            token.ThrowIfCancellationRequested();
             try
             {
                 return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             }
             catch (IOException ex) when ((ex.HResult & 0xffff) is 11 or 32 or 33 or 35 && timer.Elapsed < TimeSpan.FromSeconds(5))
             {
-                Thread.Sleep(25);
+                if (token.CanBeCanceled) token.WaitHandle.WaitOne(25);
+                else Thread.Sleep(25);
             }
         }
     }
@@ -257,7 +268,8 @@ internal sealed partial class PrinterRegistry
         }
     }
 
-    private void Save(List<RegisteredPrinter> printers, Guid? credentialId = null, string? accessCode = null)
+    private void Save(List<RegisteredPrinter> printers, Guid? credentialId = null, string? accessCode = null,
+        CancellationToken token = default)
     {
         string temporaryPath = Path.Combine(directory, $"printers.{Guid.NewGuid():N}.tmp");
         try
@@ -268,6 +280,7 @@ internal sealed partial class PrinterRegistry
                 file.Flush(flushToDisk: true);
             }
 
+            token.ThrowIfCancellationRequested();
             // Stage the metadata first so only its atomic replacement can fail after a credential change.
             string? previousCode = null;
             if (credentialId is Guid id)

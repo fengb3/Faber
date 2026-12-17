@@ -6,16 +6,18 @@ namespace Faber;
 internal sealed class CurrentPrinter(PrinterRegistry registry, PrinterDrivers drivers) : ICurrentPrinter
 {
     private RegisteredPrinter? selected;
+    private bool savedCredentialsOnly;
     private readonly Lock gate = new();
     private readonly HashSet<string> issuedCredentials = new(StringComparer.Ordinal);
 
-    public void Bind(RegisteredPrinter printer, string? expectedDriverKey = null)
+    public void Bind(RegisteredPrinter printer, string? expectedDriverKey = null, bool savedOnly = false)
     {
         if (expectedDriverKey is not null) CheckDriver(printer, expectedDriverKey);
         lock (gate)
         {
             if (selected is not null) throw new InvalidOperationException("此作用域已绑定打印机。");
             selected = printer;
+            savedCredentialsOnly = savedOnly;
         }
     }
 
@@ -43,7 +45,8 @@ internal sealed class CurrentPrinter(PrinterRegistry registry, PrinterDrivers dr
     public string? ReadCredential(string expectedDriverKey)
     {
         var p = Require(expectedDriverKey);
-        var input = drivers.Resolve(p.Driver, p.Via).AccessCodeInput;
+        // A service process observes many unrelated registrations, including future additions.
+        var input = savedCredentialsOnly ? null : drivers.Resolve(p.Driver, p.Via).AccessCodeInput;
         var saved = registry.GetSavedAccessCode(p);
         var value = input is null ? saved : input.ReadForStatus(saved);
         if (!string.IsNullOrWhiteSpace(value))

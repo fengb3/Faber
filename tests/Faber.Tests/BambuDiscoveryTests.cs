@@ -39,7 +39,7 @@ public sealed class BambuDiscoveryTests
         string[][] expectedComponents =
         [
             ["faber.print-status"],
-            ["faber.nozzle", "faber.toolhead"],
+            ["bambu.nozzle", "faber.nozzle", "faber.toolhead"],
             ["faber.filament-feeder", "faber.filament-slot"],
             ["bambu.temperature", "faber.controls", "faber.nozzle", "faber.toolhead"],
             ["bambu.fan", "faber.controls"],

@@ -7,10 +7,16 @@ namespace Faber.Drivers.Bambu;
 
 internal sealed partial class BambuReports
 {
+    private static readonly string[] StatusFields =
+    [
+        "gcode_state", "subtask_name", "gcode_file", "mc_percent", "layer_num", "total_layer_num",
+        "mc_remaining_time", "nozzle_temper", "bed_temper",
+    ];
+
     private static readonly string[] ReportFields =
     [
-        "job_attr", "s_obj", "plate_idx", "print_type", "support_bed_leveling", "support_timelapse", "aux", "task_id", "gcode_state", "subtask_name", "gcode_file", "mc_percent", "layer_num", "total_layer_num",
-        "mc_remaining_time", "nozzle_temper", "bed_temper", "bed_target_temper", "chamber_temper", "ctt",
+        "job_attr", "s_obj", "plate_idx", "print_type", "support_bed_leveling", "support_timelapse", "aux", "task_id",
+        .. StatusFields, "bed_target_temper", "chamber_temper", "ctt",
         "ams", "lights_report", "home_flag", "print_error", "mc_print_error_code", "hms",
         "support_chamber", "support_chamber_temp_display", "support_chamber_temp_edit",
         "bed_temp_range", "nozzle_temp_range", "support_chamber_temp_edit_range",
@@ -22,11 +28,14 @@ internal sealed partial class BambuReports
     private readonly BambuAirduct airduct = new();
     private readonly BambuLights lights = new();
     private readonly BambuErrors errors = new();
+    private readonly List<AlertReport> alertReports = [];
+    private List<AlertReport>? ProbeReports => IncludeJob ? alertReports : null;
     private BambuHardware hardware = new();
     private BambuMotion motion = new();
     private BambuModel? model;
     private ulong functions;
     private bool hasFullReadings;
+    private bool hasJobBaseline;
     private string? subtaskName;
     private string? gcodeFile;
 
@@ -36,6 +45,11 @@ internal sealed partial class BambuReports
         model = BambuModels.Resolve(null, devicePrefix);
     }
 
+    // Single-read status probes establish their own task baseline. Continuous CLI
+    // watches retain their existing delta and control semantics.
+    internal bool IncludeJob { get; init; }
+    internal bool Watching { get; init; }
+    internal JobDetails? WatchJob { get; private set; }
     internal BambuCameraState Cameras { get; } = new();
     public PrinterSnapshot? Latest { get; private set; }
     internal long FullRevision { get; private set; }
@@ -44,7 +58,8 @@ internal sealed partial class BambuReports
     internal bool SupportsBedControl => (functions & (1UL << 39)) != 0;
     internal int? GetExtruderIndex(string target) => hardware.GetExtruderIndex(target);
 
-    public bool Merge(ReadOnlySequence<byte> payload, DateTimeOffset receivedAt, bool allowCameraOnly = true, bool strict = false)
+    public bool Merge(ReadOnlySequence<byte> payload, DateTimeOffset receivedAt, bool allowCameraOnly = true, bool strict = false,
+        Action? invalidStatus = null)
     {
         try
         {
@@ -59,7 +74,7 @@ internal sealed partial class BambuReports
                 return false;
 
             // Some command replies omit the command name. Never treat them as control observations.
-            if (strict && command.ValueKind == JsonValueKind.Undefined && BambuControlReceipt.HasReceiptFields(print))
+            if ((strict || invalidStatus is not null) && command.ValueKind == JsonValueKind.Undefined && BambuControlReceipt.HasReceiptFields(print))
                 return false;
 
             bool full = IsFullReport(print, command, strict);
@@ -70,14 +85,28 @@ internal sealed partial class BambuReports
                 HasFullReport = false;
                 hasFullReadings = false;
             }
-            return MergePrint(print, full, receivedAt, allowCameraOnly);
+            bool merged = MergePrint(print, full, receivedAt, allowCameraOnly);
+            if (invalidStatus is not null && InvalidStatus(print, command, merged))
+                invalidStatus();
+            return merged;
         }
         catch (JsonException) when (!strict)
         {
-            // Wait for the next report if a payload is incomplete or malformed.
+            // A later usable live report can still complete this request.
+            invalidStatus?.Invoke();
             return false;
         }
     }
+
+    private bool InvalidStatus(JsonElement print, JsonElement command, bool merged) =>
+        (!merged && command.ValueKind == JsonValueKind.String)
+        || (Latest is { State: null } snapshot && !HasPartialStatus(snapshot)
+            && StatusFields.Any(name => print.TryGetProperty(name, out _)));
+
+    internal static bool HasPartialStatus(PrinterSnapshot snapshot) =>
+        snapshot.JobName is not null || snapshot.ProgressPercent is not null || snapshot.Layer is not null
+        || snapshot.TotalLayers is not null || snapshot.RemainingMinutes is not null
+        || snapshot.NozzleCelsius is not null || snapshot.BedCelsius is not null;
 
     private static bool IsFullReport(JsonElement print, JsonElement command, bool strict)
     {
@@ -104,6 +133,7 @@ internal sealed partial class BambuReports
         // objects can satisfy discovery or a camera-only query without other readings.
         bool validReport = hasReadings || camera.ValueKind == JsonValueKind.Object;
         Cameras.Merge(print, full && validReport);
+        TrackSections(print);
         if (!hasReadings && (!allowCameraOnly || !validReport))
             return true;
 
@@ -123,12 +153,15 @@ internal sealed partial class BambuReports
             functions = 0;
         var previousProject = ProjectFields;
         MergeReadings(print, full, receivedAt);
+        WatchJob = WatchDetails(print, full, previousProject.Id);
         if (ProjectFields != previousProject) projectRevision++;
         if (full) FullRevision++;
         return true;
     }
 
-    public PrinterObservation Observe(string[] sections)
+    public PrinterObservation Observe(string[] sections) => Observe(sections, probe: false);
+
+    private PrinterObservation Observe(string[] sections, bool probe)
     {
         var status = Latest ?? throw new InvalidOperationException("打印机尚未提供报告。");
         var builder = new SnapshotBuilder(status.ObservedAt.ToString("O", CultureInfo.InvariantCulture));
@@ -140,9 +173,7 @@ internal sealed partial class BambuReports
         }
 
         if (sections.Contains("status", StringComparer.Ordinal))
-            builder.Root.Add(FaberComponents.PrintStatus, new PrintStatus(status.State, status.JobName,
-                status.ProgressPercent, status.Layer, status.TotalLayers, status.RemainingMinutes,
-                status.NozzleCelsius, status.BedCelsius, status.DeviceTaskId, JobActive(status.State)));
+            builder.Root.Add(FaberComponents.PrintStatus, StatusFor(status, probe, isX2D));
 
         var chamberNode = hardware.AddEntities(builder, sections);
         airduct.AddEntities(builder, sections, model, chamberNode);
@@ -150,11 +181,10 @@ internal sealed partial class BambuReports
             lights.AddEntities(builder);
         if (sections.Contains("motion", StringComparer.Ordinal))
             motion.AddEntities(builder, status.State);
-        if (sections.Contains("errors", StringComparer.Ordinal))
-            errors.AddEntities(builder);
+        AddErrors(builder, sections);
         if (sections.Contains("cameras", StringComparer.Ordinal))
             Cameras.AddEntities(builder);
-        GetControls(sections)?.Attach(builder);
+        if (!probe) GetControls(sections)?.Attach(builder);
 
         foreach (string section in sections.Distinct(StringComparer.Ordinal))
             builder.SetCoverage(section, section switch
@@ -172,6 +202,25 @@ internal sealed partial class BambuReports
                 _ => "unsupported",
             });
         return builder.Build();
+    }
+
+    // A file fallback is useful for display but must not look like a changed task title.
+    private PrintStatus StatusFor(PrinterSnapshot status, bool probe, bool isX2D) =>
+        new(status.State, probe && isX2D ? subtaskName : status.JobName,
+            status.ProgressPercent, status.Layer, status.TotalLayers, status.RemainingMinutes,
+            status.NozzleCelsius, status.BedCelsius, status.DeviceTaskId, JobActive(status.State))
+        {
+            Job = IncludeJob ? JobDetailsFor(status, isX2D) : WatchJob
+        };
+
+    private void AddErrors(SnapshotBuilder builder, string[] sections)
+    {
+        if (sections.Contains("errors", StringComparer.Ordinal))
+        {
+            errors.AddEntities(builder);
+            if (IncludeJob && sections.Contains("status", StringComparer.Ordinal))
+                builder.Root.Add(FaberComponents.Alerts, errors.Probe(alertReports));
+        }
     }
 
     // Use only the current connection's printer baseline. A camera-only pushall
@@ -213,21 +262,47 @@ internal sealed partial class BambuReports
 
     private void MergeReadings(JsonElement print, bool full, DateTimeOffset receivedAt)
     {
-        MergeJob(print, full);
-        var previous = full ? null : Latest;
-        subtaskName = ReadString(print, "subtask_name", full ? null : subtaskName);
-        gcodeFile = ReadString(print, "gcode_file", full ? null : gcodeFile);
+        var task = ReadTaskId(print, full ? null : Latest?.DeviceTaskId);
+        if (RouteEndDelta(print, task, full))
+        {
+            // Preserve independent readings without advancing the job or its timestamp.
+            var current = Latest ?? new PrinterSnapshot(null, null, null, null, null, null, null, null, receivedAt);
+            Latest = current with
+            {
+                NozzleCelsius = ReadTemperature(print, "nozzle_temper", current.NozzleCelsius),
+                BedCelsius = ReadTemperature(print, "bed_temper", current.BedCelsius)
+            };
+            MergeComponents(print, full, receivedAt);
+            return;
+        }
+        bool discarded = SelectEndEvidence(print, task, full);
+        bool switched = ProjectChanged(print, task);
+        bool changed = IncludeJob && (discarded || switched || task != Latest?.DeviceTaskId || InvalidatesJobBaseline(print));
+        bool reset = full || changed;
+        MergeJob(print, full, reset);
+        var previous = reset ? null : Latest;
+        var temperatures = full ? null : Latest;
+        subtaskName = ReadString(print, "subtask_name", reset ? null : subtaskName);
+        gcodeFile = ReadString(print, "gcode_file", reset ? null : gcodeFile);
         Latest = new PrinterSnapshot(
-            ReadString(print, "gcode_state", previous?.State),
+            ReadString(print, "gcode_state", previous?.State ?? PreviousEnd(task, full, switched)),
             subtaskName ?? gcodeFile,
             ReadInt(print, "mc_percent", previous?.ProgressPercent, 100),
             ReadInt(print, "layer_num", previous?.Layer),
             ReadInt(print, "total_layer_num", previous?.TotalLayers),
             ReadInt(print, "mc_remaining_time", previous?.RemainingMinutes),
-            ReadTemperature(print, "nozzle_temper", previous?.NozzleCelsius),
-            ReadTemperature(print, "bed_temper", previous?.BedCelsius),
-            receivedAt) { DeviceTaskId = ReadTaskId(print, previous?.DeviceTaskId) };
+            ReadTemperature(print, "nozzle_temper", temperatures?.NozzleCelsius),
+            ReadTemperature(print, "bed_temper", temperatures?.BedCelsius),
+            receivedAt) { DeviceTaskId = task };
 
+        if (IncludeJob && pendingEnd is null)
+            TrackJob(print, Latest, full, changed, switched);
+        DiscardConflictingLayer();
+        MergeComponents(print, full, receivedAt);
+    }
+
+    private void MergeComponents(JsonElement print, bool full, DateTimeOffset receivedAt)
+    {
         if (full)
         {
             hardware = new BambuHardware();
@@ -238,7 +313,16 @@ internal sealed partial class BambuReports
         airduct.Merge(print, full);
         lights.Merge(print, full);
         motion.Merge(print);
-        errors.Merge(print, receivedAt, full);
+        errors.Merge(print, receivedAt, full, ProbeReports);
+    }
+
+    // X2D can explicitly report the preceding print's last layer on a new
+    // multi-layer job. Do not synthesize zero or carry the contradiction into deltas.
+    private void DiscardConflictingLayer()
+    {
+        if (model?.Id == "N6" && Latest is { State: "RUNNING" or "PREPARE" or "SLICING", ProgressPercent: 0, TotalLayers: > 1 }
+            && Latest.Layer == Latest.TotalLayers)
+            Latest = Latest with { Layer = null };
     }
 
     private void SetDiscovery(SnapshotBuilder builder, bool isX2D)

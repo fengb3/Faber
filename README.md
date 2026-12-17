@@ -16,6 +16,8 @@
 | 拓竹 Bambu LAN | 在 X2D 上查看状态、AMS 和相机画面，调节温度与风扇，发送切片、启动打印、暂停、继续、跳件或终止任务。[实机验证范围](docs/versions/0.2.x-print-jobs.md#x2d-真机验收清单) |
 | Klipper / Moonraker | 只读查询打印状态、进度、温度和工具头信息，持续监看变化。 |
 
+**0.3.6 尚未发布。** [常驻服务](#常驻服务)已在源码中实现。要试用，请按[本地构建与安装](#打包和安装)操作。下列公开预览包仍为 0.2.0-rc.1。
+
 ## 安装
 
 当前公开版本为 **0.2.0-rc.1 预览版**，支持 Windows x64、Linux x64 和 macOS Apple Silicon。以下四种方式任选一种，安装后都使用 `faber` 命令。
@@ -116,6 +118,8 @@ faber printer inspect --printerName home --section errors
 
 部件单查返回 `observedAt`、`sections`、`entities` 和 `relations`。`sections` 中的 `complete` 表示已取得所查范围的清单或摘要，`partial` 表示只确认了部分信息，`unsupported` 表示驱动无法提供该范围。用 `--section feeders` 查看供料器，拓竹用户也可运行 `faber bambu ams list --printerName home --output markdown`。Moonraker 支持 `status` 和 `toolheads`。
 
+拓竹 `toolheads` 保留原有 `faber.nozzle` 和温度组件，另在每个已列出的喷嘴上提供 `bambu.nozzle`。查看 `extruderId`（当前绑定）、`diameterMm`、`typeCode`、`material` 和 `flowType`。例如 `HH01` 代表硬化钢、高流量。字段未知时为 `null`。清单完整也可能缺少规格。两种口径证据冲突时 `conflict=true`，请核对 `reportedDiameterMm`、`typeDiameterMm` 和机身设置。不要按清单顺序推断左右或将整机读数套用到两头。[字段和映射依据](src/Faber.Drivers.Bambu/hardware-reports.md#nozzle-specs)
+
 拓竹新增 `temperatures`、`fans`、`chamber`、`lights`、`motion` 和 `errors`。`errors` 按来源列出设备上报的错误和 HMS 记录，查询失败仍通过命令的错误通道返回。HMS 的 `active` 表示设备仍在上报，可能包含面板不显示的内部项。已在一台 X2D 上读到完整清单并逐项查询，运动和报错数据仅部分可用。[查询范围、样本与验收](docs/versions/0.1.x-printer-routes.md#v012)
 
 ### 单机打印任务
@@ -136,6 +140,8 @@ faber job send --printerName home --file ./parts.gcode.3mf --print --plate 2 --f
 开打时，单盘自动选择，多盘用 `--plate`。每种实际使用的切片耗材都要指定完整料槽 ID。材质、颜色或占用情况未知时无法开打。只放宽本次已知颜色差异可加 `--allow-color-mismatch`。X2D 额外开打选项目前仅用于切片包。裸 G-code 需要 Studio 的机型、实际使用的耗材编号、材质、颜色及打印路径。
 
 部分 Bambu Studio 切片包的盘级机型编号为空。这时 Faber 会查验项目配置和所选盘的 G-code，两者均须明确指向 X2D，并且所用耗材的编号、材质和颜色须一致。
+
+X2D 的 `job send --print` 在上传前及发送启动指令前，都会将所选盘实际使用的每个挤出机对应的喷嘴口径、流量档与设备报告比较。切片包和裸 G-code 需要 Studio 写入用料到喷嘴的映射、物理挤出机映射和规格。缺失、冲突、无法确定绑定或规格不同都会阻止开打，颜色豁免不适用。请按机身实际配置重新切片。若在第二次核对时失败，文件可能已存入 USB，请先核对现场。省略 `--print` 仍只传文件，不做喷嘴匹配。
 
 `job defaults --printerName home` 查看该机默认值，用 `--storage usb` 和可重复的 `--option 名称=值` 保存，用 `--clear` 清除。选项按本次命令、该机配置、驱动默认值的顺序逐项取值。可设置的名称、值和当前限制以 `print-options` 为准。存储详情的 `writable` 和 `printable` 列出已支持的后缀，其余组合的能力待核实。
 
@@ -163,6 +169,10 @@ X2D 固件 `01.03.00.00` 在本次裸 G-code 试打中拒绝了暂停请求。�
 | `readback.matches=true` | 读回结果与请求相符。 |
 
 X2D 受理跳件后，若任务、盘号、工程路径或本次连接内的工程修订号发生变化，驱动保留 `accepted`，并在读回时返回 `readback.matches=null`。即使换盘后又切回，已跳清单里也有同一对象编号，仍无法确认原盘跳件成功。
+
+X2D 终止命令的 `accepted` 只表示受理。读回先等最多 5 秒。若同单先报 `FAILED` 且取消码为 0 或缺失，驱动在原连接上从这次报告起再观察最多 5 秒，总时限仍为 25 秒。只发一次控制，不补发请求。读到同单 `FAILED` 与 `0300400C` 才确认本次终止。报告中途换任务、改名或换盘后，即使切回，也不能确认归属。起初缺失的名称、盘号和文件路径从首次读到时开始比对，不能代替设备任务号。盘号与盘内路径冲突，或已读到明确故障停止时，后续取消码也不能确认本次终止。
+
+X2D 多层任务在准备或运行中同时报告 0% 与最后一层时，当前层暂列为 `null`。总层数和原始百分比仍可用，等新的层数报告再显示当前层。
 
 先用 `printer status` 核对是否仍是同一单。跳件时再用 `job objects` 核对盘号、对象和已跳清单，终止后用 `printer inspect --section errors` 核对取消码。查询时都要指定 `--printerName`。不要因读回滞后或归属不明就重复发送控制请求。
 
@@ -252,6 +262,44 @@ faber printer watch --printerName home --output markdown
 
 拓竹在一条 MQTT 连接上接收报告，告警解除依据同一会话中后续的有效清单判断。只有单次查询接口的驱动会在每次读取结束 2 秒后再次查询。Moonraker 可提供状态和摘要温度，`temperatures` 与 `errors` 标为 `unsupported`。两次采样间的短暂变化可能被遗漏。
 
+## 常驻服务
+
+配对客户端可以读取本机登记和当前打印状态，从 0.3.1 起还可以订阅进度。0.3.2 起服务启动后会主动读取所有登记设备，包括空闲设备。退出全部客户端后仍会读取，停止服务才会结束监看。原有 CLI 仍可独立运行，登记、凭据更新、部件和任务控制继续使用本机命令。升级时可沿用原登记和凭据。
+
+```sh
+faber serve                                  # 后台启动，默认 127.0.0.1:8787
+faber serve status
+faber serve pair --client-name "工作台手机"    # 配对码仅交给对应客户端，5 分钟内兑换一次
+faber serve clients
+faber serve restart                          # 在原监听地址后台重启
+faber serve revoke --client-id <客户端UUID>
+faber serve stop
+```
+
+每个登记目录只运行一个实例。前台可用 `faber serve --foreground`，按 Ctrl+C 停止。需要另一台电脑访问时，先停止旧实例，再用 `faber serve --host 192.168.1.10 --port 8787` 指定本机的局域网 IP。HTTP 明文传输配对码、令牌和读数，仅限本机或受信局域网。后台模式不注册开机自启。
+
+服务只使用为当前登记和连接目标保存的凭据，前台、后台、自动监看和 HTTP 单次查询遵循同一规则。需要认证时用 `faber printer auth set --printerName <别名>` 为指定设备保存凭据。独立 CLI 查询仍可在没有已保存凭据时使用驱动指定的环境变量。
+
+客户端向 `POST /api/v1/pair` 提交 JSON `{"code":"PAIRING_CODE"}`，保存返回的 `clientId` 和 `accessToken`。后续请求在请求头中携带 `Authorization: Bearer CLIENT_TOKEN`。用 `GET /api/v1/printers` 获取列表，再用登记 UUID 查询 `GET /api/v1/printers/{id}` 和 `GET /api/v1/printers/{id}/status`。列表包含离线设备。状态每次重新采样，失败时返回[明确的错误码](docs/proposals/serve-api.md#http-查询)。请勿将密钥写进 URL 或日志。
+
+用 `GET /api/v1/topics?printerId=<UUID>` 发现主题，连接 `ws://127.0.0.1:8787/api/v1/events`，在 5 秒内用 `auth` 帧认证，再订阅 `printer.progress`。同机共享采样，先收快照，后按主题替换。重连时重新认证和订阅。参见[协议示例](docs/proposals/serve-api.md#websocket-消息)、[PowerShell 客户端](scripts/serve-check.ps1)和[X2D 双客户端验收](docs/versions/x2d-serve-acceptance.md#v031)。
+
+0.3.2 新增 `GET /api/v1/printers/{id}/connection` 和 `printer.connection`。可与 `printer.progress` 一起订阅。失联时进度为 `null`，恢复时用新快照替换全部订阅读数。[连接状态和错误码](docs/proposals/serve-api.md#连接异常) · [X2D 断线恢复验收](docs/versions/x2d-serve-acceptance.md#v032)
+
+0.3.3 新增只读 WebSocket 主题 `printer.job`。用 `scripts/serve-check.ps1 -PrinterId <登记UUID> -Connection -Job` 查看连接、进度和任务。服务与本机 CLI 共用任务编号，外部开打也能跟踪。设备只报文件名时无法确认是哪次打印。已有插件仍可读状态，更新内置驱动和清单后才能取得新版任务证据。[任务报文](docs/proposals/serve-api.md#任务状态) · [X2D 三种来源验收](docs/versions/x2d-serve-acceptance.md#v033)
+
+0.3.4 增加 `printer.alert`。在上面的脚本加 `-Alert`，用同版拓竹插件查看[当前告警](docs/proposals/serve-api.md#告警状态)。按来源和告警 ID 核对变化，覆盖不足时保留待核项。旧插件和 Moonraker 返回空值。
+
+0.3.5 增加[五个部件主题](docs/proposals/serve-api.md#部件状态)。在 PowerShell 中给脚本加 `-Parts temperature,fans,lights,feeders,cameras`，或单选 `-Parts cameras`。需更新同版拓竹插件，镜头状态订阅不会启动视频。
+
+0.3.6 增加[授权相机接口](docs/proposals/serve-api.md#camera-urls)。从 `printer.cameras` 的 `items[].values` 读取 `snapshotUrl` 或 `liveUrl`，向同一服务发送带 Bearer 请求头的 GET。截图返回一个 H.264 关键帧，实况是逐帧 `multipart/mixed`。同一镜头共享实况，断流后自动重新取流。只在受信网络使用，不把令牌放进链接。
+
+**升级与回退**　升级前先停止旧服务，退出使用相同登记目录的 CLI 和监看进程。在本机安全备份原登记目录和凭据，勿上传备份。新版可沿用旧登记。跟踪打印时，除盘号和上一设备任务号外，还可能写入工程路径摘要 `projectKey` 和任务号缺测时间 `lastNumberGap`。旧 CLI 严格检查登记格式，可能提示“打印机登记文件格式无效或内容损坏”。即使版本号相同，不同验收构建也可能有此差异。
+
+服务、CLI 与驱动请使用同一套构建。试用时另设临时 `FABER_HOME`。回退前先停服务并退出新版 CLI，切回旧构建及升级前备份的配套登记和凭据。没有备份时，用独立空目录重新登记并授权。不要让旧版直接读写新版登记，也不要手工删字段或覆盖新版目录。
+
+本机管理命令和 HTTP 接口输出 JSON。授权记录保存在登记目录的 `serve/clients.json`，其中只存客户端 ID、名称及令牌摘要。令牌跨重启有效，未兑换的配对码在服务退出后失效。丢失令牌时撤销原授权，重新配对。
+
 ## 当前可用命令
 
 | 命令 | 用途 |
@@ -312,7 +360,7 @@ faber printer watch --printerName home --output markdown
 ```powershell
 dotnet test tests/Faber.Tests
 python -B scripts/publish_bundle.py --rid win-x64 --verify
-dotnet tool install Faber.Cli --version 0.2.0 --framework net10.0 --add-source ./artifacts/release/win-x64/packages --tool-path ./artifacts/tools
+dotnet tool install Faber.Cli --version 0.3.6 --framework net10.0 --add-source ./artifacts/release/win-x64/packages --tool-path ./artifacts/tools
 .\artifacts\tools\faber printer --help
 ```
 
@@ -320,7 +368,7 @@ dotnet tool install Faber.Cli --version 0.2.0 --framework net10.0 --add-source .
 
 ### 在本机演练四种发行包
 
-以下是 **0.2.0 本地候选包** 的构建与安装方法。这些命令用于开发验证。安装公开预览版请使用[上方的发行包](#安装)。
+以下是 **0.3.6 本地候选包** 的构建与安装方法。这些命令用于开发验证。安装公开预览版请使用[上方的发行包](#安装)。
 
 在上述工具之外准备 Python 3.13（含 pip 和 venv）、Node.js 22 和 npm。Linux x64 先在专用 Python 环境运行 `python -m pip install --only-binary=:all: --require-hashes -r scripts/auditwheel-requirements.txt`。从仓库根目录运行以下命令，替换为当前平台的 RID，每次使用新的空输出目录。
 
@@ -332,16 +380,18 @@ python -B -m scripts.rehearse_release --rid win-x64 --output ./artifacts/candida
 
 | 渠道 | 候选文件 | 本地安装或检查 |
 | --- | --- | --- |
-| GitHub Release | `faber-0.2.0-<rid>.zip` 或 `.tar.gz` | 核对 SHA-256，完整解压，按上文运行。 |
+| GitHub Release | `faber-0.3.6-<rid>.zip` 或 `.tar.gz` | 核对 SHA-256，完整解压，按上文运行。 |
 | NuGet | `packages/` 中的索引包、RID 包和 SDK | 使用上文的工具安装命令，包源改为本次输出的 `packages/`。演练使用隔离的 NuGet 配置和缓存。 |
-| npm | `faber-cli-<os>-<cpu>-0.2.0.tgz` | 在空目录执行 `npm install --offline --ignore-scripts --no-audit <本地tgz路径>`，运行 `node_modules/.bin/faber printer --help`，Windows 使用 `faber.cmd`。 |
-| PyPI | `faber_cli-0.2.0-py3-none-<平台>.whl` | 在新虚拟环境执行 `python -m pip install --no-index --no-deps <本地whl路径>`，运行 `faber printer --help`。 |
+| npm | `faber-cli-<os>-<cpu>-0.3.6.tgz` | 在空目录执行 `npm install --offline --ignore-scripts --no-audit <本地tgz路径>`，运行 `node_modules/.bin/faber printer --help`，Windows 使用 `faber.cmd`。 |
+| PyPI | `faber_cli-0.3.6-py3-none-<平台>.whl` | 在新虚拟环境执行 `python -m pip install --no-index --no-deps <本地whl路径>`，运行 `faber printer --help`。 |
 
 npm 候选包设为私有，平台后缀分别为 `win32-x64`、`linux-x64`、`darwin-arm64`。wheel 使用 `win_amd64`、由 [auditwheel](https://pypi.org/project/auditwheel/) 检出的 manylinux 标签或构建机 macOS 主版本的 arm64 标签。安装脚本不下载原生文件。每个 RID 单独保留校验清单。在该输出目录用 `sha256sum -c SHA256SUMS` 或 `shasum -a 256 -c SHA256SUMS` 复核，Windows 可用 `Get-FileHash -Algorithm SHA256` 逐项比对。
 
 跨平台汇总前，需从同一提交选择一份公共索引包及一份 SDK，配齐三个 RID 实现包，验证这组包的安装。渠道、包名归属、签名和最终发行决定见[发布记录](docs/versions/0.2.x-print-jobs.md#合并与发布记录)。
 
 ### 单独准备未签名预览包
+
+以下记录仅适用于 0.2.0-rc.1 对应源码。0.3.6 开发分支保留旧版预览脚本的固定版本，验证本版请使用上节本地演练命令。
 
 在同一提交的干净工作区，按当前平台运行下列命令。将两处 `win-x64` 一起换成 `linux-x64` 或 `osx-arm64`。工具要求和上节相同。此路径只生成本地文件，覆盖本次构建的版本，不改项目的正式版本。
 
@@ -363,7 +413,7 @@ CLI、NuGet、GitHub 归档和 npm 使用 `0.2.0-rc.1`，Python 使用 `0.2.0rc1
 
 ### 编写驱动
 
-插件项目面向 `net10.0`，设置 `PublishAot=true`，引用 `Faber.Sdk` 0.2.0 和 `SuperCli.PluginSdk` 0.2.2。实现 `IPrinterDriver` 后，在 `SuperCli.PluginServices.Configure` 中注册客户端。以下代码用 `AcmeDriver` 演示 `acme/lan` 的按设备作用域注册。
+插件项目面向 `net10.0`，设置 `PublishAot=true`，引用 `Faber.Sdk` 0.3.6 和 `SuperCli.PluginSdk` 0.2.2。实现 `IPrinterDriver` 后，在 `SuperCli.PluginServices.Configure` 中注册客户端。以下代码用 `AcmeDriver` 演示 `acme/lan` 的按设备作用域注册。
 
 ```csharp
 services.ImportService<ICurrentPrinter>();

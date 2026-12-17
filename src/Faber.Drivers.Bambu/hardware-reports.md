@@ -11,6 +11,21 @@
 
 每次查询独立采集。完整报告替换基线，增量按 AMS、槽位、挤出机和喷嘴的设备 ID 合并。仅有增量或掩码与清单冲突时会报告部分覆盖。旧打印机只上报整机喷嘴温度时，读数仍在 `printer status` 返回，不创建虚拟喷嘴。
 
+<a id="nozzle-specs"></a>
+
+## 逐头规格与 X2D 打印预检
+
+`toolheads` 的每个 `faber.nozzle` 实体附加 `bambu.nozzle` v1。按 [Studio 的逐头解析](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/DeviceCore/DevNozzleSystem.cpp#L1078-L1104) 读取 `device.nozzle.info[]` 的编号、口径及类型。独立的 `print.nozzle_diameter` 和 `print.nozzle_type` 无法证明各个喷嘴的规格，不能填补逐头缺失。
+
+- `reportedDiameterMm` 来自数值或字符串 `diameter`，`invalidDiameter` 表示上报了无法解析的值。`typeCode` 保留可识别格式的类型编码。[编码的第二位](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/DeviceCore/DevNozzleSystem.cpp#L791-L871) 对应流量档，后两位对应材质，可选口径后缀提供 `typeDiameterMm`。两种口径不同则 `conflict=true`。冲突或无效时有效口径 `diameterMm` 为空。
+- `extruderId` 按当前唯一的 `hnow` 绑定给出。打印前还要核对 [挤出机 info 第 3 位](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/slic3r/GUI/DeviceCore/DevExtruderSystem.cpp#L403-L449) 的在位证据。清单 `complete` 不保证所有字段已知。协议配置不能代替对实物的检查。
+- 以所选盘 G-code 的实际用料编号，分别查 `filament_map`（逻辑挤出机，从 1 开始）及 `filament_nozzle_map`（喷嘴组，从 0 开始）。[Studio 的切片包读取](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/libslic3r/Format/bbs_3mf.cpp#L4939-L4949) 将 XML 的 `extruder_id` 减 1。用此逻辑索引查询口径、流量和 `physical_extruder_map`。设备端按物理挤出机再找当前绑定的喷嘴。组编号不当作设备编号。切片包还须核对用料组、喷嘴记录和盘级规格。只比较实用头。
+- `job send --print` 在存储前的 ValidateAsync 与启动前的 StartCommand 两次调用 Prepare。缺失、冲突或不一致时拒绝。仅存储不调用。旧版本不核对这些规格，系列联合验收中发现了开打后才出现配置告警的情况。修复用[合成数据](../../tests/Faber.Tests/NozzlePreflightTests.cs)和[回环 CLI](../../tests/Faber.Tests/X2DSubmissionTests.cs)验证，不代表已完成真机打印。
+
+挤出机首次报告绑定、切换或失去绑定时，先清除变更涉及的喷嘴旧规格，再合入同帧新规格。无效的挤出机列表会清除所有旧规格。即使 `hnow` 先重置、热端移除标志后到，重新绑定也不能恢复旧值。若同一帧明确报告另一挤出机接手并给出在位与新规格，则保留接手后的证据，不依赖记录顺序。缺少新证据时仍拒绝启动。
+
+若所选盘包含 [`filament_maps`](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/libslic3r/Format/bbs_3mf.cpp#L9222-L9229)，按实际耗材 ID 核对对应的逻辑挤出机。Studio [只写入使用的喷嘴组](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/libslic3r/Format/bbs_3mf.cpp#L9318-L9326)，声明组和实际组必须一一对应。盘级流量按 [Studio 枚举](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/src/libslic3r/PrintConfig.hpp#L383-L390) 识别，`5` 代表 E3D High Flow，与普通 High Flow 分开核验。
+
 ## 0.1.2 离线机型表
 
 机型 ID、型号别名、子系列、三字符前缀、数字风扇映射和舱体能力取自 Bambu Studio 提交 `58a36385bf78ae1583071c22d962dd5bc1c915c7`。明确的非 FDM 配置仅用于识别机型。风扇映射和舱体能力是配置依据，实际安装、运行模式与读数仍以设备报告为准。[上游机型目录](https://github.com/bambulab/BambuStudio/tree/58a36385bf78ae1583071c22d962dd5bc1c915c7/resources/printers) · [GNU AGPL v3 上游许可](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/LICENSE)

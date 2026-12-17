@@ -6,18 +6,18 @@ using Faber.Sdk;
 
 namespace Faber.Drivers.Bambu;
 
-public sealed class BambuLanDriver : IPrinterDriver
+public sealed class BambuLanDriver : IPrinterDriver, IPrinterProbeDriver
 {
     public const string DriverKey = "bambu/lan";
     private readonly ICurrentPrinter current;
-    private readonly Func<string, string, string, string[], CancellationToken, Task<PrinterObservation>> read;
+    private readonly Func<string, string, string, string[]?, CancellationToken, Task<PrinterObservation>> read;
 
     public BambuLanDriver(ICurrentPrinter current) : this(current, BambuLanReader.ReadObservationAsync)
     {
     }
 
     internal BambuLanDriver(ICurrentPrinter current,
-        Func<string, string, string, string[], CancellationToken, Task<PrinterObservation>> read)
+        Func<string, string, string, string[]?, CancellationToken, Task<PrinterObservation>> read)
     {
         this.current = current;
         this.read = read;
@@ -38,6 +38,23 @@ public sealed class BambuLanDriver : IPrinterDriver
         if (connection.DeviceId is { } deviceId && (deviceId.Length == 0 || !deviceId.All(char.IsAsciiLetterOrDigit)))
             return new("--device-id 需要打印机序列号，仅接受英文字母和数字。", null);
         return new(null, null);
+    }
+
+    public async Task<PrinterProbe> ProbeAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var (host, deviceId, accessCode) = Bind(current, cancellationToken);
+            return new(await read(host, deviceId, accessCode, null, cancellationToken), null);
+        }
+        catch (MqttRequestException ex)
+        {
+            return new(null, ex.Failure);
+        }
+        catch (Exception ex) when (ex is IOException or TimeoutException)
+        {
+            return new(null, ProbeFailure.Transport);
+        }
     }
 
     public Task<PrinterObservation> ReadAsync(PrinterReadRequest request, CancellationToken cancellationToken)

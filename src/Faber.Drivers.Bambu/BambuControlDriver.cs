@@ -46,7 +46,7 @@ internal sealed class BambuControlDriver : IPrinterControlDriver
             var options = BambuLanReader.CreateOptions(printer.Host, printer.DeviceId, printer.AccessCode, port, trustedRoots);
             session.Listen(client);
             if (await BambuLanReader.TryRequestReportAsync(client, options, printer.DeviceId, deadline.Token) is { } error)
-                return new("notSent", "transport", $"驱动未发送。{error}");
+                return new("notSent", "transport", $"驱动未发送。{error.Message}");
         }
         catch (Exception)
         {

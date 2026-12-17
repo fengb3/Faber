@@ -23,6 +23,7 @@ CLI_NOTICES = PROJECT_NOTICES + (
     "licenses/BambuStudio-AGPL-3.0.txt", "licenses/SuperCli-MIT.txt",
 )
 RUNTIME_NOTICES = ("licenses/dotnet/LICENSE.TXT", "licenses/dotnet/THIRD-PARTY-NOTICES.TXT",
+                   "licenses/aspnetcore/LICENSE.txt", "licenses/aspnetcore/THIRD-PARTY-NOTICES.TXT",
                    "licenses/Microsoft.Extensions/THIRD-PARTY-NOTICES.TXT")
 
 
@@ -92,12 +93,42 @@ def current_rid():
     return f"{system}-{arch}"
 
 
+def mac_counters(stage):
+    # Point samples only. A child exit code alone cannot identify memory pressure.
+    fields = []
+    try:
+        fields.append(f"disk_free_bytes={shutil.disk_usage(ROOT).free}")
+        stats = subprocess.run(["/usr/bin/vm_stat"], check=True, capture_output=True, text=True, timeout=2)
+        for line in stats.stdout.splitlines():
+            name, _, value = line.partition(":")
+            count = value.strip().removesuffix(".")
+            if name in ("Pages free", "Pages active", "Pages occupied by compressor", "Swapouts") and count.isdecimal():
+                fields.append(f"{name}={count}")
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        fields.append("unavailable")
+    print(f"Fixture source {stage}: {', '.join(fields)}", flush=True)
+
+
+def fixture_source(rid):
+    if rid == "osx-arm64":
+        mac_counters("before")
+    started = time.monotonic()
+    try:
+        result = subprocess.check_output(["dotnet", "nuget", "locals", "global-packages", "--list",
+                                          "--force-english-output"], cwd=ROOT, text=True)
+    except subprocess.CalledProcessError as error:
+        print(f"Fixture source query exit={error.returncode} after {time.monotonic() - started:.3f}s", flush=True)
+        if rid == "osx-arm64":
+            mac_counters("failed")
+        raise
+    print(f"Fixture source query exit=0 after {time.monotonic() - started:.3f}s", flush=True)
+    return Path(result.split("global-packages: ", 1)[1].strip()).resolve()
+
+
 def publish_test_drivers(rid, feed, version, temp):
     # Only the SDK under test comes from the release feed. The native host and both
     # official drivers restored the fixture's upstream dependencies on this machine.
-    result = subprocess.check_output(["dotnet", "nuget", "locals", "global-packages", "--list",
-                                      "--force-english-output"], cwd=ROOT, text=True)
-    global_packages = Path(result.split("global-packages: ", 1)[1].strip()).resolve()
+    global_packages = fixture_source(rid)
     config = ET.Element("configuration")
     sources = ET.SubElement(config, "packageSources")
     ET.SubElement(sources, "clear")

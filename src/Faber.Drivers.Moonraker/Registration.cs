@@ -11,6 +11,7 @@ internal static partial class PluginServices
         services.ImportService<ICurrentPrinter>();
         services.ImportService<IPrinterCommandHost>();
         services.AddScoped<MoonrakerDriver>();
+        services.ExportScoped<IPrinterProbeDriver>(sp => sp.GetRequiredService<MoonrakerDriver>(), key: MoonrakerDriver.DriverKey);
         services.ExportScoped<IPrinterDriver>(sp => sp.GetRequiredService<MoonrakerDriver>(), key: MoonrakerDriver.DriverKey);
     }
 }

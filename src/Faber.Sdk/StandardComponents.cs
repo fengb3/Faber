@@ -12,6 +12,8 @@ public static class FaberComponents
 {
     /// <summary>Whole-printer status on the root entity.</summary>
     public static readonly ComponentDefinition<PrintStatus> PrintStatus = new("faber.print-status", 1, ComponentJson.Default.PrintStatus);
+    /// <summary>Ordered source observations within a single probe.</summary>
+    public static readonly ComponentDefinition<ProbeAlerts> Alerts = new("faber.alerts", 1, ComponentJson.Default.ProbeAlerts);
     /// <summary>A camera including its current access conditions.</summary>
     public static readonly ComponentDefinition<PrinterCamera> Camera = new("faber.camera", 1, ComponentJson.Default.PrinterCamera);
     /// <summary>Writable properties and one-shot actions on this entity.</summary>
@@ -69,10 +71,52 @@ public sealed record PrintStatus(
     string? State, string? JobName, int? ProgressPercent, int? Layer, int? TotalLayers,
     int? RemainingMinutes, double? NozzleCelsius, double? BedCelsius,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DeviceTaskId = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Active = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Active = null)
+{
+    /// <summary>Optional job facts for this observation. Omit when unsupported.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JobDetails? Job { get; init; }
+}
+
+/// <summary>Driver-normalized phase, project, and terminal evidence. See SDK README for allowed values.</summary>
+public sealed record JobDetails(string Phase, int? Plate, int[]? SkippedObjectIds, int? ErrorCode, string? EndEvidence)
+{
+    /// <summary>Unverified terminal deltas keyed by project. Never publish as results.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JobEndHint[]? EndHints { get; init; }
+
+    /// <summary>Full-report evidence before considering hints. Only resolve with a verified plate.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? EndEvidenceWithoutHints { get; init; }
+
+    /// <summary>Optional correlation constraints, independent of the current display fields.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JobConstraints? Constraints { get; init; }
+}
+
+/// <summary>Only normalized job identity and reason. ProjectKey must never contain a path.</summary>
+public sealed record JobEndHint(string DeviceTaskId, int? Plate, string? Title, string? ProjectKey, string Evidence, int? ErrorCode);
+
+/// <summary>Verified project constraints and discontinuities within one observation. Never include a file path.</summary>
+public sealed record JobConstraints(string? Title, int? Plate, string? ProjectKey, bool Interrupted, bool NumberGap)
+{
+    /// <summary>An explicit idle report preceded this sample in the same observation.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AfterIdle { get; init; }
+}
+
+/// <summary>Supported sources and their readings, in arrival order. Omission in a delta means unchanged.</summary>
+public sealed record ProbeAlerts(string[] Sources, AlertReport[] Reports);
+
+/// <summary>Only complete reports can confirm the absence of a code.</summary>
+public sealed record AlertReport(string Source, DateTimeOffset ObservedAt, bool Complete, AlertCode[] Active);
+
+/// <summary>Raw alert identity within one source.</summary>
+public sealed record AlertCode(long Code, uint? Attr = null);
 
 /// <summary>Source-generated JSON metadata for the standard v1 component payloads.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(ProbeAlerts))]
 [JsonSerializable(typeof(Marker))]
 [JsonSerializable(typeof(PrinterCamera))]
 [JsonSerializable(typeof(PrinterControls))]

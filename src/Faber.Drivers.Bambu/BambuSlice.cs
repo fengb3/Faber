@@ -8,7 +8,7 @@ using Faber.Sdk;
 namespace Faber.Drivers.Bambu;
 
 internal sealed record SliceFilament(int Id, string? Material, string? Color);
-internal sealed record BambuSlice(int Plate, SliceFilament[] Filaments)
+internal sealed partial record BambuSlice(int Plate, SliceFilament[] Filaments)
 {
     internal static BambuSlice Read(StorageRequest request, int? selected)
     {
@@ -39,17 +39,16 @@ internal sealed record BambuSlice(int Plate, SliceFilament[] Filaments)
         {
             // Bambu Studio CLI can leave the plate model blank. Require both project and selected G-code to identify X2D.
             CheckProjectModel(zip);
-            using var data = member.Open();
-            CheckFilaments(materials, ReadGcode(data).Filaments);
         }
         else
         {
-            using var reader = new StreamReader(member.Open());
-            RequireToolpath(reader);
             CheckModel(model);
         }
 
-        return new(id, materials);
+        using var data = member.Open();
+        var selectedCode = ReadGcode(data, plate, string.IsNullOrWhiteSpace(model) ? null : materials);
+        CheckFilaments(materials, selectedCode.Filaments);
+        return selectedCode with { Plate = id, Filaments = materials };
     }
 
     private static void CheckFilaments(SliceFilament[] declared, SliceFilament[] used)
@@ -114,7 +113,9 @@ internal sealed record BambuSlice(int Plate, SliceFilament[] Filaments)
             throw new InvalidOperationException("无法确认切片的目标机型为 X2D。");
     }
 
-    internal static BambuSlice ReadGcode(Stream input)
+    internal static BambuSlice ReadGcode(Stream input) => ReadGcode(input, null, null);
+
+    private static BambuSlice ReadGcode(Stream input, XElement? plate, SliceFilament[]? declared)
     {
         using var reader = new StreamReader(input, leaveOpen: true);
         Dictionary<string, string> fields = new(StringComparer.Ordinal);
@@ -123,6 +124,8 @@ internal sealed record BambuSlice(int Plate, SliceFilament[] Filaments)
         bool complete = false;
         while (reader.ReadLine() is { } line)
         {
+            // Legacy packages can be inspected, but cannot establish a safe nozzle mapping.
+            if (declared is not null && IsToolpath(line)) return new(1, declared);
             if (line == "; CONFIG_BLOCK_END") { complete = config; break; }
             if (line == "; HEADER_BLOCK_START") header = true;
             else if (line == "; HEADER_BLOCK_END") header = false;
@@ -132,29 +135,37 @@ internal sealed record BambuSlice(int Plate, SliceFilament[] Filaments)
             else if (config && line.StartsWith("; ", StringComparison.Ordinal))
                 AddConfig(fields, line);
         }
-        if (!complete || !fields.TryGetValue("ids", out var used)) throw new InvalidOperationException("裸 G-code 缺少可核实的切片耗材编号。");
+        if (!complete) throw new InvalidOperationException("缺少完整的切片配置块。");
         RequireToolpath(reader);
+        return FromFields(fields, plate);
+    }
+
+    private static BambuSlice FromFields(Dictionary<string, string> fields, XElement? plate)
+    {
+        if (!fields.TryGetValue("ids", out var used)) throw new InvalidOperationException("G-code 缺少可核实的切片耗材编号。");
         CheckModel(fields.GetValueOrDefault("printer_model"));
         var types = FieldList(fields, "filament_type");
         var colors = FieldList(fields, "filament_colour");
-        return new(1, used.Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries)
-            .Select(ParseId).Select(id => new SliceFilament(id, types.ElementAtOrDefault(id - 1), colors.ElementAtOrDefault(id - 1))).ToArray());
+        var filaments = used.Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries)
+            .Select(ParseId).Select(id => new SliceFilament(id, types.ElementAtOrDefault(id - 1), colors.ElementAtOrDefault(id - 1))).ToArray();
+        return new(1, filaments) { Nozzles = ReadNozzles(fields, filaments, plate) };
     }
 
     private static void RequireToolpath(StreamReader reader)
     {
         while (reader.ReadLine() is { } line)
-        {
-            var instruction = line.AsSpan();
-            int comment = instruction.IndexOf(';');
-            if (comment >= 0) instruction = instruction[..comment];
-            instruction = instruction.Trim();
-            bool move = instruction.StartsWith("G1 ", StringComparison.Ordinal) || instruction.StartsWith("G2 ", StringComparison.Ordinal)
-                || instruction.StartsWith("G3 ", StringComparison.Ordinal);
-            if (move && instruction.Contains(" E", StringComparison.Ordinal)
-                && (instruction.Contains(" X", StringComparison.Ordinal) || instruction.Contains(" Y", StringComparison.Ordinal))) return;
-        }
+            if (IsToolpath(line)) return;
         throw new InvalidOperationException("所选盘没有可核实的切片打印路径。");
+    }
+
+    private static bool IsToolpath(ReadOnlySpan<char> line)
+    {
+        int comment = line.IndexOf(';');
+        var instruction = (comment < 0 ? line : line[..comment]).Trim();
+        bool move = instruction.StartsWith("G1 ", StringComparison.Ordinal) || instruction.StartsWith("G2 ", StringComparison.Ordinal)
+            || instruction.StartsWith("G3 ", StringComparison.Ordinal);
+        return move && instruction.Contains(" E", StringComparison.Ordinal)
+            && (instruction.Contains(" X", StringComparison.Ordinal) || instruction.Contains(" Y", StringComparison.Ordinal));
     }
 
     private static void AddConfig(Dictionary<string, string> fields, string line)
@@ -162,7 +173,9 @@ internal sealed record BambuSlice(int Plate, SliceFilament[] Filaments)
         int equals = line.IndexOf(" = ", StringComparison.Ordinal);
         if (equals < 2) return;
         var key = line[2..equals];
-        if (key is "printer_model" or "filament_type" or "filament_colour") fields.Add(key, line[(equals + 3)..].Trim());
+        if (key is not ("printer_model" or "filament_type" or "filament_colour" or "nozzle_diameter" or "nozzle_volume_type"
+            or "physical_extruder_map" or "filament_map" or "filament_nozzle_map" or "extruder_nozzle_diameter" or "extruder_nozzle_volume_type")) return;
+        if (!fields.TryAdd(key, line[(equals + 3)..].Trim())) throw new InvalidOperationException("切片配置字段重复，无法核实。");
     }
 
     private static string[] FieldList(Dictionary<string, string> fields, string key) =>

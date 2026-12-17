@@ -158,27 +158,18 @@ public sealed class BambuControlDriverTests
     [Theory]
     [InlineData("match", "on", true)]
     [InlineData("expiry", "flashing", false)]
-    [InlineData("disconnect", "flashing", false)]
-    [InlineData("cancel", "flashing", false)]
     public async Task A_stale_first_readback_uses_the_latest_delta_without_republishing(string scenario, string mode, bool matches)
     {
         await using var broker = await BrokerPrinter.StartInterruptibleAsync(DeviceId, AccessCode);
         using var deadline = new CancellationTokenSource(Limit);
         var token = deadline.Token;
-        using var caller = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var operation = Driver(broker).ExecuteAsync(Light, caller.Token);
+        var operation = Driver(broker).ExecuteAsync(Light, token);
         var id = await WaitForControlAsync(broker, operation, "system", "ledctrl", token);
         await broker.ReportAsync($$$"""{"system":{"command":"ledctrl","sequence_id":"{{{id}}}","result":"success"}}""", token);
         AssertPushAll(await broker.ThirdRequest.Task.WaitAsync(token));
         await broker.ReportAsync(Idle, token);
         await Task.Delay(TimeSpan.FromMilliseconds(150), token);
         await broker.ReportAsync($$$"""{"print":{"msg":1,"lights_report":[{"node":"chamber_light","mode":"{{{mode}}}"}]}}""", token);
-        if (scenario is "disconnect" or "cancel")
-            await Task.Delay(TimeSpan.FromMilliseconds(150), token);
-        if (scenario == "disconnect")
-            await broker.StopAsync();
-        else if (scenario == "cancel")
-            await caller.CancelAsync();
         var result = await operation.WaitAsync(TimeSpan.FromSeconds(scenario == "expiry" ? 3 : 1), token);
 
         Assert.Equal("accepted", result.Outcome);
@@ -186,6 +177,61 @@ public sealed class BambuControlDriverTests
         Assert.Equal(matches, result.Readback?.Matches);
         Assert.Equal(1, broker.ConnectCount);
         Assert.Equal(3, broker.RequestCount);
+    }
+
+    [Theory]
+    [InlineData("disconnect", false, "off")]
+    [InlineData("disconnect", true, "flashing")]
+    [InlineData("cancel", false, "off")]
+    [InlineData("cancel", true, "flashing")]
+    public async Task Interrupted_readback_keeps_the_last_processed_report_without_republishing(
+        string interruption, bool sendDelta, string expected)
+    {
+        const string delta = """{"print":{"msg":1,"lights_report":[{"node":"chamber_light","mode":"flashing"}]}}""";
+        await using var broker = await BrokerPrinter.StartInterruptibleAsync(DeviceId, AccessCode);
+        using var deadline = new CancellationTokenSource(Limit);
+        var token = deadline.Token;
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(token);
+        using var client = new MqttClientFactory().CreateMqttClient();
+        var session = new BambuControlSession(DeviceId, AccessCode);
+        session.Listen(client);
+        var options = BambuLanReader.CreateOptions("127.0.0.1", DeviceId, AccessCode, broker.Port, [broker.Root]);
+        await BambuLanReader.RequestReportAsync(client, options, DeviceId, token);
+        var operation = SendWhenReadyAsync();
+        var id = await WaitForControlAsync(broker, operation, "system", "ledctrl", token);
+        await broker.ReportAsync($$$"""{"system":{"command":"ledctrl","sequence_id":"{{{id}}}","result":"success"}}""", token);
+        AssertPushAll(await broker.ThirdRequest.Task.WaitAsync(token));
+
+        // MQTTnet invokes this handler after the session's synchronous report handler.
+        var processed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.ApplicationMessageReceivedAsync += args =>
+        {
+            if (args.ApplicationMessage.ConvertPayloadToString() == (sendDelta ? delta : Idle))
+                processed.TrySetResult();
+            return Task.CompletedTask;
+        };
+        await broker.ReportAsync(Idle, token);
+        if (sendDelta)
+            await broker.ReportAsync(delta, token);
+        await processed.Task.WaitAsync(token);
+        Assert.False(operation.IsCompleted);
+        if (interruption == "disconnect")
+            await broker.StopAsync();
+        else
+            await caller.CancelAsync();
+
+        var result = await operation.WaitAsync(TimeSpan.FromSeconds(1), token);
+        Assert.Equal("accepted", result.Outcome);
+        Assert.Equal(expected, result.Readback?.Actual);
+        Assert.False(result.Readback?.Matches);
+        Assert.Equal(1, broker.ConnectCount);
+        Assert.Equal(3, broker.RequestCount);
+
+        async Task<PrinterControlResult> SendWhenReadyAsync()
+        {
+            await session.Ready.WaitAsync(token);
+            return await session.SendAsync(client, Light, caller.Token);
+        }
     }
 
     [Fact]

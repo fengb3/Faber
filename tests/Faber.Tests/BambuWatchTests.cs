@@ -251,15 +251,44 @@ public sealed class BambuWatchTests
     private static BambuTemperature Reading(PrinterObservation observation, string id) =>
         JsonSerializer.Deserialize(Payload(observation, "bambu.temperature", id), BambuTemperatureJson.Default.BambuTemperature);
 
+    [Fact]
+    public async Task X2D_watch_reports_path_changes_without_using_fallback_names_for_identity()
+    {
+        const string serial = "20P000000000001";
+        await using var broker = await BrokerPrinter.StartAsync(serial, AccessCode);
+        using var timeout = new CancellationTokenSource(Limit);
+        var token = timeout.Token;
+        await using var watch = new BambuWatch(new Current(serial), broker.Port, [broker.Root]);
+        var first = watch.NextAsync(token);
+        await broker.Request.Task.WaitAsync(token);
+        await broker.ReportAsync("""
+            {"print":{"msg":0,"task_id":71,"gcode_state":"RUNNING","plate_idx":1,"subtask_name":"pair","gcode_file":"plate_1.gcode"}}
+            """, token);
+        var original = Status(await first);
+        Assert.NotNull(original.Job?.Constraints?.ProjectKey);
+        await broker.ReportAsync("""{"print":{"msg":1,"gcode_file":"private/next.gcode"}}""", token);
+        var next = Status(await watch.NextAsync(token));
+        Assert.Equal("pair", next.JobName);
+        Assert.NotNull(next.Job?.Constraints?.ProjectKey);
+        Assert.NotEqual(original.Job.Constraints.ProjectKey, next.Job.Constraints.ProjectKey, StringComparer.Ordinal);
+        await broker.ReportAsync("""{"print":{"msg":1,"task_id":72,"subtask_name":null}}""", token);
+        var replaced = Status(await watch.NextAsync(token));
+        Assert.Equal("private/next.gcode", replaced.JobName);
+        Assert.NotNull(replaced.Job?.Constraints);
+        Assert.Null(replaced.Job.Constraints.Title);
+        Assert.Null(replaced.Job.Constraints.ProjectKey);
+        Assert.Null(replaced.Job.Constraints.Plate);
+    }
+
     private static PrintStatus Status(PrinterObservation observation) =>
         JsonSerializer.Deserialize(Payload(observation, "faber.print-status"), ComponentJson.Default.PrintStatus)!;
 
-    private sealed class Current : ICurrentPrinter
+    private sealed class Current(string serial = DeviceId) : ICurrentPrinter
     {
         public PrinterTarget GetTarget(string expectedDriverKey)
         {
             Assert.Equal(BambuLanDriver.DriverKey, expectedDriverKey);
-            return new("bench", new("127.0.0.1", DeviceId));
+            return new("bench", new("127.0.0.1", serial));
         }
 
         public string ReadCredential(string expectedDriverKey)

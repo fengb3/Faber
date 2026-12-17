@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -9,6 +10,11 @@ using MQTTnet.Exceptions;
 using MQTTnet.Formatter;
 
 namespace Faber.Drivers.Bambu;
+
+internal sealed class MqttRequestException(ProbeFailure failure, string message) : IOException(message)
+{
+    internal ProbeFailure Failure { get; } = failure;
+}
 
 internal static class BambuLanReader
 {
@@ -61,15 +67,16 @@ internal static class BambuLanReader
         !message.Retain && message.Topic == $"device/{deviceId}/report";
 
     internal static Task<PrinterObservation> ReadObservationAsync(
-        string host, string deviceId, string accessCode, string[] sections, CancellationToken cancellationToken) =>
+        string host, string deviceId, string accessCode, string[]? sections, CancellationToken cancellationToken) =>
         ReadObservationAsync(host, deviceId, accessCode, 8883, TrustedRoots, sections, cancellationToken);
 
     // An injected client retains the read handlers. Use it for one read and dispose it in the caller.
     internal static Task<PrinterObservation> ReadObservationAsync(
         string host, string deviceId, string accessCode, int port, X509Certificate2Collection trustedRoots,
-        string[] sections, CancellationToken cancellationToken, TimeSpan? timeout = null, IMqttClient? mqttClient = null) =>
+        string[]? sections, CancellationToken cancellationToken, TimeSpan? timeout = null, IMqttClient? mqttClient = null) =>
         ReadAsync(host, deviceId, accessCode, port, trustedRoots, timeout,
-            sections, reports => reports.Observe(sections), cancellationToken, mqttClient);
+            sections ?? ["status"], reports => sections is null ? reports.ObserveProbe() : reports.Observe(sections),
+            cancellationToken, mqttClient);
 
     internal static Task<PrinterSnapshot> ReadAsync(
         string host, string deviceId, string accessCode, int port, X509Certificate2Collection trustedRoots,
@@ -99,7 +106,7 @@ internal static class BambuLanReader
         {
             throw new OperationCanceledException(cancellationToken);
         }
-        catch (Exception) when (deadline.IsCancellationRequested)
+        catch (Exception ex) when (deadline.IsCancellationRequested && ex is not MqttRequestException)
         {
             throw new TimeoutException("等待打印机状态超时。请核对设备地址、序列号和网络连接。");
         }
@@ -109,19 +116,27 @@ internal static class BambuLanReader
         IMqttClient client, MqttClientOptions options, string deviceId, string[] sections, Func<BambuReports, T> project,
         CancellationToken deadline, CancellationToken cancellationToken) where T : class
     {
-        bool requireState = sections.Contains("status", StringComparer.Ordinal);
+        long started = Stopwatch.GetTimestamp();
+        bool requireStatus = sections.Contains("status", StringComparer.Ordinal);
+        var invalid = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Action? signalInvalid = requireStatus ? () => invalid.TrySetResult() : null;
         bool allowCameraOnly = sections.All(section => section == "cameras");
-        var reports = new BambuReports(deviceId);
+        var reports = new BambuReports(deviceId) { IncludeJob = requireStatus };
         var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var fullReport = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         T? latest = null;
+        bool hasState = false;
         client.ApplicationMessageReceivedAsync += message =>
         {
             if (!IsReport(message.ApplicationMessage, deviceId))
                 return Task.CompletedTask;
 
-            if (!reports.Merge(message.ApplicationMessage.Payload, DateTimeOffset.UtcNow, allowCameraOnly)
-                || reports.Latest is not { } snapshot || (requireState && snapshot.State is null))
+            long previousFull = reports.FullRevision;
+            if (!reports.Merge(message.ApplicationMessage.Payload, DateTimeOffset.UtcNow, allowCameraOnly, invalidStatus: signalInvalid)
+                || reports.Latest is not { } snapshot)
+                return Task.CompletedTask;
+
+            if (requireStatus && !UsableStatus(snapshot, hasState))
                 return Task.CompletedTask;
 
             // Store an immutable result. A later, incomplete pushall can replace
@@ -129,8 +144,9 @@ internal static class BambuLanReader
             try
             {
                 Volatile.Write(ref latest, project(reports));
+                hasState = snapshot.State is not null;
                 received.TrySetResult();
-                if (reports.HasFullReport)
+                if (CompletesBaseline(reports, requireStatus, previousFull))
                     fullReport.TrySetResult();
             }
             catch (Exception ex)
@@ -147,8 +163,9 @@ internal static class BambuLanReader
             return Task.CompletedTask;
         };
 
-        await RequestReportAsync(client, options, deviceId, deadline);
-        await received.Task.WaitAsync(deadline);
+        if (await TryRequestReportAsync(client, options, deviceId, deadline) is { } failure)
+            throw failure;
+        await WaitForReportAsync(received.Task, invalid.Task, started, deadline, cancellationToken);
         if (Volatile.Read(ref latest) is null)
             throw new IOException("读取状态时打印机断开了连接。");
 
@@ -157,15 +174,45 @@ internal static class BambuLanReader
         return Volatile.Read(ref latest)!;
     }
 
+    // A partial result can improve on another partial result, but cannot replace a known state.
+    private static bool UsableStatus(PrinterSnapshot snapshot, bool hasState) =>
+        snapshot.State is not null || (!hasState && BambuReports.HasPartialStatus(snapshot));
+
+    // An earlier unusable pushall must not make a later status delta finish the wait.
+    private static bool CompletesBaseline(BambuReports reports, bool requireStatus, long previousFull) =>
+        requireStatus ? reports.FullRevision != previousFull : reports.HasFullReport;
+
+    private static async Task WaitForReportAsync(Task received, Task invalid, long started,
+        CancellationToken deadline, CancellationToken cancellationToken)
+    {
+        // Silence uses the full transport timeout. After malformed data, leave room for a
+        // valid replacement but classify the round before the service cancels it at 19 s.
+        if (await Task.WhenAny(received, invalid).WaitAsync(deadline) == received)
+        {
+            await received;
+            return;
+        }
+
+        var remaining = TimeSpan.FromSeconds(14) - Stopwatch.GetElapsedTime(started);
+        try
+        {
+            await received.WaitAsync(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, deadline);
+        }
+        catch (Exception ex) when (ex is TimeoutException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+            throw new MqttRequestException(ProbeFailure.Protocol, "打印机没有返回有效的状态报告。");
+        }
+    }
+
     internal static async Task RequestReportAsync(
         IMqttClient client, MqttClientOptions options, string deviceId, CancellationToken cancellationToken)
     {
         if (await TryRequestReportAsync(client, options, deviceId, cancellationToken) is { } error)
-            throw new IOException(error);
+            throw new IOException(error.Message);
     }
 
     // Only return local diagnostics. Callers must never print MQTT or TLS exception text.
-    internal static async Task<string?> TryRequestReportAsync(
+    internal static async Task<MqttRequestException?> TryRequestReportAsync(
         IMqttClient client, MqttClientOptions options, string deviceId, CancellationToken cancellationToken)
     {
         try
@@ -174,27 +221,31 @@ internal static class BambuLanReader
         }
         catch (Exception ex) when (ex.GetBaseException() is AuthenticationException || ex is AuthenticationException)
         {
-            return "打印机 TLS 证书验证失败。请核对设备序列号、证书和系统时间。";
+            return new(ProbeFailure.Certificate, "打印机 TLS 证书验证失败。请核对设备序列号、证书和系统时间。");
         }
-        catch (Exception ex) when (ex is MqttCommunicationException or MqttProtocolViolationException or SocketException)
+        catch (MqttProtocolViolationException)
         {
-            return "无法通过局域网读取打印机状态。请检查设备地址与 MQTT 连接。";
+            return new(ProbeFailure.Protocol, "打印机 MQTT 响应无效。");
+        }
+        catch (Exception ex) when (ex is MqttCommunicationException or SocketException)
+        {
+            return new(ProbeFailure.Transport, "无法通过局域网读取打印机状态。请检查设备地址与 MQTT 连接。");
         }
     }
 
-    private static async Task<string?> ConnectAndRequestAsync(
+    private static async Task<MqttRequestException?> ConnectAndRequestAsync(
         IMqttClient client, MqttClientOptions options, string deviceId, CancellationToken cancellationToken)
     {
         var connection = await client.ConnectAsync(options, cancellationToken);
         if (connection.ResultCode is MqttClientConnectResultCode.BadUserNameOrPassword or MqttClientConnectResultCode.NotAuthorized)
-            return "打印机拒绝登录。请核对机身显示的局域网访问码。";
+            return new(ProbeFailure.Authentication, "打印机拒绝登录。请核对机身显示的局域网访问码。");
         if (connection.ResultCode != MqttClientConnectResultCode.Success)
-            return "打印机拒绝了 MQTT 连接。请检查设备的局域网设置。";
+            return new(ProbeFailure.Transport, "打印机拒绝了 MQTT 连接。请检查设备的局域网设置。");
 
         var subscription = new MqttClientSubscribeOptionsBuilder().WithTopicFilter($"device/{deviceId}/report").Build();
         var acknowledgement = await client.SubscribeAsync(subscription, cancellationToken);
         if (acknowledgement.Items.Count != 1 || acknowledgement.Items.First().ResultCode != MqttClientSubscribeResultCode.GrantedQoS0)
-            return "打印机拒绝了状态订阅。请核对设备序列号与局域网权限。";
+            return new(ProbeFailure.Permission, "打印机拒绝了状态订阅。请核对设备序列号与局域网权限。");
 
         await RequestFullReportAsync(client, deviceId, cancellationToken);
         return null;

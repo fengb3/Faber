@@ -18,7 +18,9 @@ try
     var builder = CliApplication.CreateBuilder();
     if (Console.IsOutputRedirected)
         builder.Services.AddSingleton<Func<TextWriter>>(WatchOutput.Open);
-    builder.Services.AddSingleton(DriverCatalog.Load(builder));
+    // Local service administration must remain available even if a plugin has since broken.
+    bool management = args is ["serve", "status" or "stop" or "clients" or "revoke" or "pair" or "restart", ..];
+    builder.Services.AddSingleton(management ? new DriverCatalog(new HashSet<string>(StringComparer.Ordinal)) : DriverCatalog.Load(builder));
     builder.Services.AddScoped(sp => new PrinterRegistry(sp.GetRequiredService<PrinterDrivers>()));
     var app = PrinterApplication.Build(builder);
     int exitCode = 1;

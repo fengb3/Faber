@@ -6,7 +6,7 @@ namespace Faber;
 
 internal static class CameraFrameValidation
 {
-    private const int MaxSize = 8 * 1024 * 1024;
+    internal const int MaxSize = 8 * 1024 * 1024;
     private const int MaxEncodedLength = ((MaxSize + 2) / 3) * 4;
 
     internal static byte[] Decode(CameraStreamFrame frame, string? expectedId, bool first)
@@ -111,7 +111,7 @@ internal static class CameraFrameValidation
             throw InvalidFrame();
     }
 
-    private static ReadOnlySpan<byte> ReadNal(ref ReadOnlySpan<byte> data)
+    internal static ReadOnlySpan<byte> ReadNal(ref ReadOnlySpan<byte> data)
     {
         // Leading and trailing zero bytes may surround a three- or four-byte start code.
         int one = data.IndexOfAnyExcept((byte)0);

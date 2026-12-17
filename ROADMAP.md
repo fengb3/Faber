@@ -50,35 +50,35 @@
 
 ## 0.3.x · 常驻服务与打印机状态同步
 
-[#13](https://github.com/fengb3/Faber/pull/13) 已合并本系列和 [0.4.x](#v04) 的规划，两个系列各七个小版本均待开发和验收。配对客户端随时查询打印机状态。每次订阅先收到当前快照，随后按主题接收变化，重连从最新快照开始。[系列规划与验收](docs/versions/0.3.x-serve.md) · [API 提案](docs/proposals/serve-api.md)
+[#13](https://github.com/fengb3/Faber/pull/13) 已合并本系列和 [0.4.x](#v04) 的规划。0.3.0 实现单次查询。0.3.1 支持按主题订阅。0.3.2 持续监看所有登记设备，恢复连接后发送新快照。0.3.3 同步任务，0.3.4 同步告警，0.3.5 同步部件。0.3.6 开发版提供授权媒体。系列尚未发布，仍待实机验收。[系列规划与验收](docs/versions/0.3.x-serve.md) · [HTTP API 与后续提案](docs/proposals/serve-api.md)
 
 ### 0.3.0 · 常驻服务与只读 HTTP API
 
-管理 `faber serve` 的运行和客户端授权，查询登记列表、设备资料和当前状态。[服务命令与验收](docs/versions/0.3.x-serve.md#v030)
+已实现，未发布，待跨平台与 X2D 局域网验收。管理 `faber serve` 的运行和客户端授权，查询登记列表、设备资料和当前状态。[服务命令与验收](docs/versions/0.3.x-serve.md#v030)
 
 ### 0.3.1 · WebSocket 状态同步
 
-按设备和主题订阅，支持多个客户端共享采集。首先接入打印进度。[快照与增量更新](docs/versions/0.3.x-serve.md#v031)
+开发版已实现，未发布，待 [X2D 双端验收](docs/versions/x2d-serve-acceptance.md#v031)。按设备订阅打印进度，同机多端共享采集。[快照与增量更新](docs/versions/0.3.x-serve.md#v031)
 
 ### 0.3.2 · 打印机连接管理
 
-持续监看所有已登记的打印机，区分未配置、重连中、离线和连接异常。[状态与恢复条件](docs/versions/0.3.x-serve.md#v032)
+开发版已实现，未发布，待 [X2D 断线恢复验收](docs/versions/x2d-serve-acceptance.md#v032)。可查询或订阅全部登记设备的连接状态，失联后清除过期进度。[状态与恢复条件](docs/versions/0.3.x-serve.md#v032)
 
 ### 0.3.3 · 打印任务状态
 
-跟踪任务阶段、已跳打印件和结束结果，核实 X2D 正常完成、失败与主动终止。[任务判定与验收](docs/versions/0.3.x-serve.md#v033)
+开发版已实现，未发布，待 [X2D 任务验收](docs/versions/x2d-serve-acceptance.md#v033)。按同一任务的报告同步阶段、已跳打印件和结束结果。[任务判定与验收](docs/versions/0.3.x-serve.md#v033)
 
 ### 0.3.4 · 告警状态
 
-提供当前告警清单，核实 X2D 告警发生、解除以及重连后的变化。[告警识别与验收](docs/versions/0.3.x-serve.md#v034)
+开发版已同步当前告警清单，X2D 告警发生、解除与重连变化待验。[告警识别与验收](docs/versions/0.3.x-serve.md#v034)
 
 ### 0.3.5 · 部件状态同步
 
-按主题同步温度、风扇、灯光、料槽和镜头状态。[部件范围与验收](docs/versions/0.3.x-serve.md#v035)
+开发版已按主题同步温度、风扇、灯光、料槽和镜头状态，X2D 待验。[部件范围与验收](docs/versions/0.3.x-serve.md#v035)
 
 ### 0.3.6 · 相机服务
 
-向授权客户端提供截图和实时视频 URL，支持同一镜头共享取流与断流恢复。[媒体访问与验收](docs/versions/0.3.x-serve.md#v036)
+开发版已提供授权截图和实时视频 URL，支持同一镜头共享实况与断流恢复，X2D 待验。[媒体访问与验收](docs/versions/0.3.x-serve.md#v036)
 
 <a id="v04"></a>
 

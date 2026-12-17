@@ -71,7 +71,7 @@ internal sealed class BambuWatch : IPrinterWatchDriver, IDisposable, IAsyncDispo
 
     private void Listen(string deviceId)
     {
-        var reports = new BambuReports(deviceId);
+        var reports = new BambuReports(deviceId) { Watching = true };
         client.ApplicationMessageReceivedAsync += message =>
         {
             try
@@ -79,7 +79,7 @@ internal sealed class BambuWatch : IPrinterWatchDriver, IDisposable, IAsyncDispo
                 var report = message.ApplicationMessage;
                 if (BambuLanReader.IsReport(report, deviceId) && reports.Merge(report.Payload, DateTimeOffset.UtcNow)
                     && reports.Latest is { } status)
-                    Publish(reports.Observe(Sections), status);
+                    Publish(reports.Observe(Sections), status, reports.WatchJob);
             }
             catch (Exception)
             {
@@ -94,9 +94,9 @@ internal sealed class BambuWatch : IPrinterWatchDriver, IDisposable, IAsyncDispo
         };
     }
 
-    private void Publish(PrinterObservation observation, PrinterSnapshot status)
+    private void Publish(PrinterObservation observation, PrinterSnapshot status, JobDetails? job)
     {
-        var state = new WatchState(observation, status);
+        var state = new WatchState(observation, status, job);
         if (previous is null ? !state.HasReading : state.Matches(previous))
             return;
 
@@ -122,13 +122,15 @@ internal sealed class BambuWatch : IPrinterWatchDriver, IDisposable, IAsyncDispo
     {
         private static readonly PrinterSnapshot Empty = new(null, null, null, null, null, null, null, null, default);
         private readonly PrinterSnapshot status;
+        private readonly JobDetails? job;
         private readonly SectionResult[] sections;
         private readonly HashSet<(string Id, BambuTemperature Reading)> temperatures = [];
         private readonly HashSet<(string Name, string Coverage, string State)> sources = [];
         private readonly HashSet<(string Source, bool Cleared, uint? Attr, long Code)> alarms = [];
 
-        internal WatchState(PrinterObservation observation, PrinterSnapshot snapshot)
+        internal WatchState(PrinterObservation observation, PrinterSnapshot snapshot, JobDetails? details)
         {
+            job = details;
             status = snapshot with { ObservedAt = default };
             sections = observation.Sections;
             foreach (var entity in observation.Entities)
@@ -146,7 +148,7 @@ internal sealed class BambuWatch : IPrinterWatchDriver, IDisposable, IAsyncDispo
         internal bool HasReading => status != Empty || temperatures.Any(t => t.Reading != default)
             || sources.Any(source => source.State != "unknown");
 
-        internal bool Matches(WatchState other) => status == other.status && sections.SequenceEqual(other.sections)
+        internal bool Matches(WatchState other) => status == other.status && job == other.job && sections.SequenceEqual(other.sections)
             && temperatures.SetEquals(other.temperatures) && sources.SetEquals(other.sources) && alarms.SetEquals(other.alarms);
 
         private void AddErrors(BambuErrorObservation errors)
