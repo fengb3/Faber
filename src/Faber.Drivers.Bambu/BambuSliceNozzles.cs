@@ -50,12 +50,15 @@ internal sealed partial record BambuSlice
             if (!MatchesPlate(plate, id, group, logical, required)) return [];
             used[group] = required;
         }
-        return VerifyGroups(fields, physical, used);
+        return VerifyGroups(fields, physical, used, plate);
     }
 
     private static SliceNozzle[] VerifyGroups(Dictionary<string, string> fields, string[] physical,
-        Dictionary<string, SliceNozzle> used)
+        Dictionary<string, SliceNozzle> used, XElement? plate)
     {
+        // MatchesPlate requires exactly one declaration per used group. Studio
+        // only emits used groups, so any additional declaration is a conflict.
+        if (plate is not null && plate.Elements("nozzle").Count() != used.Count) return [];
         if (used.Values.Select(n => n.Extruder).Distinct().Count() != used.Count) return [];
         foreach (var required in used.Values)
         {
@@ -77,6 +80,7 @@ internal sealed partial record BambuSlice
     private static bool MatchesPlate(XElement? plate, int filamentId, string group, int logical, SliceNozzle required)
     {
         if (plate is null) return true;
+        if (!MatchesFilamentMap(plate, filamentId, logical)) return false;
         var filament = plate.Elements("filament").SingleOrDefault(f =>
             (string?)f.Attribute("id") == filamentId.ToString(CultureInfo.InvariantCulture));
         var nozzles = plate.Elements("nozzle").Where(n => (string?)n.Attribute("id") == group).ToArray();
@@ -90,6 +94,15 @@ internal sealed partial record BambuSlice
             && (flows is null || FlowName(flows.ElementAtOrDefault(logical)) == required.Flow);
     }
 
+    private static bool MatchesFilamentMap(XElement plate, int filamentId, int logical)
+    {
+        var maps = plate.Elements("metadata").Where(m => (string?)m.Attribute("key") == "filament_maps").ToArray();
+        if (maps.Length == 0) return true;
+        if (maps.Length != 1 || (string?)maps[0].Attribute("value") is not string value) return false;
+        var entries = value.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return entries.ElementAtOrDefault(filamentId - 1) == (logical + 1).ToString(CultureInfo.InvariantCulture);
+    }
+
     private static bool MatchesSettings(XElement element, SliceNozzle required) =>
         BambuNozzle.ParseDiameter((string?)element.Attribute("nozzle_diameter")) == required.Diameter
         && FlowName((string?)element.Attribute("volume_type")) == required.Flow;
@@ -98,7 +111,7 @@ internal sealed partial record BambuSlice
     {
         "0" or "Standard" => "Standard",
         "1" or "High Flow" => "High Flow",
-        "E3D High Flow" => "E3D High Flow",
+        "5" or "E3D High Flow" => "E3D High Flow",
         _ => null,
     };
 }

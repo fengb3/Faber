@@ -68,6 +68,13 @@ public sealed class NozzlePreflightTests
     private static void Merge(BambuReports reports, string message) =>
         Assert.True(reports.Merge(new ReadOnlySequence<byte>(Encoding.UTF8.GetBytes(message)), DateTimeOffset.UtcNow, strict: true));
 
+    private static void RejectAtBothChecks(BambuReports reports, BambuSlice slice)
+    {
+        Assert.Throws<InvalidOperationException>(() => reports.Prepare(slice, Request()));
+        Assert.Throws<InvalidOperationException>(() =>
+            BambuJobs.StartCommand(reports, Request(), slice, "/media/usb0/test.gcode.3mf", "test", true));
+    }
+
     private static JsonElement Specs(BambuReports reports, string id)
     {
         var entity = reports.Observe(["toolheads"]).Entities.Single(e => e.Id == id);
@@ -232,6 +239,88 @@ public sealed class NozzlePreflightTests
         Merge(reports, "{\"print\":{\"msg\":1,\"device\":{\"extruder\":{\"info\":[" + absent + "]}}}}");
         Merge(reports, """{"print":{"msg":1,"device":{"extruder":{"info":[{"id":1,"info":8,"hnow":1}]}}}}""");
         Assert.Throws<InvalidOperationException>(() => reports.Prepare(Slice(), Request()));
+    }
+
+    [Theory]
+    [InlineData("""{"id":1,"hnow":255}""", true)]
+    [InlineData("""{"id":1,"hnow":null}""", true)]
+    [InlineData("""{"id":1,"hnow":255}""", false)]
+    [InlineData("""{"id":1,"hnow":0}""", false)]
+    public void RebindingRequiresFreshSpecsEvenWhenRemovalArrivesLater(string transition, bool removed)
+    {
+        var reports = Ready();
+        var slice = Slice();
+        Assert.Equal([0], reports.Prepare(slice, Request()));
+        Merge(reports, "{\"print\":{\"msg\":1,\"device\":{\"extruder\":{\"info\":[" + transition + "]}}}}");
+        if (removed)
+            Merge(reports, """{"print":{"msg":1,"device":{"extruder":{"info":[{"id":1,"info":0}]}}}}""");
+        Merge(reports, """{"print":{"msg":1,"device":{"extruder":{"info":[{"id":1,"hnow":1,"info":8}]}}}}""");
+        RejectAtBothChecks(reports, slice);
+        Assert.Equal(JsonValueKind.Null, Specs(reports, "nozzle-1").GetProperty("diameterMm").ValueKind);
+        Merge(reports, """{"print":{"msg":1,"device":{"nozzle":{"info":[{"id":1,"diameter":0.6}]}}}}""");
+        RejectAtBothChecks(reports, slice);
+        Merge(reports, """{"print":{"msg":1,"device":{"nozzle":{"info":[{"id":1,"type":"HH05"}]}}}}""");
+        Assert.Equal([0], reports.Prepare(slice, Request()));
+    }
+
+    [Fact]
+    public void AChangeOfBindingsCanIncludeFreshSpecsInTheSameFrame()
+    {
+        var reports = Ready();
+        Merge(reports, """
+            {"print":{"msg":1,"device":{"nozzle":{"info":[{"id":0,"type":"HH01","diameter":0.6},{"id":1,"type":"HS01","diameter":0.4}]},
+            "extruder":{"info":[{"id":1,"hnow":0,"info":8},{"id":0,"hnow":1,"info":8}]}}}}
+            """);
+        Assert.Equal([0], reports.Prepare(Slice(), Request()));
+        Assert.Equal("HS01", Specs(reports, "nozzle-1").GetProperty("typeCode").GetString());
+    }
+
+    [Theory]
+    [InlineData("""<metadata key="filament_maps" value="2"/>""")]
+    [InlineData("""<metadata key="filament_maps" value=""/>""")]
+    [InlineData("""<metadata key="filament_maps"/>""")]
+    [InlineData("""<metadata key="filament_maps" value="1"/><metadata key="filament_maps" value="2"/>""")]
+    [InlineData("""<nozzle id="1" extruder_id="2" nozzle_diameter="0.6" volume_type="High Flow"/>""")]
+    [InlineData("""<nozzle id="0" extruder_id="1" nozzle_diameter="0.6" volume_type="High Flow"/>""")]
+    public void PlateMustAgreeOnFilamentMappingAndAllUsedNozzleGroups(string extra)
+    {
+        var reports = Ready();
+        Merge(reports, """{"print":{"msg":1,"device":{"nozzle":{"info":[{"id":0,"type":"HS01"}]}}}}""");
+        RejectAtBothChecks(reports, Slice(Plate.Replace("</plate>", extra + "</plate>", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void ReplacingAnInvalidExtruderListCannotReviveOldSpecs()
+    {
+        var reports = Ready();
+        Merge(reports, """{"print":{"msg":1,"device":{"extruder":{"info":null}}}}""");
+        Merge(reports, """{"print":{"msg":1,"device":{"extruder":{"info":[{"id":1,"hnow":1,"info":8}]}}}}""");
+        RejectAtBothChecks(reports, Slice());
+    }
+
+    [Fact]
+    public void MountingAnotherNozzleCannotReuseItsEarlierUnboundSpecs()
+    {
+        var reports = Ready();
+        Merge(reports, """{"print":{"msg":1,"device":{"nozzle":{"exist":7,"info":[{"id":2,"diameter":0.6,"type":"HH01"}]}}}}""");
+        Merge(reports, """{"print":{"msg":1,"device":{"extruder":{"info":[{"id":1,"hnow":2,"info":8}]}}}}""");
+        RejectAtBothChecks(reports, Slice());
+    }
+
+    [Fact]
+    public void E3DFlowMatchesStudioEnumFiveOnlyOnAnE3DNozzle()
+    {
+        static string E3D(string text) => text.Replace("0.6", "0.4", StringComparison.Ordinal)
+            .Replace("High Flow", "E3D High Flow", StringComparison.Ordinal);
+        var reports = Ready();
+        var plate = E3D(Plate).Replace("1 1", "5 5", StringComparison.Ordinal);
+        var slice = Slice(plate, E3D(Code));
+        Merge(reports, """{"print":{"msg":1,"device":{"nozzle":{"info":[{"id":1,"type":"HB01","diameter":0.4}]}}}}""");
+        Assert.Equal([0], reports.Prepare(slice, Request()));
+        Assert.Equal("project_file", (string?)BambuJobs.StartCommand(reports, Request(), slice, "/media/usb0/test.gcode.3mf", "test", true)["command"]);
+        RejectAtBothChecks(reports, Slice(plate.Replace("5 5", "1 5", StringComparison.Ordinal), E3D(Code)));
+        Merge(reports, """{"print":{"msg":1,"device":{"nozzle":{"info":[{"id":1,"type":"HH01"}]}}}}""");
+        RejectAtBothChecks(reports, slice);
     }
 
     [Fact]

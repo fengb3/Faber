@@ -124,9 +124,11 @@ public sealed class JobPreflightAcceptanceTests
             xml.Write("""
                 <config>
                   <plate><metadata key="index" value="1"/><metadata key="printer_model_id" value="N6"/>
+                    <metadata key="filament_maps" value="2 1"/>
                     <filament id="2" type="PETG" color="#875718" group_id="0" nozzle_diameter="0.4" volume_type="Standard"/>
                     <nozzle id="0" extruder_id="1" nozzle_diameter="0.4" volume_type="Standard"/></plate>
                   <plate><metadata key="index" value="2"/><metadata key="printer_model_id" value="N6"/>
+                    <metadata key="filament_maps" value="1 2 2"/>
                     <filament id="1" type="PETG" color="#00000000" group_id="0" nozzle_diameter="0.4" volume_type="Standard"/>
                     <filament id="3" type="PLA-S" color="#00000000" group_id="1" nozzle_diameter="0.4" volume_type="Standard"/>
                     <nozzle id="0" extruder_id="1" nozzle_diameter="0.4" volume_type="Standard"/>

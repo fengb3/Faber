@@ -51,7 +51,7 @@ public sealed class X2DSubmissionTests
             files.Start();
             string name = package ? "pair.gcode.3mf" : "pair.gcode";
             string path = Path.Combine(home.FullName, name);
-            var content = SliceBytes(package, twoPlates);
+            var content = SliceBytes(package, twoPlates, print);
             await File.WriteAllBytesAsync(path, content, token);
             var transfer = ServeFilesAsync(files, leaf, content, name, (print, mismatchAt), token);
             var commands = print ? ServeMqttAsync(mqtt, name, package, twoPlates, mismatchAt, token) : Task.CompletedTask;
@@ -345,7 +345,7 @@ public sealed class X2DSubmissionTests
         await BambuFileChannelTests.DownloadAsync(stream, request, data, FirmwareDigest(data), token);
     }
 
-    private static byte[] SliceBytes(bool package, bool twoPlates)
+    private static byte[] SliceBytes(bool package, bool twoPlates, bool print)
     {
         const string instructions = """
             ; HEADER_BLOCK_START
@@ -379,7 +379,12 @@ public sealed class X2DSubmissionTests
                 Add(zip, "Metadata/project_settings.config", """{"printer_model":"Bambu Lab X2D"}""");
                 Add(zip, "Metadata/plate_2.gcode", instructions.Replace("#112233", "#00000000", StringComparison.Ordinal));
             }
-            Add(zip, "Metadata/slice_info.config", $"<config>{first}{(twoPlates ? second : string.Empty)}</config>");
+            // A conflicting plate must still be storable without --print and
+            // must not interfere with printing a different plate.
+            string plateOne = !print || twoPlates
+                ? first.Replace("</plate>", """<metadata key="filament_maps" value="2"/></plate>""", StringComparison.Ordinal)
+                : first;
+            Add(zip, "Metadata/slice_info.config", $"<config>{plateOne}{(twoPlates ? second : string.Empty)}</config>");
         }
         return bytes.ToArray();
     }
