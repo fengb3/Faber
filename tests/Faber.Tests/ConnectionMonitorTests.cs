@@ -230,6 +230,39 @@ public sealed class ConnectionMonitorTests
         Assert.False(client.Queue.Reader.TryPeek(out _));
     }
 
+    [Fact]
+    public async Task Two_subscribers_clear_progress_through_a_classified_error_and_receive_fresh_snapshots()
+    {
+        await ReadAsync(fresh);
+        var second = new Subscriber();
+        Subscriber[] subscribers = [client, second];
+        foreach (var peer in subscribers)
+        {
+            hub.Apply(peer, new("subscribe", "1", SubId: "both", Topics: ["printer.connection", "printer.progress"]));
+            Assert.Equal("subscribed", Next(peer).Type);
+            Assert.Equal("snapshot", Next(peer).Type);
+        }
+
+        await ReadAsync(ProbeResult.Failed(ProbeFailure.Unknown));
+        foreach (var peer in subscribers)
+        {
+            var lost = Next(peer);
+            Assert.Equal("error", lost.Data!["connection"]!.Value.GetProperty("state").GetString());
+            Assert.Null(lost.Data["progress"]);
+        }
+        clock.Advance(27);
+        await ReadAsync(fresh);
+        Assert.All(subscribers, peer => Assert.False(peer.Queue.Reader.TryPeek(out _)));
+        await ReadAsync(new(fresh.Progress! with { Percent = 64 }, null));
+        foreach (var peer in subscribers)
+        {
+            var recovery = Next(peer);
+            Assert.Equal("snapshot", recovery.Type);
+            Assert.Equal("online", recovery.Data!["connection"]!.Value.GetProperty("state").GetString());
+            Assert.Equal(64, recovery.Data["progress"]!.Value.GetProperty("percent").GetInt32());
+        }
+    }
+
     private Task ReadAsync(ProbeResult result)
     {
         clock.Advance(2);

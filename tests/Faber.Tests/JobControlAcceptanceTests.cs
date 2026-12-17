@@ -114,6 +114,7 @@ public sealed class JobControlAcceptanceTests
         Assert.Equal("FAILED", observed.State);
         Assert.Equal(0, observed.PrintError);
         Assert.False(observed.Matches);
+        Assert.Contains("尚未确认", result.Message, StringComparison.Ordinal);
         Assert.Equal(3, broker.RequestCount);
 
         using var later = await OpenWithReportAsync(broker, Status("FAILED", "701", error: 50348044), token);
@@ -188,6 +189,85 @@ public sealed class JobControlAcceptanceTests
             """;
         Assert.True(reports.Merge(new ReadOnlySequence<byte>(Encoding.UTF8.GetBytes(frame)), DateTimeOffset.UtcNow, strict: true));
         Assert.Throws<InvalidOperationException>(() => reports.Project());
+    }
+
+    [Fact]
+    public async Task AcceptedStopAllowsTheSameFailedPrintToSupplyItsCancellationCodeLate()
+    {
+        await using var broker = await BrokerPrinter.StartAsync(Serial, Code);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var token = deadline.Token;
+        var control = Driver(broker).ControlAsync("terminate", token);
+        await ExpectPushAllAsync(broker, token);
+        await broker.ReportAsync(Status("RUNNING", "701"), token);
+        await AcceptControlAsync(broker, "stop", token);
+        await Task.Delay(TimeSpan.FromSeconds(2), token);
+        await broker.ReportAsync(Status("FAILED", "701"), token);
+        await Task.Delay(TimeSpan.FromSeconds(4), token);
+        Assert.False(control.IsCompleted);
+        await broker.ReportAsync("""{"print":{"msg":1,"print_error":50348044}}""", token);
+
+        var result = await control;
+        Assert.Equal("accepted", result.Outcome);
+        Assert.Equal(new JobReadback("FAILED", "701", null, 50348044, true), result.Readback);
+        Assert.Contains("已读回", result.Message, StringComparison.Ordinal);
+        Assert.Equal(3, broker.RequestCount);
+    }
+
+    [Theory]
+    [InlineData("""{"print":{"msg":1,"task_id":"702","subtask_name":"pair"}}""")]
+    [InlineData("""{"print":{"msg":1,"plate_idx":2}}""")]
+    [InlineData("""{"print":{"msg":1,"subtask_name":"another"}}""")]
+    [InlineData("""{"print":{"msg":1,"gcode_state":"FINISH"}}""")]
+    public async Task ControlMustRememberAnInterveningSwitchBeforeTheFirstCompleteReadback(string change)
+    {
+        await using var broker = await BrokerPrinter.StartAsync(Serial, Code);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var token = deadline.Token;
+        var control = Driver(broker).ControlAsync("terminate", token);
+        await ExpectPushAllAsync(broker, token);
+        await broker.ReportAsync("""{"print":{"msg":0,"gcode_state":"RUNNING","task_id":"701","subtask_name":"pair","plate_idx":1}}""", token);
+        await AcceptControlAsync(broker, "stop", token);
+        await broker.ReportAsync(change, token);
+        await broker.ReportAsync("""{"print":{"msg":0,"gcode_state":"FAILED","task_id":"701","subtask_name":"pair","plate_idx":1,"print_error":50348044}}""", token);
+        var result = await control;
+        Assert.Equal("accepted", result.Outcome);
+        Assert.Null(Assert.IsType<JobReadback>(result.Readback).Matches);
+        Assert.Equal(3, broker.RequestCount);
+    }
+
+    [Fact]
+    public void NewPrintDoesNotAdvertiseTheLastLayerAtZeroPercent()
+    {
+        var reports = new BambuReports(Serial) { IncludeJob = true };
+        void Push(string json) => Assert.True(reports.Merge(new ReadOnlySequence<byte>(Encoding.UTF8.GetBytes(json)), DateTimeOffset.UtcNow));
+        Push("""{"print":{"msg":0,"task_id":"701","gcode_state":"FINISH","subtask_name":"pair","mc_percent":100,"layer_num":34,"total_layer_num":34}}""");
+        Assert.Equal(34, reports.Latest!.Layer);
+        Push("""{"print":{"msg":0,"task_id":"702","gcode_state":"RUNNING","subtask_name":"pair","mc_percent":0,"layer_num":34,"total_layer_num":34}}""");
+        Assert.Equal("702", reports.Latest.DeviceTaskId);
+        Assert.Equal(0, reports.Latest.ProgressPercent);
+        Assert.Equal(34, reports.Latest.TotalLayers);
+        Assert.Null(reports.Latest.Layer);
+        Push("""{"print":{"msg":1,"mc_percent":4}}""");
+        Assert.Null(reports.Latest.Layer);
+        Push("""{"print":{"msg":1,"layer_num":0}}""");
+        Assert.Equal(0, reports.Latest.Layer);
+        Push("""{"print":{"msg":1,"layer_num":1,"mc_percent":49}}""");
+        Assert.Equal(1, reports.Latest.Layer);
+    }
+
+    [Theory]
+    [InlineData("RUNNING", 0, 1, 1, 1)]
+    [InlineData("RUNNING", 0, 1, 34, 1)]
+    [InlineData("RUNNING", 99, 34, 34, 34)]
+    [InlineData("FAILED", 0, 34, 34, 34)]
+    [InlineData("PREPARE", 0, 34, 34, null)]
+    public void OnlyContradictoryStartLayersAreHidden(string state, int percent, int layer, int total, int? expected)
+    {
+        var reports = new BambuReports(Serial) { IncludeJob = true };
+        string json = $$$"""{"print":{"msg":0,"task_id":"701","gcode_state":"{{{state}}}","mc_percent":{{{percent}}},"layer_num":{{{layer}}},"total_layer_num":{{{total}}}}}""";
+        Assert.True(reports.Merge(new ReadOnlySequence<byte>(Encoding.UTF8.GetBytes(json)), DateTimeOffset.UtcNow));
+        Assert.Equal(expected, reports.Latest!.Layer);
     }
 
     private static string Status(string state, string id, string name = "pair", int error = 0) =>

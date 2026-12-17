@@ -281,6 +281,8 @@ internal sealed partial class BambuReports
             ReadTemperature(print, "bed_temper", temperatures?.BedCelsius),
             receivedAt) { DeviceTaskId = task };
 
+        DiscardConflictingLayer();
+
         if (full)
         {
             hardware = new BambuHardware();
@@ -292,6 +294,15 @@ internal sealed partial class BambuReports
         lights.Merge(print, full);
         motion.Merge(print);
         errors.Merge(print, receivedAt, full, ProbeReports);
+    }
+
+    // X2D can explicitly report the preceding print's last layer on a new
+    // multi-layer job. Do not synthesize zero or carry the contradiction into deltas.
+    private void DiscardConflictingLayer()
+    {
+        if (model?.Id == "N6" && Latest is { State: "RUNNING" or "PREPARE" or "SLICING", ProgressPercent: 0, TotalLayers: > 1 }
+            && Latest.Layer == Latest.TotalLayers)
+            Latest = Latest with { Layer = null };
     }
 
     private void SetDiscovery(SnapshotBuilder builder, bool isX2D)

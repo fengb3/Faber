@@ -38,6 +38,7 @@ public sealed class CameraHttpTests : IAsyncLifetime, IDisposable
     private int snapshots;
     private int interrupt;
     private int snapshotChangesTarget;
+    private int failSnapshot;
 
     public CameraHttpTests()
     {
@@ -116,6 +117,23 @@ public sealed class CameraHttpTests : IAsyncLifetime, IDisposable
         Interlocked.Exchange(ref snapshotChangesTarget, 1);
         using var stale = await GetAsync("cameras/4/snapshot", a);
         Assert.Equal(HttpStatusCode.ServiceUnavailable, stale.StatusCode);
+        Assert.Equal(0, starts);
+    }
+
+    [Fact]
+    public async Task Failed_second_snapshot_is_not_cached_or_retried_and_later_read_is_fresh()
+    {
+        using var first = await GetAsync("cameras/4/snapshot", a);
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Interlocked.Exchange(ref failSnapshot, 1);
+        using var second = await GetAsync("cameras/4/snapshot", b);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, second.StatusCode);
+        Assert.Equal(2, snapshots);
+        Assert.DoesNotContain("private diagnostic", await second.Content.ReadAsStringAsync(limit.Token), StringComparison.Ordinal);
+        using var fresh = await GetAsync("cameras/4/snapshot", b);
+        Assert.Equal(HttpStatusCode.OK, fresh.StatusCode);
+        Assert.Equal(Picture, await fresh.Content.ReadAsByteArrayAsync(limit.Token));
+        Assert.Equal(3, snapshots);
         Assert.Equal(0, starts);
     }
 
@@ -294,6 +312,7 @@ public sealed class CameraHttpTests : IAsyncLifetime, IDisposable
         public Task<CameraStreamFrame> SnapshotAsync(string? cameraId, CancellationToken token)
         {
             Interlocked.Increment(ref owner.snapshots);
+            if (Interlocked.Exchange(ref owner.failSnapshot, 0) != 0) throw new IOException("private diagnostic");
             if (Volatile.Read(ref owner.snapshotChangesTarget) != 0)
                 owner.registry.SetConnection("bench", "lan", "127.0.0.2", null);
             return Task.FromResult(Frame());

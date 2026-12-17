@@ -14,6 +14,7 @@ internal sealed partial class BambuReports
     private int[]? skipped;
     private bool sawStop;
     private bool sawFinish;
+    internal int? JobPlate => plateId is > 0 ? plateId : null;
     internal int? JobError { get; private set; }
     private bool? hasTimelapse;
     private int? levelingModes;
@@ -39,7 +40,7 @@ internal sealed partial class BambuReports
             return new(phase, null, null, null, null);
 
         // An explicit plate can disprove identity even without a usable full report.
-        int? plate = plateId is > 0 ? plateId : null;
+        int? plate = JobPlate;
         if (!hasJobBaseline && phase == "ended")
             return new("unknown", plate, null, null, status.State == "FAILED" ? "partialStop" : "partialFinish");
         if (!hasJobBaseline) return new(phase, plate, null, null, null);
