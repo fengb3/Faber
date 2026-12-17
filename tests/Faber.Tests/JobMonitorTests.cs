@@ -208,6 +208,93 @@ public sealed class JobMonitorTests
         Assert.Equal(recheckedResult, Read("FINISH").Result);
     }
 
+    [Theory]
+    [InlineData(0x03004000, 0x0300400C, "conflict", null)]
+    [InlineData(0x0300400C, 0x03004000, "conflict", null)]
+    [InlineData(0x0300400C, 0, "cancel", "terminated")]
+    [InlineData(0x05004003, 0, "fault", "failed")]
+    public void Probe_combines_terminal_reasons_before_publication(int first, int second, string evidence, string? result)
+    {
+        Read("RUNNING");
+        var reports = new BambuReports("20P000000000001") { IncludeJob = true };
+        Parse(reports, $$"""{"msg":0,"task_id":71,"subtask_name":"same","plate_idx":1,"gcode_state":"FAILED","print_error":{{first}}}""");
+        Parse(reports, $$"""{"msg":1,"print_error":{{second}}}""");
+        var status = ObservationOutput.Summary(reports.ObserveProbe());
+        Assert.Equal(evidence, status.Job!.EndEvidence);
+        Assert.Equal(second == 0 ? first : second, status.Job.ErrorCode);
+        Assert.Equal(result, monitor.Observe(new(status, null), time.AddSeconds(1)).Result);
+        Assert.Equal(evidence, Parse(reports, """{"msg":1,"print_error":0}""").Job!.EndEvidence);
+        Assert.Equal(result ?? "endedUnknown", Read("FAILED", code: first).Result);
+    }
+
+    [Theory]
+    [InlineData(0x03004002, 0x0300400C, "conflict")]
+    [InlineData(0x0300400C, 0x03004002, "conflict")]
+    [InlineData(0x0300400C, 0, "cancel")]
+    [InlineData(0x03004002, 0, "fault")]
+    public async Task Mqtt_failed_delta_and_full_report_share_terminal_evidence(int delta, int full, string evidence)
+    {
+        Read("RUNNING");
+        await using var broker = await BrokerPrinter.StartAsync("TEST123", "testcode");
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var read = BambuLanReader.ReadObservationAsync("127.0.0.1", "TEST123", "testcode", broker.Port,
+            [broker.Root], ["status"], limit.Token);
+        await broker.Request.Task.WaitAsync(limit.Token);
+        foreach (var (kind, code) in new[] { (1, delta), (0, full) })
+        {
+            await broker.ReportAsync($$$"""
+                {"print":{"msg":{{{kind}}},"printer_type":"N6","task_id":71,"subtask_name":"same",
+                "plate_idx":1,"gcode_state":"FAILED","print_error":{{{code}}}}}
+                """, limit.Token);
+        }
+        var status = ObservationOutput.Summary(await read);
+        Assert.Equal(1, broker.RequestCount);
+        Assert.Equal(evidence, status.Job!.EndEvidence);
+        Assert.Equal(full == 0 ? delta : full, status.Job.ErrorCode);
+        var end = monitor.Observe(new(status, null), time.AddSeconds(1));
+        Assert.Equal("job-a", end.JobId);
+        Assert.Equal(evidence switch { "cancel" => "terminated", "fault" => "failed", _ => null }, end.Result);
+        Assert.Equal(end.Result ?? "endedUnknown", Read("FAILED", code: delta).Result);
+    }
+
+    [Theory]
+    [InlineData(72, "same", 1)]
+    [InlineData(71, "other", 1)]
+    [InlineData(71, "same", 2)]
+    public void Changed_identity_drops_terminal_reason(int task, string name, int plate)
+    {
+        var reports = new BambuReports("20P000000000001") { IncludeJob = true };
+        Parse(reports, """{"msg":1,"task_id":71,"subtask_name":"same","plate_idx":1,"gcode_state":"FAILED","print_error":50348044}""");
+        var status = Parse(reports, $$"""
+            {"msg":0,"task_id":{{task}},"subtask_name":"{{name}}","plate_idx":{{plate}},"gcode_state":"FAILED","print_error":50348032}
+            """);
+        Assert.Equal("fault", status.Job!.EndEvidence);
+    }
+
+    [Fact]
+    public void Active_error_without_a_terminal_code_cannot_prove_a_cancellation()
+    {
+        var reports = new BambuReports("20P000000000001") { IncludeJob = true };
+        Parse(reports, """{"msg":0,"task_id":71,"gcode_state":"RUNNING","print_error":50348044}""");
+        var status = Parse(reports, """{"msg":1,"gcode_state":"FAILED"}""");
+        Assert.Equal("stop", status.Job!.EndEvidence);
+        Assert.Null(status.Job.ErrorCode);
+    }
+
+    [Theory]
+    [InlineData("IDLE", 1)]
+    [InlineData("FAILED", 2)]
+    public void Missing_project_fields_do_not_transfer_a_reason_to_a_reused_number(string intermediate, int plate)
+    {
+        var reports = new BambuReports("20P000000000001") { IncludeJob = true };
+        Parse(reports, """{"msg":1,"task_id":71,"plate_idx":1,"gcode_state":"FAILED","print_error":50348044}""");
+        Parse(reports, $$"""{"msg":0,"task_id":71,"gcode_state":"{{intermediate}}"}""");
+        var status = Parse(reports, $$"""
+            {"msg":0,"task_id":71,"plate_idx":{{plate}},"gcode_state":"FAILED","print_error":50348032}
+            """);
+        Assert.Equal("fault", status.Job!.EndEvidence);
+    }
+
     [Fact]
     public void Changed_plate_in_a_delta_cannot_keep_a_previous_job_even_during_pause()
     {

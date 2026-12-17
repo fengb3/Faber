@@ -258,13 +258,6 @@ internal sealed partial class BambuReports
         var task = ReadTaskId(print, full ? null : Latest?.DeviceTaskId);
         bool changed = IncludeJob && (task != Latest?.DeviceTaskId || ProjectChanged(print));
         bool reset = full || changed;
-        if (IncludeJob)
-        {
-            var state = ReadString(print, "gcode_state", null);
-            TrackTerminalStates(task, state, changed);
-            if (full) hasJobBaseline = task is not null && state != "IDLE" && JobActive(state).HasValue;
-            else if (reset || state == "IDLE") hasJobBaseline = false;
-        }
         MergeJob(print, full, reset);
         var previous = reset ? null : Latest;
         var temperatures = full ? null : Latest;
@@ -281,6 +274,12 @@ internal sealed partial class BambuReports
             ReadTemperature(print, "bed_temper", temperatures?.BedCelsius),
             receivedAt) { DeviceTaskId = task };
 
+        if (IncludeJob)
+        {
+            TrackTerminalStates(Latest, changed);
+            if (full) hasJobBaseline = task is not null && Latest.State != "IDLE" && JobActive(Latest.State).HasValue;
+            else if (changed || Latest.State == "IDLE") hasJobBaseline = false;
+        }
         DiscardConflictingLayer();
 
         if (full)

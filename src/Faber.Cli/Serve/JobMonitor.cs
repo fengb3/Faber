@@ -8,11 +8,9 @@ internal sealed record JobObservation(PrintStatus Status, JobTracking Tracking)
     internal JobObservation(PrintStatus status, string? jobId)
         : this(status, new JobTracking(jobId, JobDisposition.Accepted)) { }
 
-    internal bool SupersededBy(JobAssociation? current) =>
+    internal bool SupersededBy(JobAssociation? current, JobAssociation? started = null) =>
         Tracking.Disposition == JobDisposition.Rejected ||
-        (Tracking.Expected is { } expected && current is not null && current != expected
-            && (current.DeviceId != expected.DeviceId || current.JobId != expected.JobId
-                || current.Active != expected.Active || current.Conflicts(Status)));
+        !JobAssociation.SameObservation(Tracking.Expected ?? started, current);
 }
 
 internal sealed record JobReading(DateTime ObservedAt, string? JobId, string? DeviceTaskId, string? JobName,

@@ -23,6 +23,9 @@ internal sealed record JobAssociation(string? DeviceId, string? JobId, DateTimeO
         && !Conflicts(status) ? JobId : null;
 
     internal bool Conflicts(PrintStatus status) => Conflicts(Name, Plate, status);
+
+    internal static bool SameObservation(JobAssociation? previous, JobAssociation? current) =>
+        previous is null ? current is null : current is not null && previous with { ObservedAt = current.ObservedAt } == current;
 }
 
 internal enum JobDisposition { Accepted, Unidentified, Rejected, Conflict }
@@ -127,7 +130,10 @@ internal sealed partial class PrinterRegistry
     private static JobTracking Continue(JobAssociation before, PrintStatus status, DateTimeOffset time)
     {
         if (before.Conflicts(status))
-            return new(null, JobDisposition.Conflict, new(before.DeviceId, null, time, false, null));
+            return new(null, JobDisposition.Conflict, new(before.DeviceId, null, time, false, null)
+            {
+                PreviousDeviceId = before.PreviousDeviceId
+            });
         if (!before.Active && status.Active == true) return new(null, JobDisposition.Rejected);
 
         var next = before with

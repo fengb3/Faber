@@ -7,7 +7,29 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from smoke_bundle import HeartbeatRelay
+from smoke_bundle import HeartbeatRelay, wait_ready
+
+
+class ReadyTests(unittest.TestCase):
+    def test_stage_notifications_do_not_restart_the_deadline(self):
+        reader, process = MagicMock(), MagicMock()
+        result = reader.submit.return_value.result
+        result.side_effect = ["@stage pair\n", "@stage topics\n", TimeoutError()]
+        with patch("smoke_bundle.time.monotonic", side_effect=[0, 0, 5, 5, 11, 11]):
+            with self.assertRaisesRegex(TimeoutError, "events-a.*topics"):
+                wait_ready(reader, process, "events-a")
+        self.assertEqual([call.kwargs["timeout"] for call in result.call_args_list], [15, 10, 4])
+
+    def test_only_ready_completes_and_untrusted_output_is_never_logged(self):
+        reader, process = MagicMock(), MagicMock()
+        result = reader.submit.return_value.result
+        for line in ("", "@stage secret", "secret", "subscribed"):
+            result.side_effect = ["@stage auth\n", line]
+            with self.assertRaisesRegex(AssertionError, "events-b.*auth") as failure:
+                wait_ready(reader, process, "events-b")
+            self.assertNotIn("secret", str(failure.exception))
+        result.side_effect = ["@stage auth\n", "ready\n"]
+        wait_ready(reader, process, "events-b")
 
 
 class RelayTests(unittest.TestCase):

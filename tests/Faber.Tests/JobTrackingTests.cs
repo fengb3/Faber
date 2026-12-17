@@ -145,6 +145,100 @@ public sealed class JobTrackingTests : IDisposable
         Assert.True(observation.SupersededBy(registry.Get("desk").Association));
     }
 
+    [Theory]
+    [InlineData("same", 2)]
+    [InlineData("other", 1)]
+    public void Conflict_does_not_readmit_displaced_print(string title, int plate)
+    {
+        Sample(Status());
+        Sample(Status(id: "72"));
+        Assert.Null(Sample(Status("72", title, plate)).JobId);
+        var late = registry.Track(printer, Status(), At(++tick), monitor: true);
+        Assert.Equal(JobDisposition.Rejected, late.Disposition);
+        Assert.Null(late.JobId);
+        Sample(Status() with { Active = false, State = "IDLE", Job = new("idle", null, null, null, null) });
+        Assert.NotNull(Sample(Status()).JobId);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Cli_change_invalidates_cached_job_for_both_subscribers(bool ended, bool idle)
+    {
+        var clock = new TestClock();
+        var hub = new StateHub(() => registry.List(), clock);
+        var cli = ManagedDrivers.Registry(home.FullName);
+        var subscribe = new Command("subscribe", "req", SubId: "screen", Topics: ["printer.job", "printer.progress", "printer.connection"]);
+        Subscriber Subscribe()
+        {
+            var client = new Subscriber();
+            hub.Apply(client, subscribe);
+            Take(client, "subscribed");
+            return client;
+        }
+
+        async Task PollAsync(PrintStatus status)
+        {
+            clock.Advance(3);
+            hub.Poll((target, token) =>
+            {
+                var tracked = registry.Track(target, status, At(++tick), monitor: true, token);
+                return Task.FromResult(new ProbeResult(new(DateTime.UnixEpoch.AddSeconds(tick), status.Active == true ? 47 : 100,
+                    1, 34, 1), null, new(status, tracked)));
+            }, CancellationToken.None);
+            await hub.DrainAsync();
+        }
+
+        await PollAsync(Status(skips: [12]));
+        var cached = Status(end: ended ? "finish" : null, skips: [12]);
+        if (ended) await PollAsync(cached);
+        var old = Subscribe();
+        CheckCachedSnapshot(old, ended);
+        cli.Track(printer, cached, At(++tick));
+        Assert.Equal("online", hub.Connection(printer).State);
+        Assert.False(old.Queue.Reader.TryPeek(out _));
+
+        cli.Track(printer, idle ? Status() with { Active = false, State = "IDLE", Job = new("idle", null, null, null, null) }
+            : Status(id: "72"), At(++tick));
+        var next = Subscribe();
+        var snapshot = Take(next, "snapshot").Data!;
+        Assert.Null(snapshot["job"]);
+        Assert.Null(snapshot["progress"]);
+        Assert.Equal("online", snapshot["connection"]!.Value.GetProperty("state").GetString());
+        var update = Take(old, "update").Data!;
+        Assert.Equal(2, update.Count);
+        Assert.Null(update["job"]);
+        Assert.Null(update["progress"]);
+
+        await PollAsync(Status(id: "72"));
+        foreach (var client in new[] { old, next })
+        {
+            var fresh = Take(client, "snapshot").Data!["job"]!.Value;
+            Assert.Equal("72", fresh.GetProperty("deviceTaskId").GetString());
+            Assert.Null(fresh.GetProperty("result").GetString());
+            Assert.Equal(System.Text.Json.JsonValueKind.Null, fresh.GetProperty("skippedObjectIds").ValueKind);
+        }
+    }
+
+    private static void CheckCachedSnapshot(Subscriber client, bool ended)
+    {
+        var before = Take(client, "snapshot").Data!;
+        var job = before["job"]!.Value;
+        Assert.Equal("71", job.GetProperty("deviceTaskId").GetString());
+        Assert.Equal(12, job.GetProperty("skippedObjectIds")[0].GetInt32());
+        Assert.Equal(ended ? "completed" : null, job.GetProperty("result").GetString());
+        Assert.Equal(ended ? 100 : 47, before["progress"]!.Value.GetProperty("percent").GetInt32());
+    }
+
+    private static Frame Take(Subscriber subscriber, string type)
+    {
+        Assert.True(subscriber.Queue.Reader.TryRead(out var frame));
+        Assert.Equal(type, frame.Type);
+        return frame;
+    }
+
     private JobReading Sample(PrintStatus status)
     {
         var decision = registry.Track(printer, status, At(++tick), monitor: true);

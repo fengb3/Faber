@@ -14,6 +14,12 @@ internal sealed partial class BambuReports
     private int[]? skipped;
     private bool sawStop;
     private bool sawFinish;
+    private bool sawCancellation;
+    private bool sawFault;
+    private int? terminalError;
+    private int? terminalPlate;
+    private string? terminalTitle;
+    private string? terminalFile;
     internal int? JobPlate => plateId is > 0 ? plateId : null;
     internal string? JobTitle => subtaskName;
     internal string? JobFile => gcodeFile;
@@ -64,38 +70,54 @@ internal sealed partial class BambuReports
         if (!hasJobBaseline) return new(phase, plate, null, null, null);
 
         bool project = printType == "local" && subtaskName is not null && PlateMatches();
-        return new(phase, plate, project ? skipped : null, JobError, EndEvidence(status.State));
+        var evidence = EndEvidence(status.State);
+        return new(phase, plate, project ? skipped : null, ReportedError(evidence), evidence);
     }
 
+    private int? ReportedError(string? evidence) =>
+        evidence is "fault" or "cancel" && JobError is null or 0 ? terminalError : JobError;
+
     // A pushall replaces readings, but cannot erase a contradictory delta for the same print.
-    private void TrackTerminalStates(string? task, string? state, bool changed)
+    private void TrackTerminalStates(PrinterSnapshot status, bool changed)
     {
-        if (changed || state == "IDLE" || JobActive(state) == true)
+        // Keep identity constraints even when an intervening full report omits them.
+        if (changed || status.DeviceTaskId is null || status.State == "IDLE" || JobActive(status.State) == true
+            || (terminalPlate.HasValue && JobPlate.HasValue && terminalPlate != JobPlate)
+            || (terminalTitle is not null && subtaskName is not null && terminalTitle != subtaskName)
+            || (terminalFile is not null && gcodeFile is not null && terminalFile != gcodeFile))
         {
             sawStop = false;
             sawFinish = false;
+            sawCancellation = false;
+            sawFault = false;
+            terminalError = null;
+            terminalPlate = null;
+            terminalTitle = null;
+            terminalFile = null;
         }
-        if (task is null) return;
-        sawStop |= state == "FAILED";
-        sawFinish |= state == "FINISH";
+        if (status.DeviceTaskId is null || status.State is not ("FAILED" or "FINISH")) return;
+        terminalPlate ??= JobPlate;
+        terminalTitle ??= subtaskName;
+        terminalFile ??= gcodeFile;
+        sawStop |= status.State == "FAILED";
+        sawFinish |= status.State == "FINISH";
+        // Only documented X2D print_error values count, never HMS or command replies.
+        // Keep the raw latest code separate from the cumulative reason.
+        bool canceled = JobError is 0x0300400C or 0x0500400E;
+        if (canceled || HasJobFault) terminalError = JobError;
+        sawCancellation |= canceled;
+        sawFault |= HasJobFault;
     }
 
     private string? EndEvidence(string? state)
     {
-        if (sawStop && sawFinish) return "conflict";
-
-        // Only classify documented X2D print_error values, never HMS or a command reply.
-        // See docs/versions/0.3.x-serve.md#v033 for the pinned Studio code table.
-        string? evidence = JobError switch
-        {
-            0x0300400C or 0x0500400E => "cancel",
-            _ when HasJobFault => "fault",
-            _ => null
-        };
+        if ((sawStop && sawFinish) || (sawCancellation && sawFault)) return "conflict";
         return state switch
         {
-            "FINISH" => evidence is null ? "finish" : "conflict",
-            "FAILED" => evidence ?? "stop",
+            "FINISH" => sawCancellation || sawFault ? "conflict" : "finish",
+            "FAILED" when sawCancellation => "cancel",
+            "FAILED" when sawFault => "fault",
+            "FAILED" => "stop",
             _ => null
         };
     }
@@ -115,7 +137,10 @@ internal sealed partial class BambuReports
     {
         if (reset) jobAttributes = null;
         jobAttributes = ReadInt(print, "job_attr", full ? 0 : jobAttributes);
-        JobError = ReadInt(print, "print_error", reset ? null : JobError);
+        // An earlier active error is not a reason for a later stop without a code.
+        bool enteringEnd = IncludeJob && Latest?.State is not ("FAILED" or "FINISH")
+            && ReadString(print, "gcode_state", null) is "FAILED" or "FINISH";
+        JobError = ReadInt(print, "print_error", reset || enteringEnd ? null : JobError);
         printType = ReadString(print, "print_type", reset ? null : printType);
         var previousPlate = plateId;
         plateId = ReadInt(print, "plate_idx", reset ? null : plateId);
