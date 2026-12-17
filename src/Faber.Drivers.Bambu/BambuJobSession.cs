@@ -20,7 +20,7 @@ internal sealed class BambuJobSession : IDisposable
     private readonly TaskCompletionSource stopPending = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private JobReadback? observed;
     private int? baselinePlate;
-    private bool lostIdentity;
+    private bool conflictingEvidence;
     private bool sawFailure;
     private int? skippedId;
     private ProjectIdentity? skipProject;
@@ -32,6 +32,7 @@ internal sealed class BambuJobSession : IDisposable
     private BambuControlCommand? pending;
     private string? baseline;
     private string? baselineName;
+    private string? baselineFile;
     private string? title;
     private bool ended;
 
@@ -118,20 +119,27 @@ internal sealed class BambuJobSession : IDisposable
 
     private void TrackControlIdentity(PrinterSnapshot sample)
     {
-        lostIdentity |= sample.DeviceTaskId != baseline
-            || (baselineName is not null && baselineName != sample.JobName)
-            || (baselinePlate.HasValue && baselinePlate != reports.JobPlate)
+        // Later reports can supply missing project fields but never a missing task ID.
+        baselineName ??= reports.JobTitle;
+        baselinePlate ??= reports.JobPlate;
+        baselineFile ??= reports.JobFile;
+        conflictingEvidence |= sample.DeviceTaskId != baseline
+            || baselineName != reports.JobTitle
+            || baselineFile != reports.JobFile
+            || reports.ConflictingPlatePath
+            || baselinePlate != reports.JobPlate
             || (skipProject is not null && !reports.IsCurrentProject(skipProject));
         if (pending?.Command != "stop") return;
-        lostIdentity |= sample.State is "FINISH" or "IDLE" || (sawFailure && sample.State != "FAILED");
+        conflictingEvidence |= sample.State is "FINISH" or "IDLE" || (sawFailure && sample.State != "FAILED");
         sawFailure |= sample.State == "FAILED";
+        conflictingEvidence |= sawFailure && reports.HasJobFault;
     }
 
     private void RecordControlReadback(PrinterSnapshot latest)
     {
-        bool? matches = baseline is not null && !lostIdentity ? MatchesControl(latest.State) : null;
+        bool? matches = baseline is not null && !conflictingEvidence ? MatchesControl(latest.State) : null;
         observed = new(latest.State, latest.DeviceTaskId, reports.Skipped, reports.JobError, matches);
-        if (matches == true || lostIdentity) matched.TrySetResult(observed);
+        if (matches == true || conflictingEvidence) matched.TrySetResult(observed);
         else if (pending?.Command == "stop" && matches == false && latest.State == "FAILED" && reports.JobError is null or 0)
             stopPending.TrySetResult();
     }
@@ -186,7 +194,9 @@ internal sealed class BambuJobSession : IDisposable
                 skipProject = skippedId.HasValue ? reports.Project() : null;
                 title = expectedTitle;
                 baseline = reports.Latest?.DeviceTaskId;
-                baselineName = reports.Latest?.JobName;
+                baselineName = reports.JobTitle;
+                baselineFile = reports.JobFile;
+                conflictingEvidence = reports.ConflictingPlatePath;
                 baselinePlate = reports.JobPlate;
                 pending = command;
                 publish = client.PublishAsync(message, token);

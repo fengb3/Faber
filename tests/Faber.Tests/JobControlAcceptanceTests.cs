@@ -236,6 +236,62 @@ public sealed class JobControlAcceptanceTests
         Assert.Equal(3, broker.RequestCount);
     }
 
+    [Theory]
+    [InlineData("""{"msg":1,"plate_idx":2,"gcode_file":"Metadata/plate_2.gcode"}""", null)]
+    [InlineData("""{"msg":1,"subtask_name":"another"}""", null)]
+    [InlineData("""{"msg":1,"gcode_file":"Metadata/plate_2.gcode"}""", null)]
+    [InlineData("""{"msg":1,"print_error":50348032}""", null)]
+    [InlineData("""{"msg":1,"print_error":50348034}""", null)]
+    [InlineData("""{"msg":1,"print_error":83902467}""", null)]
+    [InlineData("""{"msg":1,"print_error":12345}""", true)]
+    [InlineData("""{"msg":1,"plate_idx":1}""", true)]
+    public async Task AcceptedStopRemembersConflictsAfterLearningMissingProjectFields(string delta, bool? expected)
+    {
+        await using var broker = await BrokerPrinter.StartAsync(Serial, Code);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var token = deadline.Token;
+        var control = Driver(broker).ControlAsync("terminate", token);
+        await ExpectPushAllAsync(broker, token);
+        await broker.ReportAsync("""{"print":{"msg":0,"gcode_state":"RUNNING","task_id":"701"}}""", token);
+        await AcceptControlAsync(broker, "stop", token);
+        await broker.ReportAsync("""{"print":{"msg":0,"gcode_state":"FAILED","task_id":"701","subtask_name":"pair","plate_idx":1,"gcode_file":"Metadata/plate_1.gcode","print_error":0}}""", token);
+        await broker.ReportAsync("{\"print\":" + delta + "}", token);
+        await broker.ReportAsync("""{"print":{"msg":0,"gcode_state":"FAILED","task_id":"701","subtask_name":"pair","plate_idx":1,"gcode_file":"Metadata/plate_1.gcode","print_error":50348044}}""", token);
+
+        var result = await control;
+        Assert.Equal("accepted", result.Outcome);
+        Assert.Equal(expected, Assert.IsType<JobReadback>(result.Readback).Matches);
+        Assert.Contains(expected == true ? "已读回" : "尚未确认", result.Message, StringComparison.Ordinal);
+        Assert.Equal(3, broker.RequestCount);
+    }
+
+    [Theory]
+    [InlineData("0", "701", 1, 0)]
+    [InlineData("701", "0", 1, 0)]
+    [InlineData("0", "0", 1, 0)]
+    [InlineData("701", "701", 2, 0)]
+    [InlineData("701", "701", 1, 50348032)]
+    public async Task StopCannotUseLateCodeAfterAmbiguousFirstReport(string initialId, string finalId, int filePlate, int error)
+    {
+        await using var broker = await BrokerPrinter.StartAsync(Serial, Code);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var token = deadline.Token;
+        var control = Driver(broker).ControlAsync("terminate", token);
+        await ExpectPushAllAsync(broker, token);
+        await broker.ReportAsync(Status("RUNNING", initialId), token);
+        await AcceptControlAsync(broker, "stop", token);
+        await broker.ReportAsync($$$"""
+            {"print":{"msg":0,"gcode_state":"FAILED","task_id":"{{{finalId}}}","subtask_name":"pair","plate_idx":1,
+            "gcode_file":"Metadata/plate_{{{filePlate}}}.gcode","print_error":{{{error}}}}}
+            """, token);
+        await broker.ReportAsync("""{"print":{"msg":1,"print_error":50348044}}""", token);
+        var result = await control;
+        Assert.Equal("accepted", result.Outcome);
+        Assert.Null(Assert.IsType<JobReadback>(result.Readback).Matches);
+        Assert.Contains("尚未确认", result.Message, StringComparison.Ordinal);
+        Assert.Equal(3, broker.RequestCount);
+    }
+
     [Fact]
     public void NewPrintDoesNotAdvertiseTheLastLayerAtZeroPercent()
     {

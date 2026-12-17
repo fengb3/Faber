@@ -230,35 +230,60 @@ public sealed class ConnectionMonitorTests
         Assert.False(client.Queue.Reader.TryPeek(out _));
     }
 
-    [Fact]
-    public async Task Two_subscribers_clear_progress_through_a_classified_error_and_receive_fresh_snapshots()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Both_subscribers_distinguish_failed_probes_from_superseded_jobs_and_recover(bool failedProbe)
     {
-        await ReadAsync(fresh);
+        var status = new PrintStatus("RUNNING", "pair", 30, 1, 4, 5, null, null, "701", true)
+        {
+            Job = new("running", 1, [], null, null)
+        };
+        var sample = fresh with { Job = new(status, "current") };
+        await ReadAsync(sample);
         var second = new Subscriber();
         Subscriber[] subscribers = [client, second];
         foreach (var peer in subscribers)
         {
-            hub.Apply(peer, new("subscribe", "1", SubId: "both", Topics: ["printer.connection", "printer.progress"]));
+            hub.Apply(peer, new("subscribe", "1", SubId: "both", Topics: ["printer.connection", "printer.progress", "printer.job"]));
             Assert.Equal("subscribed", Next(peer).Type);
-            Assert.Equal("snapshot", Next(peer).Type);
+            var initial = Next(peer);
+            Assert.Equal("snapshot", initial.Type);
+            Assert.Equal("current", initial.Data!["job"]!.Value.GetProperty("jobId").GetString());
         }
 
-        await ReadAsync(ProbeResult.Failed(ProbeFailure.Unknown));
+        await ReadAsync(failedProbe ? ProbeResult.Failed(ProbeFailure.Unknown)
+            : sample with { Job = new(status, new JobTracking(null, JobDisposition.Rejected)) });
         foreach (var peer in subscribers)
         {
             var lost = Next(peer);
-            Assert.Equal("error", lost.Data!["connection"]!.Value.GetProperty("state").GetString());
+            Assert.Null(lost.Data!["job"]);
             Assert.Null(lost.Data["progress"]);
+            if (failedProbe)
+            {
+                var connection = lost.Data["connection"]!.Value;
+                Assert.Equal("error", connection.GetProperty("state").GetString());
+                Assert.Equal("unknown", connection.GetProperty("error").GetProperty("code").GetString());
+            }
+            else
+            {
+                Assert.False(lost.Data.ContainsKey("connection"));
+                Assert.Equal("online", hub.Connection(printer).State);
+            }
         }
-        clock.Advance(27);
-        await ReadAsync(fresh);
-        Assert.All(subscribers, peer => Assert.False(peer.Queue.Reader.TryPeek(out _)));
-        await ReadAsync(new(fresh.Progress! with { Percent = 64 }, null));
+        if (failedProbe)
+        {
+            clock.Advance(27);
+            await ReadAsync(sample);
+            Assert.All(subscribers, peer => Assert.False(peer.Queue.Reader.TryPeek(out _)));
+        }
+        await ReadAsync(sample with { Progress = fresh.Progress! with { Percent = 64 } });
         foreach (var peer in subscribers)
         {
             var recovery = Next(peer);
             Assert.Equal("snapshot", recovery.Type);
             Assert.Equal("online", recovery.Data!["connection"]!.Value.GetProperty("state").GetString());
+            Assert.Equal("current", recovery.Data["job"]!.Value.GetProperty("jobId").GetString());
             Assert.Equal(64, recovery.Data["progress"]!.Value.GetProperty("percent").GetInt32());
         }
     }

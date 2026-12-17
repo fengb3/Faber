@@ -15,6 +15,24 @@ internal sealed partial class BambuReports
     private bool sawStop;
     private bool sawFinish;
     internal int? JobPlate => plateId is > 0 ? plateId : null;
+    internal string? JobTitle => subtaskName;
+    internal string? JobFile => gcodeFile;
+    internal bool HasJobFault => JobError is 0x03004000 or 0x03004002 or 0x05004003;
+
+    internal bool ConflictingPlatePath
+    {
+        get
+        {
+            if (JobPlate is null || gcodeFile is null) return false;
+            const string prefix = "plate_";
+            const string suffix = ".gcode";
+            var member = Path.GetFileName(gcodeFile);
+            return member.StartsWith(prefix, StringComparison.Ordinal) && member.EndsWith(suffix, StringComparison.Ordinal)
+                && int.TryParse(member.AsSpan()[prefix.Length..^suffix.Length], NumberStyles.None, CultureInfo.InvariantCulture, out int index)
+                && index != JobPlate;
+        }
+    }
+
     internal int? JobError { get; private set; }
     private bool? hasTimelapse;
     private int? levelingModes;
@@ -71,7 +89,7 @@ internal sealed partial class BambuReports
         string? evidence = JobError switch
         {
             0x0300400C or 0x0500400E => "cancel",
-            0x03004000 or 0x03004002 or 0x05004003 => "fault",
+            _ when HasJobFault => "fault",
             _ => null
         };
         return state switch

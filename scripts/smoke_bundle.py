@@ -10,6 +10,7 @@ import select
 import shutil
 import socketserver
 import socket
+import struct
 import subprocess
 import tempfile
 import threading
@@ -90,7 +91,17 @@ class HeartbeatRelay(socketserver.StreamRequestHandler):
                         if events and source is self.connection:
                             self.forward_frame(upstream)
                         else:
-                            data = source.recv(16384)
+                            try:
+                                data = source.recv(16384)
+                            except ConnectionResetError:
+                                # Preserve an upstream WebSocket abort. Translating it to FIN
+                                # can leave the downstream client waiting for a lost FIN on
+                                # Windows. Never synthesize a disconnect on a timer.
+                                if events and source is upstream:
+                                    linger = struct.pack("HH" if os.name == "nt" else "ii", 1, 0)
+                                    self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
+                                    self.connection.close()
+                                return
                             if not data:
                                 return
                             (upstream if source is self.connection else self.connection).sendall(data)
