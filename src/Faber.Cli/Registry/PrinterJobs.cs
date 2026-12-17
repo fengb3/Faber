@@ -29,7 +29,11 @@ internal sealed record JobAssociation(string? DeviceId, string? JobId, DateTimeO
         status.Job?.Constraints?.Interrupted == true
         || (name is not null && Title(status) is { } title && name != title)
         || (plate.HasValue && ReportedPlate(status) is int reported && plate.Value != reported)
-        || (projectKey is not null && status.Job?.Constraints?.ProjectKey is { } key && projectKey != key);
+        || (projectKey is not null && status.Job?.Constraints?.ProjectKey is { } key && projectKey != key)
+        || (plate.HasValue && status.Job?.EndHints?.Any(hint =>
+            hint.DeviceTaskId == status.DeviceTaskId && hint.Plate == plate
+            && ((name is not null && hint.Title is not null && name != hint.Title)
+                || (projectKey is not null && hint.ProjectKey is not null && projectKey != hint.ProjectKey))) == true);
 
     internal string? VisibleId(PrintStatus status) =>
         status.Active == true && Active && DeviceId is not null && DeviceId == status.DeviceTaskId
@@ -41,7 +45,7 @@ internal sealed record JobAssociation(string? DeviceId, string? JobId, DateTimeO
         previous is null ? current is null : current is not null && previous with { ObservedAt = current.ObservedAt } == current;
 }
 
-internal enum JobDisposition { Accepted, Unidentified, Rejected, Conflict }
+internal enum JobDisposition { Accepted, Unidentified, Rejected, Conflict, EvidenceOnly }
 
 internal readonly record struct JobTracking(string? JobId, JobDisposition Disposition, JobAssociation? Expected = null);
 
@@ -133,6 +137,12 @@ internal sealed partial class PrinterRegistry
         if (status.Job?.Constraints?.AfterIdle == true) return AfterIdle(printer, status, time);
         if (before is not null && Interrupted(before, status))
             return Conflict(before, time);
+        if (status.Job is { EndHints.Length: > 1, EndEvidence: "partialStop" or "partialFinish" })
+        {
+            // No full report resolved this batch. The last raw progress may
+            // belong to a different task. Only compare matching counterevidence.
+            return new(null, JobDisposition.EvidenceOnly, before);
+        }
         if (!status.Active.HasValue) return MissingNumber(before, time);
         if (Pending(before, status, time) is { } pending) return pending;
         if (status.Job?.Phase == "idle")

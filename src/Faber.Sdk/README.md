@@ -55,6 +55,7 @@ PrinterObservation observation = snapshot.Build();
 - `Constraints.Interrupted` 表示本次观测内出现了不可沿用原关联的切换，例如另一活动单接手后又报原编号。孤立的异号、异盘结束增量不能单独证明切换。`NumberGap` 表示任务编号曾缺失，恢复后需要新的肯定证据。
 - 可选的 `Constraints.AfterIdle` 表示本轮在当前读数之前明确见过空闲。撤销空闲前的关联和跳件，之后的完整活动报告可重新分配编号。`Interrupted` 和 `NumberGap` 从最近一次空闲后重新计算。这些标记只针对当前观测。旧驱动可省略整个 `Constraints`，组件版本及原有构造参数保持不变。
 - `EndEvidence` 须关联当前任务。完整证据确认正常结束用 `finish`，明确取消用 `cancel`，明确故障结束用 `fault`，只能确认停止用 `stop`，证据冲突用 `conflict`。缺少当前任务的有效完整基线时，可用 `Phase=unknown` 和 `partialStop` 或 `partialFinish` 表示仅在增量看到停止或完成，供复核冲突。这两种值不能确认结束。已有完整基线核实的停止原因和错误码不会因可选身份字段缺测或错误码清零而消失。此时仍应隐藏失效的跳件清单。缺少判断能力时留空。所有字段不得含凭据或诊断文本。
+- `EndHints` 为可选的同轮结束增量候选。按设备任务号、盘号分组，附标题、工程摘要、已知错误码及 `partialStop`、`partialFinish`、`partialFault`、`partialCancel` 或 `conflict`。不得传原始文件路径。只有增量时，服务可用匹配项排除矛盾结论，不能据此确认结束。完整停止帧缺盘号时，驱动先保守报告冲突。仅在有独立核实的盘号时，服务才可用同轮候选和完整帧本身的证据（`EndEvidenceWithoutHints`）重新核对原因。该数组不写入登记，也不发布到订阅。
 
 ## 0.3.2 可选连接探测
 

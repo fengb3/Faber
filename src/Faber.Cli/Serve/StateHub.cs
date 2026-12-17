@@ -332,7 +332,10 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
         }
         var job = result.Job is null || result.Progress is null ? null
             : feed.Jobs.Observe(result.Job, result.Progress.ObservedAt);
-        Publish(feed, result.Progress, job, alert, result.Parts);
+        if (result.Job?.Tracking.Disposition == JobDisposition.EvidenceOnly)
+            Publish(feed, null, alert: alert, parts: result.Parts);
+        else
+            Publish(feed, result.Progress, job, alert, result.Parts);
         return retryNow;
     }
 

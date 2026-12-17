@@ -527,6 +527,12 @@ public sealed class PrinterProbeTests : IDisposable
     [Theory]
     [InlineData("foreign-number")]
     [InlineData("foreign-number-bare")]
+    [InlineData("foreign-plate-path")]
+    [InlineData("foreign-plate-path-first")]
+    [InlineData("fault-first")]
+    [InlineData("cancel-first")]
+    [InlineData("fault-cleared")]
+    [InlineData("cancel-cleared")]
     [InlineData("foreign-plate")]
     [InlineData("foreign-plate-first")]
     [InlineData("foreign-plate-bare")]
@@ -548,16 +554,8 @@ public sealed class PrinterProbeTests : IDisposable
             new ClientGrants(home.FullName, TimeProvider.System), limit.Token);
         var clock = new TestClock();
         var hub = new StateHub(() => registry.List(), clock);
-        Subscriber Subscribe()
-        {
-            var client = new Subscriber();
-            hub.Apply(client, new("subscribe", "1", SubId: "j", Topics: ["printer.job", "printer.progress"]));
-            Assert.True(client.Queue.Reader.TryRead(out var frame));
-            Assert.Equal("subscribed", frame.Type);
-            return client;
-        }
-
-        var existing = Subscribe();
+        var existing = SubscribeJobAndProgress(hub);
+        JsonElement? previousJob = null;
         async Task<JsonElement> SampleAsync(int percent, params string[] frames)
         {
             clock.Advance(3);
@@ -566,15 +564,18 @@ public sealed class PrinterProbeTests : IDisposable
             Assert.Contains("pushall", request.ConvertPayloadToString(), StringComparison.Ordinal);
             foreach (var frame in frames) await broker.ReportAsync(frame, limit.Token);
             await hub.DrainAsync().WaitAsync(limit.Token);
-            var newcomer = Subscribe();
+            var newcomer = SubscribeJobAndProgress(hub);
             Assert.True(newcomer.Queue.Reader.TryRead(out var snapshot));
             Assert.True(existing.Queue.Reader.TryRead(out var update));
             Assert.Equal("snapshot", snapshot.Type);
             Assert.Equal(percent, update.Data!["progress"]!.Value.GetProperty("percent").GetInt32());
             Assert.Equal(percent, snapshot.Data!["progress"]!.Value.GetProperty("percent").GetInt32());
             var job = snapshot.Data["job"]!.Value;
-            if (percent != 62)
-                Assert.Equal(job.GetRawText(), update.Data["job"]!.Value.GetRawText());
+            if (update.Data.TryGetValue("job", out var changed))
+                Assert.Equal(job.GetRawText(), changed!.Value.GetRawText());
+            else
+                AssertSameJob(previousJob!.Value, job);
+            previousJob = job;
             Assert.False(existing.Queue.Reader.TryPeek(out _));
             hub.Disconnect(newcomer);
             Assert.Equal(registry.Get("bench").Association!.JobId, job.GetProperty("jobId").GetString());
@@ -583,6 +584,24 @@ public sealed class PrinterProbeTests : IDisposable
 
         await CheckContinuityAsync(scenario, SampleAsync);
         Assert.Equal(4, broker.RequestCount);
+    }
+
+    private static Subscriber SubscribeJobAndProgress(StateHub hub)
+    {
+        var client = new Subscriber();
+        hub.Apply(client, new("subscribe", "1", SubId: "j", Topics: ["printer.job", "printer.progress"]));
+        Assert.True(client.Queue.Reader.TryRead(out var frame));
+        Assert.Equal("subscribed", frame.Type);
+        return client;
+    }
+
+    private static void AssertSameJob(JsonElement previous, JsonElement current)
+    {
+        foreach (var property in current.EnumerateObject())
+        {
+            if (property.Name != "observedAt")
+                Assert.Equal(previous.GetProperty(property.Name).GetRawText(), property.Value.GetRawText());
+        }
     }
 
     private static async Task CheckContinuityAsync(string scenario, Func<int, string[], Task<JsonElement>> sample)
@@ -605,8 +624,16 @@ public sealed class PrinterProbeTests : IDisposable
         var start = await SampleAsync(1, Full(1));
         Assert.Equal("job-submit", start.GetProperty("jobId").GetString());
         Assert.Equal(12, start.GetProperty("skippedObjectIds")[0].GetInt32());
+        const string pathOnly = """{"print":{"msg":1,"task_id":71,"gcode_file":"Metadata/plate_1.gcode","gcode_state":"RUNNING"}}""";
+        if (scenario is "fault-first" or "cancel-first" or "fault-cleared" or "cancel-cleared")
+        {
+            await CheckStopAsync(scenario, sample, active, foreign, plate);
+            return;
+        }
         var next = scenario switch
         {
+            "foreign-plate-path" => await SampleAsync(47, pathOnly, plate, Full(47)),
+            "foreign-plate-path-first" => await SampleAsync(47, plate, pathOnly, Full(47)),
             "foreign-number-bare" => await SampleAsync(47, """{"print":{"msg":1,"task_id":71,"gcode_state":"RUNNING"}}""", foreign, Full(47)),
             "foreign-number" => await SampleAsync(47, active, foreign, Full(47)),
             "foreign-plate" => await SampleAsync(47, active, plate, Full(47)),
@@ -627,8 +654,40 @@ public sealed class PrinterProbeTests : IDisposable
         var end = await SampleAsync(100, Full(100));
         Assert.Equal(id, end.GetProperty("jobId").GetString());
         Assert.Equal("completed", end.GetProperty("result").GetString());
+        AssertContinuitySkips(same, end);
+    }
+
+    private static void AssertContinuitySkips(bool same, JsonElement end)
+    {
         if (same) Assert.Equal(12, end.GetProperty("skippedObjectIds")[0].GetInt32());
         else Assert.Equal(JsonValueKind.Null, end.GetProperty("skippedObjectIds").ValueKind);
+    }
+
+    private static async Task CheckStopAsync(string scenario, Func<int, string[], Task<JsonElement>> sample,
+        string active, string foreign, string plate)
+    {
+        bool fault = scenario.StartsWith("fault", StringComparison.Ordinal);
+        bool cleared = scenario.EndsWith("cleared", StringComparison.Ordinal);
+        int first = fault ? 50348034 : 50348044;
+        int last = fault ? 50348044 : 50348034;
+        string delta = $$$"""
+            {"print":{"msg":1,"task_id":71,"gcode_state":"FAILED","plate_idx":1,"print_error":{{{first}}}}}
+            """;
+        static string Full(int percent, int code) => $$$"""
+            {"print":{"msg":0,"task_id":71,"subtask_name":"pair","plate_idx":1,"gcode_file":"Metadata/plate_1.gcode",
+            "gcode_state":"FAILED","mc_percent":{{{percent}}},"print_error":{{{code}}}}}
+            """;
+        var decision = await sample(47, [active, delta, foreign, plate, foreign, Full(47, cleared ? 0 : last)]);
+        Assert.Equal("job-submit", decision.GetProperty("jobId").GetString());
+        string result = fault ? "failed" : "terminated";
+        Assert.Equal(cleared ? result : null, decision.GetProperty("result").GetString());
+        Assert.Equal(cleared ? first : last, decision.GetProperty("errorCode").GetInt32());
+        var confirm = await sample(62, [plate, foreign, Full(62, last)]);
+        Assert.Equal("endedUnknown", confirm.GetProperty("result").GetString());
+        var repeat = await sample(100, [Full(100, last)]);
+        Assert.Equal("job-submit", repeat.GetProperty("jobId").GetString());
+        Assert.Equal("endedUnknown", repeat.GetProperty("result").GetString());
+        Assert.Equal(12, repeat.GetProperty("skippedObjectIds")[0].GetInt32());
     }
 
     [Fact]

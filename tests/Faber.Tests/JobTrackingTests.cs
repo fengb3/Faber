@@ -398,6 +398,171 @@ public sealed class JobTrackingTests : IDisposable
         Assert.Null(end.SkippedObjectIds);
     }
 
+    private const string OtherTask = """{"msg":1,"task_id":72,"gcode_state":"FAILED","print_error":50348044}""";
+    private const string OtherPlate = """{"msg":1,"task_id":71,"plate_idx":2,"gcode_state":"FINISH","s_obj":[13]}""";
+    private const string OtherPath = """
+        {"msg":1,"task_id":71,"gcode_file":"Metadata/plate_2.gcode","gcode_state":"FAILED","print_error":50348034}
+        """;
+
+    [Theory]
+    [InlineData(50348034, 50348044, null, "endedUnknown")]
+    [InlineData(50348044, 50348034, null, "endedUnknown")]
+    [InlineData(50348034, 0, "failed", "failed")]
+    [InlineData(50348044, 0, "terminated", "terminated")]
+    [InlineData(0, 50348034, "failed", "failed")]
+    [InlineData(0, 50348044, "terminated", "terminated")]
+    public void Interleaved_foreign_ends_neither_erase_nor_contribute_reasons(int first, int last, string? initial, string result)
+    {
+        string[][] insertions = [[], [OtherTask], [OtherPlate], [OtherPath], [OtherTask, OtherPlate, OtherPath, OtherTask]];
+        foreach (var late in insertions)
+        {
+            foreach (string member in new[] { "", ""","plate_idx":1 """, ""","gcode_file":"plate_1.gcode" """ })
+            {
+                string delta = $$"""{"msg":1,"task_id":71,"gcode_state":"FAILED","print_error":{{first}}{{member}}}""";
+                string complete = $$"""
+                    {"msg":0,"task_id":71,"plate_idx":1,"subtask_name":"same","gcode_file":"Metadata/plate_1.gcode",
+                    "gcode_state":"FAILED","print_error":{{last}}}
+                    """;
+                CheckSequence([delta, .. late, complete], initial, result);
+                CheckSequence([.. late, delta, complete], initial, result);
+                CheckSequence([delta, complete, .. late], initial, result);
+            }
+        }
+    }
+
+    private void CheckSequence(string[] input, string? initial, string result)
+    {
+        Sample(Probe("""{"msg":0,"gcode_state":"IDLE","task_id":0}"""));
+        var start = Sample(Status(skips: [12]));
+        var decision = Sample(Probe(input));
+        Assert.Equal(start.JobId, decision.JobId);
+        Assert.Equal(initial, decision.Result);
+        Assert.Equal([12], decision.SkippedObjectIds!);
+        var repeat = Sample(Status(end: "stop"));
+        Assert.Equal(start.JobId, repeat.JobId);
+        Assert.Equal(result, repeat.Result);
+        Assert.Equal([12], repeat.SkippedObjectIds!);
+    }
+
+    [Theory]
+    [InlineData(50348034, "cancel")]
+    [InlineData(50348044, "fault")]
+    public void Interleaved_partial_stop_can_contradict_but_not_prove_a_later_end(int code, string opposite)
+    {
+        var start = Sample(Status(skips: [12]));
+        var partial = Sample(Probe($$"""{"msg":1,"task_id":71,"plate_idx":1,"gcode_state":"FAILED","print_error":{{code}}}""", OtherTask));
+        Assert.Null(partial.Result);
+        Assert.True(registry.Get("desk").Association!.Active);
+        Assert.Null(Sample(Probe(OtherPlate)).Result);
+        var first = Sample(Status(end: opposite));
+        Assert.Equal(start.JobId, first.JobId);
+        Assert.Null(first.Result);
+        Assert.Equal("endedUnknown", Sample(Status(end: opposite)).Result);
+    }
+
+    [Theory]
+    [InlineData("""{"msg":1,"task_id":72,"gcode_state":"RUNNING"}""")]
+    [InlineData("""{"msg":1,"task_id":71,"plate_idx":2,"gcode_state":"RUNNING"}""")]
+    [InlineData("""{"msg":1,"task_id":71,"gcode_file":"private/other.gcode"}""")]
+    [InlineData("""{"msg":1,"task_id":0,"gcode_state":"IDLE"}""")]
+    public void Interleaved_real_boundary_cannot_restore_an_old_candidate(string boundary)
+    {
+        Sample(Status(skips: [12]));
+        var status = Probe(
+            """{"msg":1,"task_id":71,"plate_idx":1,"gcode_state":"RUNNING","gcode_file":"plate_1.gcode"}""",
+            """{"msg":1,"task_id":71,"plate_idx":1,"gcode_state":"FAILED","print_error":50348034}""",
+            OtherTask, boundary, OtherPlate,
+            """{"msg":0,"task_id":71,"plate_idx":1,"gcode_state":"FAILED","gcode_file":"plate_1.gcode","print_error":50348044}""");
+        var end = Sample(status);
+        Assert.Null(end.JobId);
+        Assert.Null(end.SkippedObjectIds);
+        Assert.Null(end.Result);
+        Assert.Null(Sample(Status(end: "cancel")).Result);
+    }
+
+    [Theory]
+    [InlineData(50348034, 0, "failed")]
+    [InlineData(50348044, 0, "terminated")]
+    [InlineData(50348034, 50348044, null)]
+    [InlineData(50348044, 50348034, null)]
+    public void Interleaved_sparse_full_report_uses_registered_plate(int first, int last, string? expected)
+    {
+        var active = Sample(Status(skips: [12]));
+        var end = Sample(Probe(OtherPlate, OtherTask,
+            $$"""{"msg":1,"task_id":71,"plate_idx":1,"gcode_state":"FAILED","print_error":{{first}}}""",
+            OtherPath, $$"""{"msg":0,"task_id":71,"gcode_state":"FAILED","print_error":{{last}}}"""));
+        Assert.Equal(active.JobId, end.JobId);
+        Assert.Equal(expected, end.Result);
+        Assert.Equal(last == 0 ? first : last, end.ErrorCode);
+        Assert.Equal(expected ?? "endedUnknown", Sample(Status(end: "stop")).Result);
+    }
+
+    [Theory]
+    [InlineData("subtask_name", "other")]
+    [InlineData("gcode_file", "other/plate_1.gcode")]
+    public void Interleaved_sparse_end_cannot_hide_a_matching_plate_identity_conflict(string field, string value)
+    {
+        Sample(Probe("""
+            {"msg":0,"task_id":71,"subtask_name":"same","plate_idx":1,"gcode_state":"RUNNING",
+            "gcode_file":"plate_1.gcode","print_type":"local","s_obj":[12]}
+            """));
+        var reading = Sample(Probe(
+            $$"""{"msg":1,"task_id":71,"plate_idx":1,"gcode_state":"FAILED","{{field}}":"{{value}}","print_error":50348034}""",
+            OtherTask, OtherPlate, """{"msg":0,"task_id":71,"gcode_state":"FAILED","print_error":50348044}"""));
+        Assert.Null(reading.JobId);
+        Assert.Null(reading.Result);
+        Assert.Null(reading.SkippedObjectIds);
+        Assert.Null(Sample(Status(end: "cancel")).JobId);
+    }
+
+    [Theory]
+    [InlineData(50348034, 50348044, "terminated")]
+    [InlineData(50348044, 50348034, "failed")]
+    public void Interleaved_unscoped_conflict_is_resolved_only_with_a_verified_plate(int first, int last, string result)
+    {
+        var start = Sample(Status());
+        string end = $$"""{"msg":0,"task_id":71,"gcode_state":"FAILED","print_error":{{last}}}""";
+        foreach (int plate in new[] { 2, 1 })
+        {
+            var status = Probe(
+                $$"""{"msg":1,"task_id":71,"plate_idx":{{plate}},"gcode_state":"FAILED","print_error":{{first}}}""",
+                OtherTask, end);
+            Assert.Equal("conflict", status.Job!.EndEvidence);
+            var decision = Sample(status);
+            Assert.Equal(start.JobId, decision.JobId);
+            Assert.Equal(plate == 2 ? result : "endedUnknown", decision.Result);
+        }
+    }
+
+    [Theory]
+    [InlineData(50348034, 50348044)]
+    [InlineData(50348044, 50348034)]
+    public void Interleaved_missing_number_preserves_counterevidence_only(int first, int last)
+    {
+        var start = Sample(Status(skips: [12]));
+        var end = Sample(Probe(
+            $$"""{"msg":1,"task_id":71,"plate_idx":1,"gcode_state":"FAILED","print_error":{{first}}}""",
+            OtherPlate, OtherTask, """{"msg":1,"task_id":null,"gcode_state":"FAILED"}""",
+            $$"""{"msg":0,"task_id":71,"plate_idx":1,"gcode_state":"FAILED","print_error":{{last}}}"""));
+        Assert.Equal(start.JobId, end.JobId);
+        Assert.Null(end.SkippedObjectIds);
+        Assert.Null(end.Result);
+        Assert.Equal("endedUnknown", Sample(Status(end: "stop")).Result);
+    }
+
+    [Fact]
+    public void Interleaved_temperature_does_not_select_the_last_unverified_end()
+    {
+        var start = Sample(Status());
+        var end = Sample(Probe(
+            """{"msg":1,"task_id":71,"gcode_state":"FAILED","print_error":50348034}""",
+            OtherTask, """{"msg":1,"bed_temper":29}""", OtherPlate,
+            """{"msg":0,"task_id":71,"plate_idx":1,"gcode_state":"FAILED","print_error":50348044}"""));
+        Assert.Equal(start.JobId, end.JobId);
+        Assert.Null(end.Result);
+        Assert.Equal("endedUnknown", Sample(Status(end: "cancel")).Result);
+    }
+
     private static PrintStatus Probe(params string[] frames)
     {
         var reports = new BambuReports("20P000000000001") { IncludeJob = true };

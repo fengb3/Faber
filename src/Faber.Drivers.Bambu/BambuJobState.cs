@@ -23,7 +23,6 @@ internal sealed partial class BambuReports
     private bool interrupted;
     private bool afterIdle;
     private bool unconfirmedActive;
-    private (string? Title, string? File)? beforeEndPlate;
     private int? verifiedStop;
     private bool numberGap;
     private bool sawActive;
@@ -35,7 +34,9 @@ internal sealed partial class BambuReports
     internal int? JobPlate => plateId is > 0 ? plateId : null;
     internal string? JobTitle => subtaskName;
     internal string? JobFile => gcodeFile;
-    internal bool HasJobFault => JobError is 0x03004000 or 0x03004002 or 0x05004003;
+    internal bool HasJobFault => IsJobFault(JobError);
+    private static bool IsJobFault(int? code) => code is 0x03004000 or 0x03004002 or 0x05004003;
+    private static bool IsCancellation(int? code) => code is 0x0300400C or 0x0500400E;
 
     internal bool ConflictingPlatePath
     {
@@ -70,18 +71,32 @@ internal sealed partial class BambuReports
         string member = file;
         if (file.StartsWith(absolute, StringComparison.Ordinal)) member = file[absolute.Length..];
         else if (file.StartsWith(prefix, StringComparison.Ordinal)) member = file[prefix.Length..];
-        return member.StartsWith("plate_", StringComparison.Ordinal) && member.EndsWith(".gcode", StringComparison.Ordinal)
-            && int.TryParse(member.AsSpan()[6..^6], NumberStyles.None, CultureInfo.InvariantCulture, out int plate)
-            && plate > 0 ? member : file;
+        return MemberPlate(member).HasValue ? member : file;
     }
+
+    private static int? MemberPlate(string? member) =>
+        member is { Length: > 12 } && member.StartsWith("plate_", StringComparison.Ordinal)
+            && member.EndsWith(".gcode", StringComparison.Ordinal)
+            && int.TryParse(member.AsSpan()[6..^6], NumberStyles.None, CultureInfo.InvariantCulture, out int plate)
+            && plate > 0 ? plate : null;
+
+    private int? KnownPlate => observedPlate ?? MemberPlate(observedFile);
+
+    private static int? ReportPlate(JsonElement print) =>
+        ReadInt(print, "plate_idx", null) is > 0 and var plate
+            ? plate : MemberPlate(CanonicalFile(ReadString(print, "gcode_file", null)));
 
     private JobDetails JobDetailsFor(PrinterSnapshot status, bool isX2D)
     {
-        var details = CurrentJob(status, isX2D);
+        var partial = status.State == "FAILED" ? "partialStop" : "partialFinish";
+        var details = pendingEnd is null ? CurrentJob(status, isX2D)
+            : new JobDetails("unknown", JobPlate, null, null, partial);
         if (!isX2D) return details;
-        return details with
+        var pending = pendingEnd;
+        return ScopeEnds(details) with
         {
-            Constraints = new(observedTitle, observedPlate, ProjectKey(observedFile), interrupted, numberGap)
+            Constraints = new(observedTitle ?? pending?.Title, KnownPlate ?? pending?.Plate,
+                ProjectKey(observedFile ?? pending?.File), interrupted || (pendingEnds.Count == 1 && pending?.Changed == true), numberGap)
             {
                 AfterIdle = afterIdle && status.State != "IDLE"
             }
@@ -153,6 +168,14 @@ internal sealed partial class BambuReports
         status.DeviceTaskId is null && (print.TryGetProperty("task_id", out _) || status.State is not null
         || subtaskName is not null || JobPlate is not null || gcodeFile is not null);
 
+    private void TrackJob(JsonElement print, PrinterSnapshot status, bool full, bool changed, bool switched)
+    {
+        numberGap |= MissingJobNumber(print, status);
+        if (full) hasJobBaseline = status.DeviceTaskId is not null && status.State != "IDLE" && JobActive(status.State).HasValue;
+        else if (changed || status.State == "IDLE") hasJobBaseline = false;
+        TrackTerminalStates(status, switched, full);
+    }
+
     private void ChangeProject(PrinterSnapshot status, bool idle)
     {
         // Idle is a positive boundary. Only switches *after* it can invalidate
@@ -172,7 +195,6 @@ internal sealed partial class BambuReports
                 || (observedTask == status.DeviceTaskId && (observedFile is not null || observedTitle is not null));
             sawSwitch = true;
         }
-        beforeEndPlate = null;
         observedTask = null;
         observedPlate = null;
         observedTitle = null;
@@ -206,7 +228,6 @@ internal sealed partial class BambuReports
             sawFullEnd = false;
             return;
         }
-        RecordPlateOrigin(status.State, full);
         sawActive |= active;
         observedTask = status.DeviceTaskId;
         observedPlate ??= JobPlate;
@@ -218,7 +239,7 @@ internal sealed partial class BambuReports
         sawFinish |= status.State == "FINISH";
         // Only documented X2D print_error values count, never HMS or command replies.
         // Keep the raw latest code separate from the cumulative reason.
-        bool canceled = JobError is 0x0300400C or 0x0500400E;
+        bool canceled = IsCancellation(JobError);
         if (canceled || HasJobFault) terminalError = JobError;
         if (hasJobBaseline && status.State == "FAILED") verifiedStop = terminalError;
         sawCancellation |= canceled;
@@ -244,50 +265,26 @@ internal sealed partial class BambuReports
         return plateId is > 0 && (gcodeFile == member || gcodeFile == "Metadata/" + member || gcodeFile == "/data/Metadata/" + member);
     }
 
-    // A bare active delta can arrive on either side of a late end. Do not
-    // promote a plate seen only in that end to a verified active constraint.
-    private void RecordPlateOrigin(string? state, bool full)
-    {
-        if (full || JobActive(state) == true)
-            beforeEndPlate = null;
-        else if (observedPlate is null && JobPlate.HasValue && !sawFullEnd && state is "FAILED" or "FINISH")
-            beforeEndPlate = (observedTitle, observedFile);
-    }
-
-    private bool DiscardUnconfirmedPlate(JsonElement print, string? task)
-    {
-        if (beforeEndPlate is not { } prior || task != observedTask
-            || JobActive(ReadString(print, "gcode_state", null)) != true
-            || ReadInt(print, "plate_idx", null) == observedPlate)
-            return false;
-
-        observedPlate = null;
-        (observedTitle, observedFile) = prior;
-        beforeEndPlate = null;
-        return true;
-    }
-
     private bool DifferentNumberOrPlate(string? task, int? plate) =>
         observedTask is not null && task is not null && (observedTask != task
-            || (observedPlate.HasValue && plate is > 0 && observedPlate != plate));
+            || (KnownPlate.HasValue && plate is > 0 && KnownPlate != plate));
 
     private bool ForeignTerminalDelta(JsonElement print, string? task, bool full)
     {
-        if (!IncludeJob || full || !sawActive || sawStop || sawFinish
-            || ReadString(print, "gcode_state", null) is not ("FAILED" or "FINISH")
-            || !DifferentNumberOrPlate(task, ReadInt(print, "plate_idx", null)))
+        if (!IncludeJob || full || ReadString(print, "gcode_state", null) is not ("FAILED" or "FINISH")
+            || !DifferentNumberOrPlate(task, ReportPlate(print)))
             return false;
 
         // An uncorroborated number alone is not enough to report a running phase
         // after a competing end. Keep the identity for the next full report.
-        unconfirmedActive = observedTitle is null && observedPlate is null && observedFile is null;
+        unconfirmedActive = sawActive && !sawStop && !sawFinish && observedTitle is null && KnownPlate is null && observedFile is null;
         return true;
     }
 
     // Missing optional fields do not retract a previously verified constraint.
     private bool ProjectChanged(JsonElement print, string? task) =>
         observedTask is not null && task is not null &&
-        (DifferentNumberOrPlate(task, ReadInt(print, "plate_idx", null))
+        (DifferentNumberOrPlate(task, ReportPlate(print))
             || (observedTitle is not null && ReadString(print, "subtask_name", null) is { } title && title != observedTitle)
             || (observedFile is not null && ReadString(print, "gcode_file", null) is { } file && CanonicalFile(file) != observedFile));
 

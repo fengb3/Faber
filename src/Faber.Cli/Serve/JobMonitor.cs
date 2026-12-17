@@ -36,7 +36,9 @@ internal sealed class JobMonitor
     internal JobReading Observe(JobObservation observation, DateTime time)
     {
         var (status, tracking) = observation;
-        if (tracking.Disposition == JobDisposition.Rejected)
+        if (tracking.Disposition == JobDisposition.EvidenceOnly)
+            ObserveHints(status.Job, tracking.Expected);
+        if (tracking.Disposition is JobDisposition.Rejected or JobDisposition.EvidenceOnly)
             return new(time, null, null, null, null, null, "unknown", null, null, null, null);
 
         var details = status.Job;
@@ -71,7 +73,7 @@ internal sealed class JobMonitor
             return active;
         }
 
-        return ObserveEnd(reading, details?.EndEvidence, tracking, details?.Constraints?.ProjectKey);
+        return ObserveEnd(reading, details, tracking);
     }
 
     private static string Phase(PrintStatus status) => status.Job?.Phase switch
@@ -81,8 +83,9 @@ internal sealed class JobMonitor
         _ => "unknown"
     };
 
-    private JobReading ObserveEnd(JobReading reading, string? next, JobTracking tracking, string? currentKey)
+    private JobReading ObserveEnd(JobReading reading, JobDetails? details, JobTracking tracking)
     {
+        var next = ScopedEvidence(details);
         if (tracked is null || tracked.DeviceTaskId != reading.DeviceTaskId) return reading;
         if ((tracking.Expected is { } association && association.JobId != tracked.JobId)
             || (reading.Phase == "ended" && tracking.Disposition == JobDisposition.Unidentified))
@@ -92,21 +95,72 @@ internal sealed class JobMonitor
         }
         if (reading.Phase == "ended")
         {
-            projectKey ??= tracking.Expected?.ProjectKey ?? currentKey;
+            projectKey ??= tracking.Expected?.ProjectKey ?? details?.Constraints?.ProjectKey;
             lastNumberGap = tracking.Expected?.LastNumberGap ?? default;
             if (needsConfirmation && next is not ("cancel" or "fault" or "finish"))
             {
                 MergeEvidence(next);
                 return reading;
             }
+            reading = ResolvePlateEvidence(reading, tracking.Expected, details?.EndHints);
             tracked = End(tracked, reading, next);
             needsConfirmation = false;
             return tracked;
         }
         // Unverified terminal deltas may contradict a later full report,
         // but can neither prove an end nor retire an active association.
-        if (next is "partialStop" or "partialFinish") MergeEvidence(next);
+        if (details?.EndHints is { Length: > 0 }) ObserveHints(details, tracking.Expected);
+        else if (next is "partialStop" or "partialFinish") MergeEvidence(next);
         return reading;
+    }
+
+    private string? ScopedEvidence(JobDetails? details) =>
+        tracked?.Plate is not null && details is { EndEvidence: "conflict", EndHints.Length: > 0,
+            EndEvidenceWithoutHints: "stop" or "fault" or "cancel" or "finish" }
+            ? details.EndEvidenceWithoutHints : details?.EndEvidence;
+
+    private void ObserveHints(JobDetails? details, JobAssociation? association)
+    {
+        if (tracked?.JobId is null || details?.EndHints is null
+            || (association is not null && tracked.JobId != association.JobId)) return;
+        foreach (var hint in details.EndHints.Where(h => Matches(h, tracked, association)))
+            MergeEvidence(hint.Evidence);
+    }
+
+    private JobReading ResolvePlateEvidence(JobReading reading, JobAssociation? association, JobEndHint[]? hints)
+    {
+        if (tracked is null || hints is null) return reading;
+        foreach (var hint in hints)
+        {
+            if (!Matches(hint, tracked, association)) continue;
+            // Only corroborate a cause with a full end in this very probe,
+            // scoped to a positively identified plate. Otherwise it can only veto.
+            var cause = hint.Evidence switch
+            {
+                "partialFault" => "fault",
+                "partialCancel" => "cancel",
+                _ => null
+            };
+            if (cause is not null && hint.ErrorCode.HasValue && hint.Plate.HasValue && hint.Plate == (tracked.Plate ?? association?.Plate)
+                && !needsConfirmation && reading.State == "FAILED")
+            {
+                MergeEvidence(cause);
+                if (reading.ErrorCode is null or 0) reading = reading with { ErrorCode = hint.ErrorCode };
+            }
+            else MergeEvidence(hint.Evidence);
+        }
+        return reading;
+    }
+
+    private bool Matches(JobEndHint hint, JobReading current, JobAssociation? association)
+    {
+        return hint.Evidence is "partialFault" or "partialCancel" or "partialStop" or "partialFinish" or "conflict"
+            && hint.DeviceTaskId == current.DeviceTaskId
+            && Compatible(hint.Title, current.JobName ?? association?.Name)
+            && Compatible(hint.Plate, current.Plate ?? association?.Plate)
+            && Compatible(hint.ProjectKey, projectKey ?? association?.ProjectKey);
+
+        static bool Compatible<T>(T? a, T? b) => a is null || b is null || EqualityComparer<T>.Default.Equals(a, b);
     }
 
     private bool Conflicts(PrintStatus status, JobTracking tracking) =>
@@ -150,6 +204,10 @@ internal sealed class JobMonitor
             (null, _) => next,
             ("partialFinish", "finish") => next,
             ("finish", "partialFinish") => evidence,
+            ("partialCancel", "cancel") or ("partialFault", "fault") => next,
+            ("cancel", "partialCancel") or ("fault", "partialFault") => evidence,
+            ("partialStop" or "stop", "partialCancel" or "partialFault") => next,
+            ("partialCancel" or "partialFault", "partialStop" or "stop") => evidence,
             ("partialStop" or "stop", "stop" or "cancel" or "fault") => next,
             ("stop" or "cancel" or "fault", "stop" or "partialStop") => evidence,
             _ => evidence == next ? evidence : "conflict"

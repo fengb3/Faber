@@ -270,7 +270,7 @@ internal sealed partial class BambuReports
             MergeComponents(print, full, receivedAt);
             return;
         }
-        bool discarded = DiscardUnconfirmedPlate(print, task);
+        bool discarded = SelectEndEvidence(print, task, full);
         bool switched = ProjectChanged(print, task);
         bool changed = IncludeJob && (discarded || switched || task != Latest?.DeviceTaskId || InvalidatesJobBaseline(print));
         bool reset = full || changed;
@@ -290,13 +290,8 @@ internal sealed partial class BambuReports
             ReadTemperature(print, "bed_temper", temperatures?.BedCelsius),
             receivedAt) { DeviceTaskId = task };
 
-        if (IncludeJob)
-        {
-            numberGap |= MissingJobNumber(print, Latest);
-            if (full) hasJobBaseline = task is not null && Latest.State != "IDLE" && JobActive(Latest.State).HasValue;
-            else if (changed || Latest.State == "IDLE") hasJobBaseline = false;
-            TrackTerminalStates(Latest, switched, full);
-        }
+        if (IncludeJob && pendingEnd is null)
+            TrackJob(print, Latest, full, changed, switched);
         DiscardConflictingLayer();
         MergeComponents(print, full, receivedAt);
     }
