@@ -10,6 +10,8 @@ public sealed class JobPreflightAcceptanceTests
 {
     private const string Report = """
         {"print":{"command":"push_status","msg":0,"gcode_state":"FINISH","ipcam":{"timelapse":"disable"},"home_flag":256,
+        "device":{"nozzle":{"exist":3,"info":[{"id":0,"type":"HS00","diameter":0.4},{"id":1,"type":"HS01","diameter":0.4}]},
+        "extruder":{"info":[{"id":0,"hnow":0,"info":8},{"id":1,"hnow":1,"info":8}]}},
         "ams":{"ams_exist_bits":"11","tray_exist_bits":"10003","ams":[
           {"id":"0","tray":[{"id":"0","tray_type":"PETG","tray_color":"00000000"},
                             {"id":"1","tray_type":"PETG","tray_color":"875718FF"}]},
@@ -87,6 +89,11 @@ public sealed class JobPreflightAcceptanceTests
             ; printer_model = Bambu Lab X2D
             ; filament_type = PETG
             ; filament_colour = #000000
+            ; physical_extruder_map = 1,0
+            ; nozzle_diameter = 0.4,0.4
+            ; nozzle_volume_type = Standard,Standard
+            ; filament_map = 1
+            ; filament_nozzle_map = 0
             ; CONFIG_BLOCK_END
             G1 X1 Y1 E1
             """u8.ToArray());
@@ -117,15 +124,35 @@ public sealed class JobPreflightAcceptanceTests
             xml.Write("""
                 <config>
                   <plate><metadata key="index" value="1"/><metadata key="printer_model_id" value="N6"/>
-                    <filament id="2" type="PETG" color="#875718"/></plate>
+                    <filament id="2" type="PETG" color="#875718" group_id="0" nozzle_diameter="0.4" volume_type="Standard"/>
+                    <nozzle id="0" extruder_id="1" nozzle_diameter="0.4" volume_type="Standard"/></plate>
                   <plate><metadata key="index" value="2"/><metadata key="printer_model_id" value="N6"/>
-                    <filament id="1" type="PETG" color="#00000000"/><filament id="3" type="PLA-S" color="#00000000"/></plate>
+                    <filament id="1" type="PETG" color="#00000000" group_id="0" nozzle_diameter="0.4" volume_type="Standard"/>
+                    <filament id="3" type="PLA-S" color="#00000000" group_id="1" nozzle_diameter="0.4" volume_type="Standard"/>
+                    <nozzle id="0" extruder_id="1" nozzle_diameter="0.4" volume_type="Standard"/>
+                    <nozzle id="1" extruder_id="2" nozzle_diameter="0.4" volume_type="Standard"/></plate>
                 </config>
                 """);
         foreach (string name in new[] { "Metadata/plate_1.gcode", "Metadata/plate_2.gcode" })
         {
             using var gcode = new StreamWriter(zip.CreateEntry(name).Open());
-            gcode.Write("G1 X1 E1");
+            string used = name.EndsWith("1.gcode", StringComparison.Ordinal) ? "2" : "1,3";
+            gcode.Write($"""
+                ; HEADER_BLOCK_START
+                ; filament: {used}
+                ; HEADER_BLOCK_END
+                ; CONFIG_BLOCK_START
+                ; printer_model = X2D
+                ; filament_type = PETG;PETG;PLA-S
+                ; filament_colour = #00000000;#875718;#00000000
+                ; physical_extruder_map = 1,0
+                ; nozzle_diameter = 0.4,0.4
+                ; nozzle_volume_type = Standard,Standard
+                ; filament_map = 1,1,2
+                ; filament_nozzle_map = 0,0,1
+                ; CONFIG_BLOCK_END
+                G1 X1 E1
+                """);
         }
         return file;
     }
