@@ -430,6 +430,73 @@ public sealed class JobTrackingTests : IDisposable
         }
     }
 
+    private const string SparseStop = """{"msg":1,"task_id":71,"gcode_state":"FAILED","print_error":0}""";
+
+    [Theory]
+    [InlineData(50348034, 50348044, null, "endedUnknown")]
+    [InlineData(50348044, 50348034, null, "endedUnknown")]
+    [InlineData(50348034, 0, "failed", "failed")]
+    [InlineData(50348044, 0, "terminated", "terminated")]
+    public void Supplemental_reason_waits_for_full_or_registered_plate(int code, int last, string? initial, string result)
+    {
+        const string foreign = """{"msg":1,"task_id":71,"plate_idx":2,"print_error":50348034}""";
+        const string reset = """{"msg":1,"task_id":71,"plate_idx":1,"print_error":0}""";
+        foreach (string identity in new[] { """ "plate_idx":1""", """ "gcode_file":"Metadata/plate_1.gcode" """ })
+        {
+            string reason = $$"""{"msg":1,"task_id":71,{{identity}},"print_error":{{code}}}""";
+            string full = $$"""{"msg":0,"task_id":71,"gcode_state":"FAILED","plate_idx":1,"print_error":{{last}}}""";
+            string sparse = $$"""{"msg":0,"task_id":71,"gcode_state":"FAILED","print_error":{{last}}}""";
+            CheckSequence([SparseStop, reason, full], initial, result);
+            CheckSequence([SparseStop, foreign, reason, reset, foreign, full], initial, result);
+            CheckSequence([SparseStop, reason, OtherTask, OtherPlate, reset, reason, sparse], initial, result);
+        }
+    }
+
+    [Theory]
+    [InlineData(50348034, 50348044, "terminated")]
+    [InlineData(50348044, 50348034, "failed")]
+    public void Other_plate_supplement_never_supplies_the_registered_reason(int foreign, int current, string result)
+    {
+        string reason = $$"""{"msg":1,"task_id":71,"plate_idx":2,"print_error":{{foreign}}}""";
+        string full = $$"""{"msg":0,"task_id":71,"gcode_state":"FAILED","plate_idx":1,"print_error":{{current}}}""";
+        string sparse = $$"""{"msg":0,"task_id":71,"gcode_state":"FAILED","print_error":{{current}}}""";
+        CheckSequence([SparseStop, reason, full], result, result);
+        CheckSequence([SparseStop, reason, sparse], result, result);
+    }
+
+    [Theory]
+    [InlineData(50348034, "cancel")]
+    [InlineData(50348044, "fault")]
+    public void Supplemental_reason_across_probes_can_only_veto_the_matching_plate(int code, string opposite)
+    {
+        var start = Sample(Status(skips: [12]));
+        var partial = Sample(Probe(SparseStop, $$"""{"msg":1,"task_id":71,"plate_idx":1,"print_error":{{code}}}"""));
+        Assert.Null(partial.Result);
+        Assert.True(registry.Get("desk").Association!.Active);
+        var first = Sample(Status(end: opposite));
+        Assert.Equal(start.JobId, first.JobId);
+        Assert.Null(first.Result);
+        Assert.Equal("endedUnknown", Sample(Status(end: opposite)).Result);
+    }
+
+    [Theory]
+    [InlineData(50348034, 0)]
+    [InlineData(50348044, 0)]
+    [InlineData(50348034, 50348044)]
+    [InlineData(50348044, 50348034)]
+    public void Number_gap_after_scoped_reason_invalidates_confirmation_but_not_counterevidence(int first, int last)
+    {
+        var start = Sample(Status(skips: [12]));
+        var end = Sample(Probe(SparseStop,
+            $$"""{"msg":1,"task_id":71,"plate_idx":1,"print_error":{{first}}}""",
+            """{"msg":1,"task_id":null,"gcode_state":"FAILED"}""",
+            $$"""{"msg":0,"task_id":71,"plate_idx":1,"gcode_state":"FAILED","print_error":{{last}}}"""));
+        Assert.Equal(start.JobId, end.JobId);
+        Assert.Null(end.SkippedObjectIds);
+        Assert.Null(end.Result);
+        Assert.Equal("endedUnknown", Sample(Status(end: "stop")).Result);
+    }
+
     private void CheckSequence(string[] input, string? initial, string result)
     {
         Sample(Probe("""{"msg":0,"gcode_state":"IDLE","task_id":0}"""));

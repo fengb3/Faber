@@ -127,12 +127,29 @@ internal sealed partial class BambuReports
             if (pendingEnds.Count == 0) return false;
         }
 
-        // Update only an unambiguous candidate. Leave every other candidate
-        // intact until a report establishes the boundary.
-        var matches = pendingEnds.Values.Where(end => end.Task == task
-            && (!plate.HasValue || end.Plate == plate)).Take(2).ToArray();
-        if (matches.Length == 1) matches[0].Add(print, null);
+        SupplementTarget(print, task, plate)?.Add(print, null);
         return true;
+    }
+
+    private EndCandidate? SupplementTarget(JsonElement print, string task, int? plate)
+    {
+        if (plate is null)
+        {
+            // A scoped reason is not another end report. Only an unambiguous
+            // end can take a supplement that does not specify its plate.
+            var matches = pendingEnds.Values.Where(end => end.Task == task && (end.Stop || end.Finish))
+                .Take(2).ToArray();
+            return matches.Length == 1 ? matches[0] : null;
+        }
+
+        if (pendingEnds.TryGetValue((task, plate), out var exact)) return exact;
+        if (!pendingEnds.ContainsKey((task, null))) return null;
+
+        // The end lacked a plate. Keep this reason separate until a full
+        // report or the registered plate selects it. Never move the end
+        // itself to the first plate that happens to send telemetry.
+        int? code = ReadInt(print, "print_error", null);
+        return IsJobFault(code) || IsCancellation(code) ? CandidateFor(task, plate) : null;
     }
 
     // Do not fill omitted fields from the current job after discarding a
@@ -179,7 +196,12 @@ internal sealed partial class BambuReports
 
     private void StageEnd(JsonElement print, string task, string state)
     {
-        var plate = ReportPlate(print) ?? KnownPlate;
+        pendingEnd = CandidateFor(task, ReportPlate(print) ?? KnownPlate);
+        pendingEnd.Add(print, state);
+    }
+
+    private EndCandidate CandidateFor(string task, int? plate)
+    {
         if (!pendingEnds.TryGetValue((task, plate), out var candidate))
         {
             // Bound memory even if a peer sends a stream of distinct job numbers.
@@ -187,8 +209,7 @@ internal sealed partial class BambuReports
             candidate = new(task, plate);
             pendingEnds.Add((task, plate), candidate);
         }
-        candidate.Add(print, state);
-        pendingEnd = candidate;
+        return candidate;
     }
 
     private void ApplyEnds(string task, int? plate)
