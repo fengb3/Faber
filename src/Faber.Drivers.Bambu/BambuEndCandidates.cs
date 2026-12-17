@@ -9,7 +9,9 @@ internal sealed partial class BambuReports
     // Keep only normalized facts, never a packet or a cross-probe history.
     private readonly Dictionary<(string Task, int? Plate), EndCandidate> pendingEnds = [];
     private EndCandidate? pendingEnd;
-    private string? ignoredEndTask;
+    private bool ignoredOtherTask;
+    private bool ignoredOtherPlate;
+    private bool HasAmbiguousOwner => ignoredOtherTask || ignoredOtherPlate;
 
     private sealed class EndCandidate(string task, int? plate)
     {
@@ -92,35 +94,52 @@ internal sealed partial class BambuReports
     {
         if (!IncludeJob) return false;
         var state = ReadString(print, "gcode_state", null);
-        if (full || state is not null)
-        {
-            // A number seen only on telemetry must not exclude a different
-            // report. On the same number retain title and path constraints.
-            if (provisionalIdentity && DifferentNumberOrPlate(task, ReportPlate(print))) ClearIdentity();
-            ignoredEndTask = null;
-            if (full || task is null || state is not ("FAILED" or "FINISH")) return false;
-            var plate = ReportPlate(print);
-            if (!DifferentNumberOrPlate(task, plate)) return false;
+        // The task passed by MergeReadings may be inherited from Latest.
+        // Resolve ambiguity before any route can merge or stage a reason.
+        if (!full && task is not null && state is (null or "FAILED" or "FINISH")
+            && HasAmbiguousDeltaOwner(print, task))
+            return true;
 
-            ignoredEndTask = task;
+        if (!full && state is null) return RouteJobSupplement(print, task);
+
+        var plate = ReportPlate(print);
+        if (provisionalIdentity && DifferentNumberOrPlate(task, plate)) ClearIdentity();
+        if (!full && state is ("FAILED" or "FINISH") && DifferentNumberOrPlate(task, plate))
+        {
+            // A second late report cannot resolve the first one's ambiguity.
+            ignoredOtherTask |= task != observedTask;
+            ignoredOtherPlate |= task == observedTask;
             unconfirmedActive = sawActive && !sawStop && !sawFinish
                 && observedTitle is null && KnownPlate is null && observedFile is null;
             return true;
         }
 
-        return RouteTelemetry(print, task);
+        ignoredOtherTask = false;
+        ignoredOtherPlate = false;
+        return false;
     }
 
     // A stop may arrive in a full report or as a state change to an
     // established active job. Either can still lack a confirmed plate.
     private bool HasEndBaseline => sawFullEnd || (hasJobBaseline && (sawStop || sawFinish));
 
+    private bool RouteJobSupplement(JsonElement print, string? task)
+    {
+        if (!RouteTelemetry(print, task)) return false;
+
+        // A foreign supplement can be routed without changing Latest, too.
+        // Its next delta must not inherit the retained job's task number.
+        if (task is not null && Latest?.DeviceTaskId is { } current && task != current)
+            ignoredOtherTask = true;
+        return true;
+    }
+
     private bool RouteTelemetry(JsonElement print, string? task)
     {
         if (task is null && print.TryGetProperty("task_id", out _)) return false; // Explicit gap revokes proof.
         // Once a stop is established, a standalone identity correction
         // must still invalidate evidence from a different job.
-        if (HasEndBaseline && ignoredEndTask is null && !HasSupplement(print)) return false;
+        if (HasEndBaseline && !HasAmbiguousOwner && !HasSupplement(print)) return false;
         var reportedPlate = ReportPlate(print);
         if (reportedPlate is int scope && KnownPlate is null && (pendingEnds.Count == 0 || HasEndBaseline))
         {
@@ -139,12 +158,11 @@ internal sealed partial class BambuReports
         {
             // Telemetry may precede its matching end. Do not mistake the
             // accompanying number for a standalone identity correction.
-            if (pendingEnds.Count == 0) return ignoredEndTask is not null || HasSupplement(print);
+            if (pendingEnds.Count == 0) return HasAmbiguousOwner || HasSupplement(print);
         }
         else
         {
             if (ProjectChanged(print, task)) return false;
-            if (MayFollowIgnoredEnd(print, task, plate)) return true;
             if (pendingEnds.Count == 0 || HasEndBaseline) return false;
         }
 
@@ -175,10 +193,11 @@ internal sealed partial class BambuReports
         return IsJobFault(code) || IsCancellation(code) ? CandidateFor(task, plate) : null;
     }
 
-    // Do not fill omitted fields from the current job after discarding a
-    // different job's end. Its progress or reason may still be arriving.
-    private bool MayFollowIgnoredEnd(JsonElement print, string task, int? plate) =>
-        ignoredEndTask is { } late && (late == task ? plate is null : !print.TryGetProperty("task_id", out _));
+    // Neither a plate nor a plate-member path identifies a task. A different
+    // plate of the same task, conversely, requires explicit plate evidence.
+    private bool HasAmbiguousDeltaOwner(JsonElement print, string task) =>
+        (ignoredOtherTask && !print.TryGetProperty("task_id", out _))
+        || (ignoredOtherPlate && task == observedTask && ReportPlate(print) is null);
 
     private static bool HasSupplement(JsonElement print) =>
         ReportFields.Any(field => field is not ("gcode_state" or "task_id" or "plate_idx" or "gcode_file")

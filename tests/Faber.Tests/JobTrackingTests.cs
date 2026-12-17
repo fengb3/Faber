@@ -873,6 +873,178 @@ public sealed class JobTrackingTests : IDisposable
         Assert.Equal("completed", Sample(Status(end: "finish")).Result);
     }
 
+    private const string LateSamePlate = """{"msg":1,"task_id":72,"plate_idx":1,"gcode_state":"FAILED","print_error":0}""";
+
+    private static string SparseFullStop(int code) =>
+        $$"""{"msg":0,"task_id":71,"gcode_state":"FAILED","print_error":{{code}}}""";
+
+    [Theory]
+    [InlineData(0, 50348034, null)]
+    [InlineData(0, 50348044, null)]
+    [InlineData(50348034, 50348044, "failed")]
+    [InlineData(50348044, 50348034, "terminated")]
+    public void Unnumbered_reason_after_a_foreign_end_cannot_confirm_or_contradict_a_stop(
+        int first, int lateCode, string? expected)
+    {
+        var end = SparseFullStop(first);
+        string[][] insertions =
+        [
+            [LateSamePlate],
+            [LateSamePlate, NumberTemperature, LateSamePlate],
+            [OtherTask, BareTemperature],
+        ];
+        string[] updates =
+        [
+            $$"""{"msg":1,"plate_idx":1,"print_error":{{lateCode}}}""",
+            $$"""{"msg":1,"gcode_file":"Metadata/plate_1.gcode","print_error":{{lateCode}}}""",
+            $$"""{"msg":1,"print_error":{{lateCode}}}""",
+            $$"""{"msg":1,"plate_idx":1,"gcode_state":"FAILED","print_error":{{lateCode}}}"""
+        ];
+        foreach (var late in insertions)
+        {
+            foreach (string update in updates)
+            {
+                var status = Probe([end, .. late, update]);
+                Assert.Null(status.Job!.EndHints);
+                Assert.Equal(first, status.Job.ErrorCode);
+                CheckSequence([end, .. late, update, update], expected, expected ?? "endedUnknown");
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(50348034, 50348044, "failed")]
+    [InlineData(50348044, 50348034, "terminated")]
+    public void Numbered_reason_or_unambiguous_delta_still_belongs_to_the_stop(int code, int opposite, string expected)
+    {
+        var stop = SparseFullStop(0);
+        string own = $$"""{"msg":1,"task_id":71,"plate_idx":1,"print_error":{{code}}}""";
+        string implicitCause = $$"""{"msg":1,"plate_idx":1,"print_error":{{code}}}""";
+        string other = $$"""{"msg":1,"task_id":72,"plate_idx":1,"print_error":{{opposite}}}""";
+        string unrelated = $$"""{"msg":1,"plate_idx":2,"print_error":{{opposite}}}""";
+        CheckSequence([stop, implicitCause, LateSamePlate], expected, expected);
+        CheckSequence([LateSamePlate, stop, implicitCause], expected, expected);
+        CheckSequence([stop, LateSamePlate, implicitCause, own, other], expected, expected);
+        CheckSequence([stop, LateSamePlate, other, own, unrelated], expected, expected);
+        CheckSequence([SparseFullStop(opposite), LateSamePlate, own], null, "endedUnknown");
+        CheckSequence([stop, LateSamePlate, stop, implicitCause], expected, expected);
+        CheckSequence([stop, unrelated, implicitCause], expected, expected);
+        CheckSequence([SparseStop, implicitCause, stop], expected, expected);
+    }
+
+    [Theory]
+    [InlineData(50348034)]
+    [InlineData(50348044)]
+    public void Unnumbered_supplement_cannot_use_plate_to_resolve_interleaved_late_reports(int code)
+    {
+        const string active = """{"msg":1,"task_id":71,"plate_idx":1,"gcode_state":"RUNNING"}""";
+        const string full = """{"msg":0,"task_id":71,"plate_idx":1,"gcode_state":"FAILED","print_error":0}""";
+        var follow = $$"""{"msg":1,"plate_idx":1,"print_error":{{code}},"bed_temper":29}""";
+        Assert.Equal(29, Probe(full, LateSamePlate, follow).BedCelsius);
+        CheckSequence([full, LateSamePlate, OtherPlate, follow], null, "endedUnknown");
+        CheckSequence([full, OtherPlate, LateSamePlate, follow], null, "endedUnknown");
+        CheckSequence([active, SparseStop, LateSamePlate, follow, full], null, "endedUnknown");
+        CheckSequence([SparseStop, LateSamePlate, follow, full], null, "endedUnknown");
+        CheckSequence([full, LateSamePlate, follow, full], null, "endedUnknown");
+    }
+
+    [Theory]
+    [InlineData(0, 50348034, null)]
+    [InlineData(0, 50348044, null)]
+    [InlineData(50348034, 50348044, "failed")]
+    [InlineData(50348044, 50348034, "terminated")]
+    public async Task Foreign_end_follow_up_keeps_registry_and_both_subscribers_consistent(
+        int first, int incoming, string? expected)
+    {
+        var clock = new TestClock();
+        var hub = new StateHub(() => registry.List(), clock);
+        var command = new Command("subscribe", "req", SubId: "job", Topics: ["printer.job", "printer.progress"]);
+        Subscriber Subscribe()
+        {
+            var client = new Subscriber();
+            hub.Apply(client, command);
+            Take(client, "subscribed");
+            return client;
+        }
+
+        async Task PollAsync(PrintStatus status, int percent)
+        {
+            clock.Advance(3);
+            hub.Poll((target, token) =>
+            {
+                var tracking = registry.Track(target, status, At(++tick), monitor: true, token);
+                return Task.FromResult(new ProbeResult(new(DateTime.UnixEpoch.AddSeconds(tick), percent,
+                    1, 34, 1), null, new(status, tracking)));
+            }, CancellationToken.None);
+            await hub.DrainAsync();
+        }
+
+        await PollAsync(Status(skips: [12]), 10);
+        var existing = Subscribe();
+        var previous = Take(existing, "snapshot").Data!["job"]!.Value;
+        var id = previous.GetProperty("jobId").GetString();
+        Assert.NotNull(id);
+        var end = SparseFullStop(first);
+        var follow = $$"""{"msg":1,"plate_idx":1,"print_error":{{incoming}}}""";
+        foreach (int percent in new[] { 47, 50 })
+        {
+            await PollAsync(percent == 47 ? Probe(end, LateSamePlate, follow) : Probe(end), percent);
+            var update = Take(existing, "update").Data!;
+            var next = Subscribe();
+            var snapshot = Take(next, "snapshot").Data!;
+            hub.Disconnect(next);
+            var job = snapshot["job"]!.Value;
+            if (update.TryGetValue("job", out var changed)) previous = changed!.Value;
+            Assert.Equal(percent, update["progress"]!.Value.GetProperty("percent").GetInt32());
+            Assert.Equal(percent, snapshot["progress"]!.Value.GetProperty("percent").GetInt32());
+            var association = registry.Get("desk").Association!;
+            Assert.False(association.Active);
+            Assert.Equal(id, association.JobId);
+            Assert.Equal("71", association.DeviceId);
+            foreach (var current in new[] { previous, job })
+            {
+                Assert.Equal(id, current.GetProperty("jobId").GetString());
+                Assert.Equal(1, current.GetProperty("plate").GetInt32());
+                Assert.Equal(12, current.GetProperty("skippedObjectIds")[0].GetInt32());
+                Assert.Equal(first, current.GetProperty("errorCode").GetInt32());
+                Assert.Equal(percent == 47 ? expected : expected ?? "endedUnknown", current.GetProperty("result").GetString());
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(50348034, "failed")]
+    [InlineData(50348044, "terminated")]
+    public void Unnumbered_reason_cannot_inherit_a_number_across_discarded_foreign_telemetry(int code, string result)
+    {
+        var stop = SparseFullStop(0);
+        string follow = $$"""{"msg":1,"plate_idx":1,"print_error":{{code}}}""";
+        string own = $$"""{"msg":1,"task_id":71,"plate_idx":1,"print_error":{{code}}}""";
+        const string other = """{"msg":1,"task_id":72,"plate_idx":1,"print_error":0}""";
+        foreach (string late in new[] { NumberTemperature, other })
+        {
+            CheckSequence([stop, late, follow], null, "endedUnknown");
+            CheckSequence([SparseStop, late, follow, stop], null, "endedUnknown");
+            CheckSequence([stop, late, own], result, result);
+            CheckSequence([stop, late, stop, follow], result, result);
+        }
+    }
+
+    [Theory]
+    [InlineData("""{"msg":1,"task_id":72,"gcode_state":"RUNNING"}""")]
+    [InlineData("""{"msg":1,"task_id":0,"gcode_state":"IDLE"}""")]
+    public void Unnumbered_reason_cannot_conceal_a_real_boundary(string boundary)
+    {
+        const string follow = """{"msg":1,"plate_idx":1,"print_error":50348044}""";
+        var stop = SparseFullStop(0);
+        Sample(Status(skips: [12]));
+        var end = Sample(Probe(stop, LateSamePlate, follow, boundary, stop));
+        Assert.Null(end.JobId);
+        Assert.Null(end.SkippedObjectIds);
+        Assert.Null(end.Result);
+        Assert.Null(Sample(Probe(stop)).Result);
+    }
+
     private static PrintStatus Probe(params string[] frames)
     {
         var reports = new BambuReports("20P000000000001") { IncludeJob = true };
