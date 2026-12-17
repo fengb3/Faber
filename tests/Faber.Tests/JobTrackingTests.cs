@@ -471,7 +471,7 @@ public sealed class JobTrackingTests : IDisposable
         var status = Probe(
             """{"msg":1,"task_id":71,"plate_idx":1,"gcode_state":"RUNNING","gcode_file":"plate_1.gcode"}""",
             """{"msg":1,"task_id":71,"plate_idx":1,"gcode_state":"FAILED","print_error":50348034}""",
-            OtherTask, boundary, OtherPlate,
+            OtherTask, NumberTemperature, boundary, OtherPlate, PlateTemperature,
             """{"msg":0,"task_id":71,"plate_idx":1,"gcode_state":"FAILED","gcode_file":"plate_1.gcode","print_error":50348044}""");
         var end = Sample(status);
         Assert.Null(end.JobId);
@@ -561,6 +561,134 @@ public sealed class JobTrackingTests : IDisposable
         Assert.Equal(start.JobId, end.JobId);
         Assert.Null(end.Result);
         Assert.Equal("endedUnknown", Sample(Status(end: "cancel")).Result);
+    }
+
+    private const string NumberTemperature = """{"msg":1,"task_id":72,"bed_temper":29}""";
+    private const string PlateTemperature = """{"msg":1,"plate_idx":2,"bed_temper":29}""";
+    private const string PlateProgress = """{"msg":1,"task_id":71,"plate_idx":2,"mc_percent":99,"s_obj":[8]}""";
+    private const string BareTemperature = """{"msg":1,"bed_temper":29}""";
+
+    [Theory]
+    [InlineData(50348034, 50348044, null, "endedUnknown")]
+    [InlineData(50348044, 50348034, null, "endedUnknown")]
+    [InlineData(50348034, 0, "failed", "failed")]
+    [InlineData(50348044, 0, "terminated", "terminated")]
+    public void Supplemental_deltas_do_not_select_a_terminal_candidate(int first, int last, string? initial, string result)
+    {
+        string[][] sequences =
+        [
+            [],
+            [OtherTask, NumberTemperature],
+            [NumberTemperature, OtherTask, NumberTemperature],
+            ["""{"msg":1,"task_id":72,"subtask_name":"same"}""", OtherTask, NumberTemperature],
+            ["""{"msg":1,"task_id":71,"plate_idx":2,"subtask_name":"same"}""", OtherPlate, PlateTemperature],
+            [PlateProgress, OtherPlate, PlateTemperature],
+            [OtherPlate, PlateProgress, OtherTask, NumberTemperature, PlateTemperature],
+            [OtherTask, BareTemperature, """{"msg":1,"plate_idx":1,"print_error":0}"""],
+            [OtherPlate, PlateTemperature],
+            [OtherTask, """{"msg":1,"task_id":72,"plate_idx":1,"print_error":0}"""],
+            [OtherPlate, """{"msg":1,"task_id":71,"plate_idx":2,"subtask_name":"same"}"""],
+            [OtherTask, OtherPlate, PlateProgress, NumberTemperature, PlateProgress, BareTemperature],
+            [OtherTask, NumberTemperature, """{"msg":1,"task_id":71,"print_error":0}""", NumberTemperature],
+            [OtherPath, """{"msg":1,"task_id":71,"plate_idx":null,"gcode_state":null,"mc_percent":99}"""],
+            [OtherTask, """{"msg":1,"task_id":73,"mc_percent":99}""", OtherPlate, PlateTemperature]
+        ];
+        foreach (var sequence in sequences)
+        {
+            string start = $$"""{"msg":1,"task_id":71,"plate_idx":1,"gcode_state":"FAILED","print_error":{{first}}}""";
+            string end = $$"""{"msg":0,"task_id":71,"plate_idx":1,"subtask_name":"same","gcode_state":"FAILED","print_error":{{last}}}""";
+            CheckSequence([start, .. sequence, end], initial, result);
+            CheckSequence([.. sequence, start, end], initial, result);
+            CheckSequence([start, end, .. sequence], initial, result);
+        }
+    }
+
+    [Theory]
+    [InlineData(50348034, "cancel")]
+    [InlineData(50348044, "fault")]
+    public void Supplemental_cause_belongs_to_the_addressed_candidate_across_probes(int first, string opposite)
+    {
+        var start = Sample(Status(skips: [12]));
+        var partial = Sample(Probe(
+            """{"msg":1,"task_id":71,"plate_idx":1,"gcode_state":"FAILED","print_error":0}""",
+            OtherTask, OtherPlate, NumberTemperature,
+            $$"""{"msg":1,"task_id":71,"plate_idx":1,"print_error":{{first}}}""",
+            PlateProgress, NumberTemperature));
+        Assert.Null(partial.Result);
+        Assert.True(registry.Get("desk").Association!.Active);
+        var end = Sample(Status(end: opposite));
+        Assert.Equal(start.JobId, end.JobId);
+        Assert.Null(end.Result);
+        Assert.Equal("endedUnknown", Sample(Status(end: opposite)).Result);
+    }
+
+    [Theory]
+    [InlineData(OtherTask, NumberTemperature)]
+    [InlineData(OtherPlate, PlateTemperature)]
+    public void Supplemental_cannot_overwrite_a_verified_cause_after_a_late_end(string late, string follow)
+    {
+        var start = Sample(Status(skips: [12]));
+        var status = Probe(
+            """{"msg":0,"task_id":71,"plate_idx":1,"gcode_state":"FAILED","print_error":50348034}""",
+            late, follow, """{"msg":1,"print_error":50348044}""");
+        var end = Sample(status);
+        Assert.Equal("failed", end.Result);
+        Assert.Equal(start.JobId, end.JobId);
+        Assert.Equal(50348034, end.ErrorCode);
+        Assert.Equal("endedUnknown", Sample(Status(end: "cancel")).Result);
+    }
+
+    [Theory]
+    [InlineData(OtherTask, NumberTemperature)]
+    [InlineData(OtherPlate, PlateTemperature)]
+    public void Supplemental_cannot_consume_a_later_full_replacement(string late, string follow)
+    {
+        var start = Sample(Status(skips: [12]));
+        var active = Sample(Probe(
+            """{"msg":1,"task_id":71,"plate_idx":1,"gcode_state":"RUNNING"}""",
+            late, follow, """{"msg":0,"task_id":72,"subtask_name":"new","plate_idx":2,"gcode_state":"RUNNING"}"""));
+        Assert.NotNull(active.JobId);
+        Assert.NotEqual(start.JobId, active.JobId, StringComparer.Ordinal);
+        Assert.Equal("72", active.DeviceTaskId);
+        Assert.Null(active.SkippedObjectIds);
+        Assert.Null(active.Result);
+        var end = Sample(Status("72", "new", 2, "finish"));
+        Assert.Equal(active.JobId, end.JobId);
+        Assert.Equal("completed", end.Result);
+        Assert.Null(end.SkippedObjectIds);
+    }
+
+    [Fact]
+    public void Supplemental_title_on_the_same_number_can_still_disprove_identity()
+    {
+        Sample(Status(skips: [12]));
+        var end = Sample(Probe(
+            """{"msg":1,"task_id":71,"subtask_name":"other","bed_temper":29}""",
+            """{"msg":0,"task_id":71,"subtask_name":"same","plate_idx":1,"gcode_state":"FAILED","print_error":50348044}"""));
+        Assert.Null(end.JobId);
+        Assert.Null(end.Result);
+        Assert.Null(end.SkippedObjectIds);
+    }
+
+    [Fact]
+    public void Supplemental_progress_and_errors_cannot_escape_a_foreign_end()
+    {
+        var active = Sample(Status());
+        var status = Probe(
+            """
+            {"msg":0,"task_id":71,"subtask_name":"same","gcode_state":"RUNNING","mc_percent":47,
+            "gcode_file":"Metadata/plate_1.gcode","plate_idx":1,"print_type":"local","s_obj":[12]}
+            """,
+            OtherPlate, PlateProgress, OtherTask, NumberTemperature, PlateProgress,
+            """{"msg":1,"task_id":72,"print_error":50348044}""");
+        Assert.Equal(47, status.ProgressPercent);
+        Assert.Equal(29, status.BedCelsius);
+        var reading = Sample(status);
+        Assert.Equal(active.JobId, reading.JobId);
+        Assert.Equal("running", reading.Phase);
+        Assert.Null(reading.ErrorCode);
+        Assert.Equal([12], reading.SkippedObjectIds!);
+        Assert.Equal("completed", Sample(Status(end: "finish")).Result);
     }
 
     private static PrintStatus Probe(params string[] frames)

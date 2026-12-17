@@ -263,10 +263,15 @@ internal sealed partial class BambuReports
     private void MergeReadings(JsonElement print, bool full, DateTimeOffset receivedAt)
     {
         var task = ReadTaskId(print, full ? null : Latest?.DeviceTaskId);
-        // A late stop for a different number or plate does not replace the
-        // active project in this probe. Still process independent device readings.
-        if (ForeignTerminalDelta(print, task, full))
+        if (RouteEndDelta(print, task, full))
         {
+            // Preserve independent readings without advancing the job or its timestamp.
+            if (Latest is { } current)
+                Latest = current with
+                {
+                    NozzleCelsius = ReadTemperature(print, "nozzle_temper", current.NozzleCelsius),
+                    BedCelsius = ReadTemperature(print, "bed_temper", current.BedCelsius)
+                };
             MergeComponents(print, full, receivedAt);
             return;
         }

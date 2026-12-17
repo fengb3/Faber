@@ -23,6 +23,7 @@ internal sealed partial class BambuReports
     private bool interrupted;
     private bool afterIdle;
     private bool unconfirmedActive;
+    private bool provisionalIdentity;
     private int? verifiedStop;
     private bool numberGap;
     private bool sawActive;
@@ -173,6 +174,8 @@ internal sealed partial class BambuReports
         numberGap |= MissingJobNumber(print, status);
         if (full) hasJobBaseline = status.DeviceTaskId is not null && status.State != "IDLE" && JobActive(status.State).HasValue;
         else if (changed || status.State == "IDLE") hasJobBaseline = false;
+        if (full || status.State is not null) provisionalIdentity = false;
+        else if (observedTask is null && status.DeviceTaskId is not null) provisionalIdentity = true;
         TrackTerminalStates(status, switched, full);
     }
 
@@ -195,11 +198,17 @@ internal sealed partial class BambuReports
                 || (observedTask == status.DeviceTaskId && (observedFile is not null || observedTitle is not null));
             sawSwitch = true;
         }
+        ClearIdentity();
+        sawActive = false;
+    }
+
+    private void ClearIdentity()
+    {
+        provisionalIdentity = false;
         observedTask = null;
         observedPlate = null;
         observedTitle = null;
         observedFile = null;
-        sawActive = false;
     }
 
     // A pushall replaces readings, but cannot erase a contradictory delta for the same print.
@@ -268,18 +277,6 @@ internal sealed partial class BambuReports
     private bool DifferentNumberOrPlate(string? task, int? plate) =>
         observedTask is not null && task is not null && (observedTask != task
             || (KnownPlate.HasValue && plate is > 0 && KnownPlate != plate));
-
-    private bool ForeignTerminalDelta(JsonElement print, string? task, bool full)
-    {
-        if (!IncludeJob || full || ReadString(print, "gcode_state", null) is not ("FAILED" or "FINISH")
-            || !DifferentNumberOrPlate(task, ReportPlate(print)))
-            return false;
-
-        // An uncorroborated number alone is not enough to report a running phase
-        // after a competing end. Keep the identity for the next full report.
-        unconfirmedActive = sawActive && !sawStop && !sawFinish && observedTitle is null && KnownPlate is null && observedFile is null;
-        return true;
-    }
 
     // Missing optional fields do not retract a previously verified constraint.
     private bool ProjectChanged(JsonElement print, string? task) =>

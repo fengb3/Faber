@@ -529,6 +529,12 @@ public sealed class PrinterProbeTests : IDisposable
     [InlineData("foreign-number-bare")]
     [InlineData("foreign-plate-path")]
     [InlineData("foreign-plate-path-first")]
+    [InlineData("foreign-plate-supplement")]
+    [InlineData("foreign-number-supplement")]
+    [InlineData("fault-interleaved")]
+    [InlineData("cancel-interleaved")]
+    [InlineData("fault-interleaved-cleared")]
+    [InlineData("cancel-interleaved-cleared")]
     [InlineData("fault-first")]
     [InlineData("cancel-first")]
     [InlineData("fault-cleared")]
@@ -625,13 +631,15 @@ public sealed class PrinterProbeTests : IDisposable
         Assert.Equal("job-submit", start.GetProperty("jobId").GetString());
         Assert.Equal(12, start.GetProperty("skippedObjectIds")[0].GetInt32());
         const string pathOnly = """{"print":{"msg":1,"task_id":71,"gcode_file":"Metadata/plate_1.gcode","gcode_state":"RUNNING"}}""";
-        if (scenario is "fault-first" or "cancel-first" or "fault-cleared" or "cancel-cleared")
+        if (scenario.StartsWith("fault-", StringComparison.Ordinal) || scenario.StartsWith("cancel-", StringComparison.Ordinal))
         {
             await CheckStopAsync(scenario, sample, active, foreign, plate);
             return;
         }
         var next = scenario switch
         {
+            "foreign-plate-supplement" => await SampleAsync(47, pathOnly, plate, PlateUpdate, PlateUpdate, Full(47)),
+            "foreign-number-supplement" => await SampleAsync(47, pathOnly, foreign, NumberUpdate, Full(47)),
             "foreign-plate-path" => await SampleAsync(47, pathOnly, plate, Full(47)),
             "foreign-plate-path-first" => await SampleAsync(47, plate, pathOnly, Full(47)),
             "foreign-number-bare" => await SampleAsync(47, """{"print":{"msg":1,"task_id":71,"gcode_state":"RUNNING"}}""", foreign, Full(47)),
@@ -663,6 +671,9 @@ public sealed class PrinterProbeTests : IDisposable
         else Assert.Equal(JsonValueKind.Null, end.GetProperty("skippedObjectIds").ValueKind);
     }
 
+    private const string PlateUpdate = """{"print":{"msg":1,"task_id":71,"plate_idx":2,"print_error":0,"mc_percent":99}}""";
+    private const string NumberUpdate = """{"print":{"msg":1,"task_id":72,"bed_temper":29}}""";
+
     private static async Task CheckStopAsync(string scenario, Func<int, string[], Task<JsonElement>> sample,
         string active, string foreign, string plate)
     {
@@ -677,7 +688,10 @@ public sealed class PrinterProbeTests : IDisposable
             {"print":{"msg":0,"task_id":71,"subtask_name":"pair","plate_idx":1,"gcode_file":"Metadata/plate_1.gcode",
             "gcode_state":"FAILED","mc_percent":{{{percent}}},"print_error":{{{code}}}}}
             """;
-        var decision = await sample(47, [active, delta, foreign, plate, foreign, Full(47, cleared ? 0 : last)]);
+        var end = Full(47, cleared ? 0 : last);
+        var decision = scenario.Contains("interleaved", StringComparison.Ordinal)
+            ? await sample(47, [delta, foreign, NumberUpdate, plate, PlateUpdate, NumberUpdate, end])
+            : await sample(47, [active, delta, foreign, plate, foreign, end]);
         Assert.Equal("job-submit", decision.GetProperty("jobId").GetString());
         string result = fault ? "failed" : "terminated";
         Assert.Equal(cleared ? result : null, decision.GetProperty("result").GetString());

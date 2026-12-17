@@ -9,6 +9,7 @@ internal sealed partial class BambuReports
     // Keep only normalized facts, never a packet or a cross-probe history.
     private readonly Dictionary<(string Task, int? Plate), EndCandidate> pendingEnds = [];
     private EndCandidate? pendingEnd;
+    private string? ignoredEndTask;
     private JobEndHint[]? unresolvedEnds;
 
     private sealed class EndCandidate(string task, int? plate)
@@ -40,7 +41,7 @@ internal sealed partial class BambuReports
             return new(Task, Plate, Title, ProjectKey(File), evidence, Error);
         }
 
-        internal void Add(JsonElement print, string state)
+        internal void Add(JsonElement print, string? state)
         {
             var title = ReadString(print, "subtask_name", null);
             var file = CanonicalFile(ReadString(print, "gcode_file", null));
@@ -84,6 +85,65 @@ internal sealed partial class BambuReports
         };
     }
 
+    // Route a supplemental delta before testing for a project switch. Neither a
+    // task number nor a plate on telemetry is a new active or complete report.
+    private bool RouteEndDelta(JsonElement print, string? task, bool full)
+    {
+        if (!IncludeJob) return false;
+        var state = ReadString(print, "gcode_state", null);
+        if (full || state is not null)
+        {
+            // A number seen only on telemetry must not exclude a different
+            // report. On the same number retain title and path constraints.
+            if (provisionalIdentity && DifferentNumberOrPlate(task, ReportPlate(print))) ClearIdentity();
+            ignoredEndTask = null;
+            if (full || task is null || state is not ("FAILED" or "FINISH")) return false;
+            var plate = ReportPlate(print);
+            if (!DifferentNumberOrPlate(task, plate)) return false;
+
+            ignoredEndTask = task;
+            unconfirmedActive = sawActive && !sawStop && !sawFinish
+                && observedTitle is null && KnownPlate is null && observedFile is null;
+            return true;
+        }
+
+        if (task is null) return false; // Explicit number gap revokes positive proof.
+        return RouteSupplement(print, task);
+    }
+
+    private bool RouteSupplement(JsonElement print, string task)
+    {
+        var plate = ReportPlate(print);
+        if (DifferentNumberOrPlate(task, plate))
+        {
+            // Telemetry may precede its matching end. Do not mistake the
+            // accompanying number for a standalone identity correction.
+            if (pendingEnds.Count == 0) return ignoredEndTask is not null || HasSupplement(print);
+        }
+        else
+        {
+            if (ProjectChanged(print, task)) return false;
+            if (MayFollowIgnoredEnd(print, task, plate)) return true;
+            if (pendingEnds.Count == 0) return false;
+        }
+
+        // Update only an unambiguous candidate. Leave every other candidate
+        // intact until a report establishes the boundary.
+        var matches = pendingEnds.Values.Where(end => end.Task == task
+            && (!plate.HasValue || end.Plate == plate)).Take(2).ToArray();
+        if (matches.Length == 1) matches[0].Add(print, null);
+        return true;
+    }
+
+    // Do not fill omitted fields from the current job after discarding a
+    // different job's end. Its progress or reason may still be arriving.
+    private bool MayFollowIgnoredEnd(JsonElement print, string task, int? plate) =>
+        ignoredEndTask is { } late && (late == task ? plate is null : !print.TryGetProperty("task_id", out _));
+
+    private static bool HasSupplement(JsonElement print) =>
+        ReportFields.Any(field => field is not ("gcode_state" or "task_id" or "plate_idx" or "gcode_file")
+            && print.TryGetProperty(field, out _));
+
     private bool SelectEndEvidence(JsonElement print, string? task, bool full)
     {
         if (!IncludeJob) return false;
@@ -96,10 +156,10 @@ internal sealed partial class BambuReports
         }
         if (state == "IDLE" || JobActive(state) == true || task is null || ProjectChanged(print, task))
             unresolvedEnds = null;
-        return ResolveEnds(print, task, state, full);
+        return ResolveEnds(print, task, state);
     }
 
-    private bool ResolveEnds(JsonElement print, string? task, string? state, bool full)
+    private bool ResolveEnds(JsonElement print, string? task, string? state)
     {
         if (pendingEnds.Count == 0) return false;
         if (task is null && state != "IDLE" && JobActive(state) != true)
@@ -109,13 +169,6 @@ internal sealed partial class BambuReports
             foreach (var end in pendingEnds.Values) end.LoseConfirmation();
             pendingEnd = null;
             return true;
-        }
-        if (pendingEnd is not null && !full && state is null && !print.TryGetProperty("task_id", out _)
-            && !print.TryGetProperty("plate_idx", out _) && !print.TryGetProperty("subtask_name", out _)
-            && !print.TryGetProperty("gcode_file", out _))
-        {
-            if (Latest?.State is "FAILED" or "FINISH") pendingEnd.Add(print, Latest.State);
-            return false;
         }
         if (task is not null && state != "IDLE" && JobActive(state) != true)
             ApplyEnds(task, ReportPlate(print) ?? KnownPlate);
