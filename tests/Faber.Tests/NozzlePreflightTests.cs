@@ -58,10 +58,10 @@ public sealed class NozzlePreflightTests
         return BambuSlice.ReadPackage(file, 1);
     }
 
-    private static BambuReports Ready()
+    private static BambuReports Ready(string baseline = Idle)
     {
         var reports = new BambuReports("20P000000000001");
-        Merge(reports, Idle);
+        Merge(reports, baseline);
         return reports;
     }
 
@@ -73,6 +73,13 @@ public sealed class NozzlePreflightTests
         Assert.Throws<InvalidOperationException>(() => reports.Prepare(slice, Request()));
         Assert.Throws<InvalidOperationException>(() =>
             BambuJobs.StartCommand(reports, Request(), slice, "/media/usb0/test.gcode.3mf", "test", true));
+    }
+
+    private static void AcceptAtBothChecks(BambuReports reports, BambuSlice slice)
+    {
+        Assert.Equal([0], reports.Prepare(slice, Request()));
+        var command = BambuJobs.StartCommand(reports, Request(), slice, "/media/usb0/test.gcode.3mf", "test", true);
+        Assert.Equal("project_file", (string?)command["command"]);
     }
 
     private static JsonElement Specs(BambuReports reports, string id)
@@ -307,6 +314,59 @@ public sealed class NozzlePreflightTests
         RejectAtBothChecks(reports, Slice());
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void FirstBindingAfterMissingExtruderRowRequiresNewSpecs(bool invalidList, bool fresh)
+    {
+        var reports = Ready(invalidList
+            ? Idle.Replace("\"hnow\":0", "\"hnow\":null", StringComparison.Ordinal)
+            : Idle.Replace("""{"id":1,"info":8,"hnow":1},""", string.Empty, StringComparison.Ordinal));
+        if (invalidList)
+            Merge(reports, """{"print":{"msg":1,"device":{"extruder":{"info":null}}}}""");
+        int nozzle = invalidList ? 0 : 1;
+        string spec = fresh ? $$$"""{"id":{{{nozzle}}},"diameter":0.6,"type":"HH01"}""" : string.Empty;
+        string row = $$$"""{"id":1,"hnow":{{{nozzle}}},"info":8}""";
+        MergeBindings(reports, row, spec);
+        if (fresh)
+            AcceptAtBothChecks(reports, Slice());
+        else
+            RejectAtBothChecks(reports, Slice());
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void SameFrameHandoffUsesOnlyNewSpecsRegardlessOfRowOrder(bool reverse, bool fresh)
+    {
+        var reports = Ready();
+        const string previous = """{"id":0,"hnow":255,"info":0}""";
+        const string current = """{"id":1,"hnow":0,"info":8}""";
+        string rows = reverse ? current + "," + previous : previous + "," + current;
+        string spec = fresh ? """{"id":0,"diameter":0.6,"type":"HH05"}""" : string.Empty;
+        MergeBindings(reports, rows, spec, single: true);
+        if (fresh)
+        {
+            AcceptAtBothChecks(reports, Slice());
+            Assert.Equal("HH05", Specs(reports, "nozzle-0").GetProperty("typeCode").GetString());
+        }
+        else
+        {
+            RejectAtBothChecks(reports, Slice());
+        }
+    }
+
+    private static void MergeBindings(BambuReports reports, string rows, string spec, bool single = false)
+    {
+        string inventory = single ? "\"exist\":1," : string.Empty;
+        string nozzle = single || spec.Length != 0 ? "\"nozzle\":{" + inventory + "\"info\":[" + spec + "]}," : string.Empty;
+        Merge(reports, "{\"print\":{\"msg\":1,\"device\":{" + nozzle + "\"extruder\":{\"info\":[" + rows + "]}}}}");
+    }
+
     [Fact]
     public void E3DFlowMatchesStudioEnumFiveOnlyOnAnE3DNozzle()
     {
@@ -316,8 +376,7 @@ public sealed class NozzlePreflightTests
         var plate = E3D(Plate).Replace("1 1", "5 5", StringComparison.Ordinal);
         var slice = Slice(plate, E3D(Code));
         Merge(reports, """{"print":{"msg":1,"device":{"nozzle":{"info":[{"id":1,"type":"HB01","diameter":0.4}]}}}}""");
-        Assert.Equal([0], reports.Prepare(slice, Request()));
-        Assert.Equal("project_file", (string?)BambuJobs.StartCommand(reports, Request(), slice, "/media/usb0/test.gcode.3mf", "test", true)["command"]);
+        AcceptAtBothChecks(reports, slice);
         RejectAtBothChecks(reports, Slice(plate.Replace("5 5", "1 5", StringComparison.Ordinal), E3D(Code)));
         Merge(reports, """{"print":{"msg":1,"device":{"nozzle":{"info":[{"id":1,"type":"HH01"}]}}}}""");
         RejectAtBothChecks(reports, slice);

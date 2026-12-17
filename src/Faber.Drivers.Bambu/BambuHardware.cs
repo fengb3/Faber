@@ -114,8 +114,8 @@ internal sealed class BambuHardware
         {
             if (HasInvalidInfo(extruder, JsonValueKind.Array, out tools))
             {
-                foreach (var tool in extruders.Values)
-                    ForgetSpec(tool.Nozzle);
+                foreach (int id in nozzles.Keys.ToArray())
+                    nozzles[id] = new BambuNozzle();
                 extruders.Clear();
             }
             else if (tools.ValueKind == JsonValueKind.Array)
@@ -138,13 +138,17 @@ internal sealed class BambuHardware
     {
         foreach (var item in tools.EnumerateArray())
         {
-            if (Id(item) is not int id || !extruders.TryGetValue(id, out var tool)) continue;
+            if (Id(item) is not int id) continue;
+            // A newly reported row has no previous binding. Its target may
+            // still have old inventory data from before the row was seen.
+            var tool = extruders.GetValueOrDefault(id);
+            var previous = tool?.Nozzle;
             // hnow can change to 255 or null before the hotend removal bit arrives.
-            var next = ReadNumber(item, "hnow", tool.Nozzle);
-            if (next == tool.Nozzle) continue;
-            ForgetSpec(tool.Nozzle);
+            var next = ReadNumber(item, "hnow", previous);
+            if (next == previous) continue;
+            ForgetSpec(previous);
             ForgetSpec(next);
-            if (tool.Installed == true) tool.Installed = null;
+            if (tool?.Installed == true) tool.Installed = null;
         }
     }
 
@@ -224,7 +228,7 @@ internal sealed class BambuHardware
             if (tool.Nozzle != previous)
                 tool.Temperature = default;
             if (item.TryGetProperty("info", out var info))
-                UpdatePresence(tool, previous, info);
+                UpdatePresence(tool, info);
 
             if (item.TryGetProperty("temp", out var temperature))
             {
@@ -234,13 +238,11 @@ internal sealed class BambuHardware
         }
     }
 
-    private void UpdatePresence(Extruder tool, int? previous, JsonElement info)
+    private void UpdatePresence(Extruder tool, JsonElement info)
     {
         tool.Installed = info.ValueKind == JsonValueKind.Number && info.TryGetUInt32(out uint flags) && (flags & 8) != 0;
-        if (!tool.NozzleUnavailable) return;
-        // A removal may also reset hnow in the same delta.
-        ForgetSpec(previous);
-        ForgetSpec(tool.Nozzle);
+        // The previous nozzle may already have a new owner and fresh specs.
+        if (tool.NozzleUnavailable) ForgetSpec(tool.Nozzle);
     }
 
     internal bool NozzleUnavailable(int id) => BoundExtruder(id)?.Value.NozzleUnavailable == true;
