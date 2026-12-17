@@ -497,6 +497,121 @@ public sealed class JobTrackingTests : IDisposable
         Assert.Equal("endedUnknown", Sample(Status(end: "stop")).Result);
     }
 
+    private const string EarlyPlate = """{"msg":1,"task_id":71,"plate_idx":2,"bed_temper":29}""";
+    private const string EarlyPath = """{"msg":1,"task_id":71,"gcode_file":"Metadata/plate_2.gcode","bed_temper":29}""";
+
+    [Theory]
+    [InlineData(1, 50348034, 50348044, null, "endedUnknown")]
+    [InlineData(1, 50348044, 50348034, null, "endedUnknown")]
+    [InlineData(1, 50348034, 0, "failed", "failed")]
+    [InlineData(1, 50348044, 0, "terminated", "terminated")]
+    [InlineData(2, 50348034, 50348044, "terminated", "terminated")]
+    [InlineData(2, 50348044, 50348034, "failed", "failed")]
+    public void Moving_telemetry_cannot_choose_the_plate_of_a_sparse_stop(
+        int plate, int code, int last, string? initial, string result)
+    {
+        string cause = $$"""{"msg":1,"task_id":71,"plate_idx":{{plate}},"print_error":{{code}}}""";
+        string[] ends =
+        [
+            $$"""{"msg":0,"task_id":71,"plate_idx":1,"gcode_state":"FAILED","print_error":{{last}}}""",
+            $$"""{"msg":0,"task_id":71,"gcode_state":"FAILED","print_error":{{last}}}"""
+        ];
+        foreach (var end in ends)
+        {
+            CheckSequence([SparseStop, cause, end], initial, result);
+            foreach (var reading in new[] { EarlyPlate, EarlyPath, PlateProgress, NumberTemperature })
+            {
+                CheckSequence([reading, SparseStop, cause, end], initial, result);
+                CheckSequence([SparseStop, reading, cause, end], initial, result);
+                CheckSequence([SparseStop, cause, reading, end], initial, result);
+                CheckSequence([SparseStop, cause, end, reading], initial, result);
+                CheckSequence([reading, SparseStop, OtherTask, reading, OtherPlate, cause, reading, end], initial, result);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(EarlyPath)]
+    [InlineData(EarlyPlate)]
+    public void A_plate_seen_only_on_telemetry_is_not_a_registered_constraint(string reading)
+    {
+        const string active = """{"msg":1,"task_id":71,"gcode_state":"RUNNING"}""";
+        foreach (var sequence in new[] { new[] { reading }, [reading, active], [active, reading] })
+        {
+            var status = Probe(sequence);
+            Assert.Equal(29, status.BedCelsius);
+            Assert.Null(status.Job!.Plate);
+            Assert.Null(status.Job.Constraints!.Plate);
+            Assert.Null(status.Job.Constraints.ProjectKey);
+        }
+    }
+
+    [Theory]
+    [InlineData(EarlyPath)]
+    [InlineData(EarlyPlate)]
+    public void Early_telemetry_does_not_override_a_later_confirmed_active_plate(string reading)
+    {
+        var start = Sample(Status(skips: [12]));
+        var end = Sample(Probe(reading,
+            """{"msg":1,"task_id":71,"plate_idx":1,"gcode_state":"RUNNING"}""",
+            SparseStop, """{"msg":1,"task_id":71,"plate_idx":2,"print_error":50348034}""",
+            """{"msg":0,"task_id":71,"plate_idx":1,"gcode_state":"FAILED","print_error":50348044}"""));
+        Assert.Equal(start.JobId, end.JobId);
+        Assert.Equal("terminated", end.Result);
+        Assert.Equal([12], end.SkippedObjectIds!);
+    }
+
+    [Theory]
+    [InlineData(1, 50348034, 50348044, null, "endedUnknown")]
+    [InlineData(1, 50348044, 50348034, null, "endedUnknown")]
+    [InlineData(1, 50348034, 0, "failed", "failed")]
+    [InlineData(1, 50348044, 0, "terminated", "terminated")]
+    [InlineData(2, 50348034, 50348044, "terminated", "terminated")]
+    [InlineData(2, 50348044, 50348034, "failed", "failed")]
+    public void Sparse_full_stop_before_supplement_still_needs_plate_confirmation(
+        int plate, int code, int last, string? initial, string result)
+    {
+        string cause = $$"""{"msg":1,"task_id":71,"plate_idx":{{plate}},"print_error":{{code}}}""";
+        string end = $$"""{"msg":0,"task_id":71,"gcode_state":"FAILED","print_error":{{last}}}""";
+        CheckSequence([EarlyPath, end, EarlyPlate, cause, PlateProgress], initial, result);
+        CheckSequence([end, cause, EarlyPath], initial, result);
+    }
+
+    [Theory]
+    [InlineData(50348034, 50348044, null, "endedUnknown")]
+    [InlineData(50348044, 50348034, null, "endedUnknown")]
+    [InlineData(50348034, 0, "failed", "failed")]
+    [InlineData(50348044, 0, "terminated", "terminated")]
+    public void A_sparse_active_baseline_cannot_authorize_an_arbitrary_plate(
+        int first, int last, string? initial, string result)
+    {
+        const string active = """{"msg":0,"task_id":71,"gcode_state":"RUNNING","subtask_name":"same"}""";
+        string cause = $$"""{"msg":1,"task_id":71,"plate_idx":1,"print_error":{{first}}}""";
+        string end = $$"""{"msg":0,"task_id":71,"gcode_state":"FAILED","print_error":{{last}}}""";
+        CheckSequence([active, EarlyPlate, SparseStop, cause, end], initial, result);
+        CheckSequence([EarlyPlate, active, SparseStop, cause, EarlyPlate, end], initial, result);
+    }
+
+    [Theory]
+    [InlineData("""{"msg":1,"task_id":72,"gcode_state":"RUNNING"}""")]
+    [InlineData("""{"msg":1,"task_id":0,"gcode_state":"IDLE"}""")]
+    public void Moving_telemetry_cannot_hide_a_boundary_after_a_sparse_stop(string boundary)
+    {
+        const string cause = """{"msg":1,"task_id":71,"plate_idx":1,"print_error":50348034}""";
+        const string end = """{"msg":0,"task_id":71,"plate_idx":1,"gcode_state":"FAILED","print_error":50348044}""";
+        string[] frames = [SparseStop, cause, boundary, end];
+        for (int i = 0; i <= frames.Length; i++)
+        {
+            Sample(Probe("""{"msg":0,"gcode_state":"IDLE","task_id":0}"""));
+            Sample(Status(skips: [12]));
+            var report = Sample(Probe([.. frames[..i], EarlyPlate, EarlyPath, .. frames[i..]]));
+            Assert.Null(report.JobId);
+            Assert.Null(report.Result);
+            Assert.Null(report.SkippedObjectIds);
+            Assert.Null(Sample(Status(end: "cancel")).Result);
+        }
+    }
+
     private void CheckSequence(string[] input, string? initial, string result)
     {
         Sample(Probe("""{"msg":0,"gcode_state":"IDLE","task_id":0}"""));

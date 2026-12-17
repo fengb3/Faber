@@ -556,6 +556,14 @@ public sealed class PrinterProbeTests : IDisposable
     [InlineData("cancel-sparse-cleared")]
     [InlineData("sparse-replacement")]
     [InlineData("sparse-idle")]
+    [InlineData("fault-sparse-early")]
+    [InlineData("cancel-sparse-early")]
+    [InlineData("fault-sparse-early-cleared")]
+    [InlineData("cancel-sparse-early-cleared")]
+    [InlineData("fault-sparse-early-interleaved")]
+    [InlineData("cancel-sparse-early-interleaved")]
+    [InlineData("early-replacement")]
+    [InlineData("early-idle")]
     public async Task Continuity_after_interleaved_deltas_matches_registry_and_both_subscriptions(string scenario)
     {
         const string serial = "20P000000000001";
@@ -631,7 +639,7 @@ public sealed class PrinterProbeTests : IDisposable
             "gcode_file":"Metadata/plate_2.gcode","print_error":50348034}}
             """;
         string title = scenario == "idle-renamed" ? "fresh" : "pair";
-        int task = scenario is "replacement" or "sparse-replacement" ? 72 : 71;
+        int task = scenario is "replacement" or "sparse-replacement" or "early-replacement" ? 72 : 71;
         string Full(int percent) => $$$"""
             {"print":{"msg":0,"task_id":{{{(percent == 1 ? 71 : task)}}},"gcode_state":"{{{(percent == 100 ? "FINISH" : "RUNNING")}}}",
             "subtask_name":"{{{(percent == 1 ? "pair" : title)}}}","plate_idx":1,"gcode_file":"Metadata/plate_1.gcode",
@@ -660,6 +668,8 @@ public sealed class PrinterProbeTests : IDisposable
             "foreign-plate-first" => await SampleAsync(47, plate, Full(47)),
             "replacement" => await SampleAsync(47, active, Full(47)),
             "sparse-replacement" => await SampleAsync(47, SparseStop, Cause(50348034), Full(47)),
+            "early-replacement" => await SampleAsync(47, EarlyPlate, SparseStop, Cause(50348034), EarlyPlate, Full(47)),
+            "early-idle" => await SampleAsync(47, EarlyPlate, SparseStop, Cause(50348034), idle, EarlyPlate, Full(47)),
             "sparse-idle" => await SampleAsync(47, SparseStop, Cause(50348034), idle, Full(47)),
             _ => await SampleAsync(47, idle, Full(47))
         };
@@ -686,6 +696,7 @@ public sealed class PrinterProbeTests : IDisposable
     private const string PlateUpdate = """{"print":{"msg":1,"task_id":71,"plate_idx":2,"print_error":0,"mc_percent":99}}""";
     private const string NumberUpdate = """{"print":{"msg":1,"task_id":72,"bed_temper":29}}""";
 
+    private const string EarlyPlate = """{"print":{"msg":1,"task_id":71,"plate_idx":2,"bed_temper":29}}""";
     private const string SparseStop = """{"print":{"msg":1,"task_id":71,"gcode_state":"FAILED","subtask_name":"pair","print_error":0}}""";
 
     private static string Cause(int code) => $$$"""{"print":{"msg":1,"task_id":71,"plate_idx":1,"print_error":{{{code}}}}}""";
@@ -709,14 +720,16 @@ public sealed class PrinterProbeTests : IDisposable
             ? $$$"""{"print":{"msg":1,"task_id":71,"gcode_file":"Metadata/plate_1.gcode","print_error":{{{first}}}}}"""
             : Cause(first);
         bool interleaved = scenario.Contains("interleaved", StringComparison.Ordinal);
-        var decision = (scenario.Contains("sparse", StringComparison.Ordinal), interleaved) switch
+        string[] prefix = scenario.Contains("-early", StringComparison.Ordinal) ? [EarlyPlate] : [];
+        string[] frames = (scenario.Contains("sparse", StringComparison.Ordinal), interleaved) switch
         {
-            (true, true) => await sample(47, [SparseStop, foreign, NumberUpdate, plate, PlateUpdate,
-                supplement, plate, PlateUpdate, foreign, NumberUpdate, end]),
-            (true, false) => await sample(47, [SparseStop, supplement, end]),
-            (false, true) => await sample(47, [delta, foreign, NumberUpdate, plate, PlateUpdate, NumberUpdate, end]),
-            _ => await sample(47, [active, delta, foreign, plate, foreign, end])
+            (true, true) => [SparseStop, foreign, NumberUpdate, plate, PlateUpdate,
+                supplement, plate, PlateUpdate, foreign, NumberUpdate, end],
+            (true, false) => [SparseStop, supplement, end],
+            (false, true) => [delta, foreign, NumberUpdate, plate, PlateUpdate, NumberUpdate, end],
+            _ => [active, delta, foreign, plate, foreign, end]
         };
+        var decision = await sample(47, [.. prefix, .. frames]);
         Assert.Equal("job-submit", decision.GetProperty("jobId").GetString());
         string result = fault ? "failed" : "terminated";
         Assert.Equal(cleared ? result : null, decision.GetProperty("result").GetString());

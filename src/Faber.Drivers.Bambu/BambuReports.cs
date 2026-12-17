@@ -266,12 +266,12 @@ internal sealed partial class BambuReports
         if (RouteEndDelta(print, task, full))
         {
             // Preserve independent readings without advancing the job or its timestamp.
-            if (Latest is { } current)
-                Latest = current with
-                {
-                    NozzleCelsius = ReadTemperature(print, "nozzle_temper", current.NozzleCelsius),
-                    BedCelsius = ReadTemperature(print, "bed_temper", current.BedCelsius)
-                };
+            var current = Latest ?? new PrinterSnapshot(null, null, null, null, null, null, null, null, receivedAt);
+            Latest = current with
+            {
+                NozzleCelsius = ReadTemperature(print, "nozzle_temper", current.NozzleCelsius),
+                BedCelsius = ReadTemperature(print, "bed_temper", current.BedCelsius)
+            };
             MergeComponents(print, full, receivedAt);
             return;
         }

@@ -10,7 +10,6 @@ internal sealed partial class BambuReports
     private readonly Dictionary<(string Task, int? Plate), EndCandidate> pendingEnds = [];
     private EndCandidate? pendingEnd;
     private string? ignoredEndTask;
-    private JobEndHint[]? unresolvedEnds;
 
     private sealed class EndCandidate(string task, int? plate)
     {
@@ -62,9 +61,11 @@ internal sealed partial class BambuReports
     {
         if (pendingEnd is not null)
             return details with { EndHints = pendingEnds.Values.Select(end => end.Hint()).ToArray() };
-        if (unresolvedEnds is null || details.Phase != "ended") return details;
+        if (pendingEnds.Count == 0 || details.Phase != "ended") return details;
 
-        var relevant = KnownPlate is { } plate ? unresolvedEnds.Where(h => h.Plate == plate).ToArray() : unresolvedEnds;
+        var relevant = pendingEnds.Values.Where(end => end.Task == observedTask
+            && end.Plate.HasValue && (KnownPlate is null || end.Plate == KnownPlate))
+            .Select(end => end.Hint()).ToArray();
         if (relevant.Length == 0) return details;
 
         // Keep the public driver conclusion conservative. Only a consumer with
@@ -107,13 +108,33 @@ internal sealed partial class BambuReports
             return true;
         }
 
-        if (task is null) return false; // Explicit number gap revokes positive proof.
-        return RouteSupplement(print, task);
+        return RouteTelemetry(print, task);
     }
 
-    private bool RouteSupplement(JsonElement print, string task)
+    // A stop may arrive in a full report or as a state change to an
+    // established active job. Either can still lack a confirmed plate.
+    private bool HasEndBaseline => sawFullEnd || (hasJobBaseline && (sawStop || sawFinish));
+
+    private bool RouteTelemetry(JsonElement print, string? task)
     {
-        var plate = ReportPlate(print);
+        if (task is null && print.TryGetProperty("task_id", out _)) return false; // Explicit gap revokes proof.
+        // Once a stop is established, a standalone identity correction
+        // must still invalidate evidence from a different job.
+        if (HasEndBaseline && ignoredEndTask is null && !HasSupplement(print)) return false;
+        var reportedPlate = ReportPlate(print);
+        if (reportedPlate is int scope && KnownPlate is null && (pendingEnds.Count == 0 || HasEndBaseline))
+        {
+            // No state or baseline links this plate to the job. Keep independent
+            // readings, but never seed a later sparse report with its plate.
+            if (HasEndBaseline && task is not null && task == observedTask)
+                ReasonCandidate(print, task, scope)?.Add(print, null);
+            return true;
+        }
+        return task is not null && RouteSupplement(print, task, reportedPlate);
+    }
+
+    private bool RouteSupplement(JsonElement print, string task, int? plate)
+    {
         if (DifferentNumberOrPlate(task, plate))
         {
             // Telemetry may precede its matching end. Do not mistake the
@@ -124,7 +145,7 @@ internal sealed partial class BambuReports
         {
             if (ProjectChanged(print, task)) return false;
             if (MayFollowIgnoredEnd(print, task, plate)) return true;
-            if (pendingEnds.Count == 0) return false;
+            if (pendingEnds.Count == 0 || HasEndBaseline) return false;
         }
 
         SupplementTarget(print, task, plate)?.Add(print, null);
@@ -143,11 +164,13 @@ internal sealed partial class BambuReports
         }
 
         if (pendingEnds.TryGetValue((task, plate), out var exact)) return exact;
-        if (!pendingEnds.ContainsKey((task, null))) return null;
+        return pendingEnds.ContainsKey((task, null)) ? ReasonCandidate(print, task, plate.Value) : null;
+    }
 
-        // The end lacked a plate. Keep this reason separate until a full
-        // report or the registered plate selects it. Never move the end
-        // itself to the first plate that happens to send telemetry.
+    // Both a sparse delta and a sparse pushall need the same plate-scoped
+    // evidence. Neither may bind to the first plate that sends telemetry.
+    private EndCandidate? ReasonCandidate(JsonElement print, string task, int plate)
+    {
         int? code = ReadInt(print, "print_error", null);
         return IsJobFault(code) || IsCancellation(code) ? CandidateFor(task, plate) : null;
     }
@@ -171,8 +194,8 @@ internal sealed partial class BambuReports
             StageEnd(print, task, state);
             return true;
         }
-        if (state == "IDLE" || JobActive(state) == true || task is null || ProjectChanged(print, task))
-            unresolvedEnds = null;
+        if (HasEndBaseline && !full && state is null && task is not null && !ProjectChanged(print, task))
+            return false;
         return ResolveEnds(print, task, state);
     }
 
@@ -187,10 +210,11 @@ internal sealed partial class BambuReports
             pendingEnd = null;
             return true;
         }
-        if (task is not null && state != "IDLE" && JobActive(state) != true)
-            ApplyEnds(task, ReportPlate(print) ?? KnownPlate);
         pendingEnd = null;
-        pendingEnds.Clear();
+        if (task is not null && state is "FAILED" or "FINISH")
+            ApplyEnds(task, ReportPlate(print) ?? KnownPlate);
+        else
+            pendingEnds.Clear();
         return true;
     }
 
@@ -214,13 +238,12 @@ internal sealed partial class BambuReports
 
     private void ApplyEnds(string task, int? plate)
     {
-        // A sparse full report cannot choose between plates. Pass the scoped
-        // counterevidence to the monitor for comparison with its verified plate.
-        if (plate is null && pendingEnds.Values.Any(c => c.Task == task && c.Plate.HasValue))
-            unresolvedEnds = pendingEnds.Values.Where(c => c.Task == task && c.Plate.HasValue)
-                .Select(c => c.Hint()).ToArray();
+        // Resolve only the evidence selected by this report. Keep other
+        // plates of the same task pending if the report itself lacks a plate.
         foreach (var candidate in pendingEnds.Values)
         {
+            if (candidate.Task == task && plate is null && candidate.Plate.HasValue) continue;
+            pendingEnds.Remove((candidate.Task, candidate.Plate));
             if (candidate.Task != task || (candidate.Plate.HasValue && candidate.Plate != plate))
                 continue;
             interrupted |= candidate.Changed
