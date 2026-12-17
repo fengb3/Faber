@@ -1,6 +1,6 @@
 """Exercise the installed executable with a disposable home and a loopback printer."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from http.client import HTTPConnection, RemoteDisconnected
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -134,12 +134,35 @@ class HeartbeatRelay(socketserver.StreamRequestHandler):
         return result
 
 
+def wait_ready(reader, process, name):
+    """Keep one 15 s deadline for all stages and never echo unexpected stdout."""
+    started = time.monotonic()
+    stages = ["wait=0ms"]
+    while True:
+        elapsed = time.monotonic() - started
+        try:
+            if elapsed >= 15:
+                raise TimeoutError()
+            line = reader.submit(process.stdout.readline).result(timeout=15 - elapsed).strip()
+        except (FutureTimeout, TimeoutError):
+            raise TimeoutError(f"{name} ready timeout at 15s: {', '.join(stages)}") from None
+        if line == "ready":
+            stages.append(f"ready={round(1000 * (time.monotonic() - started))}ms")
+            print(f"{name}: {', '.join(stages)}", flush=True)
+            return
+        if line not in ("@stage compile", "@stage input", "@stage pair", "@stage topics",
+                        "@stage upgrade", "@stage auth", "@stage reply"):
+            reason = "unexpected output" if line else "EOF"
+            raise AssertionError(f"{name} ready {reason}: {', '.join(stages)}")
+        stages.append(f"{line[7:]}={round(1000 * (time.monotonic() - started))}ms")
+
+
 def check_events(port, env, manage, desk, server):
     """Exercise the X2D acceptance client against two loopback grants when PowerShell is available."""
     if not shutil.which("pwsh"):
         return
     args = ["pwsh", "-NoProfile", "-File", Path(__file__).with_name("serve-check.ps1"),
-            "-Server", f"http://127.0.0.1:{port}", "-PrinterId", desk["id"], "-Connection", "-Job"]
+            "-Server", f"http://127.0.0.1:{port}", "-PrinterId", desk["id"], "-Connection", "-Job", "-TraceReady"]
 
     def send(process, line):
         process.stdin.write(line + "\n")
@@ -164,7 +187,7 @@ def check_events(port, env, manage, desk, server):
 
     def start(process, name):
         send(process, manage("pair", "--client-name", name)["code"])
-        receive(process, "ready")
+        wait_ready(reader, process, name)
         receive(process, "subscribed")
         assert receive(process, "snapshot")["percent"] == 70
         send(process, "h")
@@ -199,7 +222,7 @@ def check_events(port, env, manage, desk, server):
         send(b, "n")
         assert receive(b, "update")["percent"] == 85
         send(a, "r")
-        receive(a, "ready")
+        wait_ready(reader, a, "events-a-reconnect")
         receive(a, "subscribed")
         assert receive(a, "snapshot")["percent"] == 85
         # A failed probe invalidates progress. A recovery snapshot alone cannot
@@ -252,7 +275,15 @@ def check_service(cli, env, run, desk, server):
         port = sock.getsockname()[1]
 
     def manage(*args):
-        return json.loads(run("serve", *args))
+        started = time.monotonic()
+        try:
+            return json.loads(run("serve", *args))
+        except Exception:
+            if args[0] in ("stop", "restart"):
+                endpoint = Path(env["FABER_HOME"]) / "serve" / "instance"
+                elapsed = round((time.monotonic() - started) * 1000)
+                print(f"serve {args[0]} failed after {elapsed}ms, endpoint visible={endpoint.is_file()}", flush=True)
+            raise
 
     def request(path, token=None, body=None, expected=200, method="GET"):
         connection = HTTPConnection("127.0.0.1", port, timeout=12)

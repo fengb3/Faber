@@ -5,7 +5,8 @@ param(
     [switch]$Connection,
     [switch]$Job,
     [switch]$Alert,
-    [ValidateSet('temperature','fans','lights','feeders','cameras')][string[]]$Parts = @()
+    [ValidateSet('temperature','fans','lights','feeders','cameras')][string[]]$Parts = @(),
+    [switch]$TraceReady
 )
 $ErrorActionPreference = 'Stop'
 $Parts = @($Parts | ForEach-Object { $_.ToLowerInvariant() } | Select-Object -Unique)
@@ -20,8 +21,14 @@ $inbox = $null
 $sequence = 0
 $inputPipe = [Console]::IsInputRedirected
 
+# The package smoke test opts into fixed markers only. No arguments or payloads.
+function Write-ReadyStage([string]$Stage) {
+    if ($TraceReady) { [Console]::WriteLine("@stage $Stage") }
+}
+
 # Keep exactly one ReceiveAsync pending even while the operator is reading the panel.
 # The pump runs without a PowerShell runspace and owns only this connection's queue.
+Write-ReadyStage 'compile'
 Add-Type -TypeDefinition '
 using System;
 using System.Net.WebSockets;
@@ -148,10 +155,13 @@ function Close-EventConnection {
 }
 
 try {
+    Write-ReadyStage 'input'
     $code = if ($inputPipe) { [Console]::ReadLine() } else { Read-Host '一次性配对码' -MaskInput }
+    Write-ReadyStage 'pair'
     $options = @{NoProxy=$true; MaximumRedirection=0; TimeoutSec=10}
     $grant = Invoke-RestMethod "$api/pair" -Method Post -Body (@{code=$code} | ConvertTo-Json) -ContentType 'application/json' @options
     $headers = @{Authorization="Bearer $($grant.accessToken)"}
+    Write-ReadyStage 'topics'
     $topics = Invoke-RestMethod "$api/topics?printerId=$PrinterId" -Headers $headers @options
     if ('printer.progress' -notin $topics.items.topic) { throw '缺少进度主题' }
     if ($Connection -and 'printer.connection' -notin $topics.items.topic) { throw '缺少连接主题' }
@@ -164,15 +174,18 @@ try {
     while ($true) {
         switch ($action) {
             'r' {
+                Write-ReadyStage 'upgrade'
                 Close-EventConnection
                 $socket = [Net.WebSockets.ClientWebSocket]::new()
                 $socket.Options.Proxy = $null
                 $limit = [Threading.CancellationTokenSource]::new(10000)
                 try { $socket.ConnectAsync($events, $limit.Token).GetAwaiter().GetResult() | Out-Null }
                 finally { $limit.Dispose() }
+                Write-ReadyStage 'auth'
                 $inbox = [FaberEventInbox]::new($socket)
                 $request = (++$sequence).ToString()
                 Send-EventCommand @{op='auth'; requestId=$request; accessToken=$grant.accessToken}
+                Write-ReadyStage 'reply'
                 Receive-EventFrame 'ready' $request
                 Start-ProgressSubscription
             }

@@ -11,6 +11,30 @@ from zipfile import ZipFile
 from scripts import publish_bundle
 
 
+class FixtureSourceTests(unittest.TestCase):
+    def test_mac_diagnostics_preserve_the_original_failure_without_retry_or_paths(self):
+        failure = subprocess.CalledProcessError(137, ["dotnet"], output="private path")
+        with patch.object(subprocess, "check_output", side_effect=failure) as query, \
+                patch.object(subprocess, "run", side_effect=OSError("private path")), \
+                patch("builtins.print") as log:
+            with self.assertRaises(subprocess.CalledProcessError) as caught:
+                publish_bundle.fixture_source("osx-arm64")
+        self.assertIs(failure, caught.exception)
+        query.assert_called_once()
+        self.assertIn("exit=137", str(log.call_args_list))
+        self.assertNotIn("private path", str(log.call_args_list))
+
+    def test_mac_diagnostics_report_only_numeric_counters_and_keep_the_result(self):
+        stats = Mock(stdout="Pages free: 123.\nPages active: no\nprivate path: 91.\n")
+        with patch.object(subprocess, "check_output", return_value="global-packages: private path\n") as query, \
+                patch.object(subprocess, "run", return_value=stats), patch("builtins.print") as log:
+            self.assertEqual(Path("private path").resolve(), publish_bundle.fixture_source("osx-arm64"))
+        query.assert_called_once()
+        self.assertIn("Pages free=123", str(log.call_args_list))
+        self.assertIn("exit=0", str(log.call_args_list))
+        self.assertNotIn("private path", str(log.call_args_list))
+
+
 class LicenseTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()

@@ -176,7 +176,7 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
         }
     }
 
-    private IReadOnlyList<RegisteredPrinter> RefreshTargets()
+    private IReadOnlyList<RegisteredPrinter> RefreshTargets(Feed? replacing = null)
     {
         IReadOnlyList<RegisteredPrinter> printers;
         try
@@ -204,6 +204,11 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
             }
             else
             {
+                // The target is the registry snapshot behind the cached job. A CLI can
+                // change just the association without changing the connection revision.
+                // Record replaces its own feed under this lock, with a fresh identity check.
+                if (feed != replacing && !JobAssociation.SameObservation(feed.Target.Association, printer.Association))
+                    Publish(feed, null, alert: feed.Alert, parts: []);
                 feed.Target = printer;
             }
         }
@@ -300,9 +305,9 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
                 lock (gate)
                 {
                     if (Canceled()) return;
-                    RefreshTargets();
+                    RefreshTargets(feed);
                     if (Canceled() || !feed.Target.MatchesObservation(printer)) return;
-                    if (!Record(feed, feed.Target, result, started)) return;
+                    if (!Record(feed, printer, result, started)) return;
                 }
             }
         }
@@ -318,7 +323,7 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
         if (result.Failure is null) feed.Verified = printer;
         bool retryNow = feed.Monitor.Record(result.Failure, started, Now);
         var alert = result.Alerts is null ? null : feed.Alerts.Observe(result.Alerts, feed.Alert is null);
-        if (result.Job?.SupersededBy(printer.Association) == true)
+        if (result.Job?.SupersededBy(feed.Target.Association, printer.Association) == true)
         {
             // The device answered, but neither job nor progress belongs to a usable sample.
             // Keep the private candidate for the next verified report.
@@ -327,7 +332,10 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
         }
         var job = result.Job is null || result.Progress is null ? null
             : feed.Jobs.Observe(result.Job, result.Progress.ObservedAt);
-        Publish(feed, result.Progress, job, alert, result.Parts);
+        if (result.Job?.Tracking.Disposition == JobDisposition.EvidenceOnly)
+            Publish(feed, null, alert: alert, parts: result.Parts);
+        else
+            Publish(feed, result.Progress, job, alert, result.Parts);
         return retryNow;
     }
 

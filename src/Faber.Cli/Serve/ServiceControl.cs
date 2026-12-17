@@ -95,10 +95,24 @@ internal sealed class ServiceControl
         if (string.IsNullOrEmpty(response)) throw new InvalidOperationException("本机管理命令失败，请检查客户端名称、授权 ID 和文件权限。");
         if (message.Command is "stop" or "restart")
         {
-            while (!Idle() && (Instance() is not Guid current || current == id))
+            while (!Idle() && !Replaced(id))
                 await Task.Delay(50, deadline.Token);
         }
         return response;
+    }
+
+    private bool Replaced(Guid id)
+    {
+        try
+        {
+            return Instance() is Guid current && current != id;
+        }
+        catch (UnauthorizedAccessException ex) when (OperatingSystem.IsWindows() && ex.HResult == unchecked((int)0x80070005))
+        {
+            // After the acknowledgement, a delete-pending endpoint may deny opens.
+            // Only lease release or a different instance can confirm shutdown.
+            return false;
+        }
     }
 
     internal async Task ListenAsync(Guid id, ServiceInfo info, ClientGrants grants, CancellationToken token)

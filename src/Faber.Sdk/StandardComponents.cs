@@ -79,7 +79,31 @@ public sealed record PrintStatus(
 }
 
 /// <summary>Driver-normalized phase, project, and terminal evidence. See SDK README for allowed values.</summary>
-public sealed record JobDetails(string Phase, int? Plate, int[]? SkippedObjectIds, int? ErrorCode, string? EndEvidence);
+public sealed record JobDetails(string Phase, int? Plate, int[]? SkippedObjectIds, int? ErrorCode, string? EndEvidence)
+{
+    /// <summary>Unverified terminal deltas keyed by project. Never publish as results.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JobEndHint[]? EndHints { get; init; }
+
+    /// <summary>Full-report evidence before considering hints. Only resolve with a verified plate.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? EndEvidenceWithoutHints { get; init; }
+
+    /// <summary>Optional correlation constraints, independent of the current display fields.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JobConstraints? Constraints { get; init; }
+}
+
+/// <summary>Only normalized job identity and reason. ProjectKey must never contain a path.</summary>
+public sealed record JobEndHint(string DeviceTaskId, int? Plate, string? Title, string? ProjectKey, string Evidence, int? ErrorCode);
+
+/// <summary>Verified project constraints and discontinuities within one observation. Never include a file path.</summary>
+public sealed record JobConstraints(string? Title, int? Plate, string? ProjectKey, bool Interrupted, bool NumberGap)
+{
+    /// <summary>An explicit idle report preceded this sample in the same observation.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AfterIdle { get; init; }
+}
 
 /// <summary>Supported sources and their readings, in arrival order. Omission in a delta means unchanged.</summary>
 public sealed record ProbeAlerts(string[] Sources, AlertReport[] Reports);
