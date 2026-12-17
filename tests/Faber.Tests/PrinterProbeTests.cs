@@ -529,6 +529,8 @@ public sealed class PrinterProbeTests : IDisposable
     [InlineData("foreign-number-bare")]
     [InlineData("foreign-plate")]
     [InlineData("foreign-plate-first")]
+    [InlineData("foreign-plate-bare")]
+    [InlineData("foreign-plate-middle")]
     [InlineData("idle")]
     [InlineData("idle-renamed")]
     [InlineData("replacement")]
@@ -608,6 +610,8 @@ public sealed class PrinterProbeTests : IDisposable
             "foreign-number-bare" => await SampleAsync(47, """{"print":{"msg":1,"task_id":71,"gcode_state":"RUNNING"}}""", foreign, Full(47)),
             "foreign-number" => await SampleAsync(47, active, foreign, Full(47)),
             "foreign-plate" => await SampleAsync(47, active, plate, Full(47)),
+            "foreign-plate-bare" => await SampleAsync(47, """{"print":{"msg":1,"task_id":71,"gcode_state":"RUNNING"}}""", plate, Full(47)),
+            "foreign-plate-middle" => await SampleAsync(47, plate, """{"print":{"msg":1,"task_id":71,"gcode_state":"RUNNING"}}""", Full(47)),
             "foreign-plate-first" => await SampleAsync(47, plate, Full(47)),
             "replacement" => await SampleAsync(47, active, Full(47)),
             _ => await SampleAsync(47, idle, Full(47))

@@ -270,8 +270,9 @@ internal sealed partial class BambuReports
             MergeComponents(print, full, receivedAt);
             return;
         }
+        bool discarded = DiscardUnconfirmedPlate(print, task);
         bool switched = ProjectChanged(print, task);
-        bool changed = IncludeJob && (switched || task != Latest?.DeviceTaskId || InvalidatesJobBaseline(print));
+        bool changed = IncludeJob && (discarded || switched || task != Latest?.DeviceTaskId || InvalidatesJobBaseline(print));
         bool reset = full || changed;
         MergeJob(print, full, reset);
         var previous = reset ? null : Latest;

@@ -23,6 +23,7 @@ internal sealed partial class BambuReports
     private bool interrupted;
     private bool afterIdle;
     private bool unconfirmedActive;
+    private (string? Title, string? File)? beforeEndPlate;
     private int? verifiedStop;
     private bool numberGap;
     private bool sawActive;
@@ -171,6 +172,7 @@ internal sealed partial class BambuReports
                 || (observedTask == status.DeviceTaskId && (observedFile is not null || observedTitle is not null));
             sawSwitch = true;
         }
+        beforeEndPlate = null;
         observedTask = null;
         observedPlate = null;
         observedTitle = null;
@@ -204,6 +206,7 @@ internal sealed partial class BambuReports
             sawFullEnd = false;
             return;
         }
+        RecordPlateOrigin(status.State, full);
         sawActive |= active;
         observedTask = status.DeviceTaskId;
         observedPlate ??= JobPlate;
@@ -239,6 +242,29 @@ internal sealed partial class BambuReports
     {
         string member = string.Create(CultureInfo.InvariantCulture, $"plate_{plateId}.gcode");
         return plateId is > 0 && (gcodeFile == member || gcodeFile == "Metadata/" + member || gcodeFile == "/data/Metadata/" + member);
+    }
+
+    // A bare active delta can arrive on either side of a late end. Do not
+    // promote a plate seen only in that end to a verified active constraint.
+    private void RecordPlateOrigin(string? state, bool full)
+    {
+        if (full || JobActive(state) == true)
+            beforeEndPlate = null;
+        else if (observedPlate is null && JobPlate.HasValue && !sawFullEnd && state is "FAILED" or "FINISH")
+            beforeEndPlate = (observedTitle, observedFile);
+    }
+
+    private bool DiscardUnconfirmedPlate(JsonElement print, string? task)
+    {
+        if (beforeEndPlate is not { } prior || task != observedTask
+            || JobActive(ReadString(print, "gcode_state", null)) != true
+            || ReadInt(print, "plate_idx", null) == observedPlate)
+            return false;
+
+        observedPlate = null;
+        (observedTitle, observedFile) = prior;
+        beforeEndPlate = null;
+        return true;
     }
 
     private bool DifferentNumberOrPlate(string? task, int? plate) =>

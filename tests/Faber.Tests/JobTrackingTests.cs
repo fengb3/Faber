@@ -382,6 +382,22 @@ public sealed class JobTrackingTests : IDisposable
         Assert.True(registry.Get("desk").Association!.Active);
     }
 
+    [Fact]
+    public void Continuity_active_plate_replacement_is_not_an_isolated_end()
+    {
+        Sample(Status(skips: [12]));
+        var report = Probe(
+            """{"msg":1,"task_id":71,"plate_idx":2,"subtask_name":"same","gcode_state":"RUNNING"}""",
+            """{"msg":1,"task_id":71,"plate_idx":2,"gcode_state":"FAILED","print_error":50348034}""",
+            """{"msg":0,"task_id":71,"plate_idx":1,"subtask_name":"same","gcode_state":"RUNNING"}""");
+        Assert.True(report.Job!.Constraints!.Interrupted);
+        Assert.Null(Sample(report).JobId);
+        Assert.Null(registry.Get("desk").Association!.JobId);
+        var end = Sample(Status(end: "finish"));
+        Assert.Null(end.Result);
+        Assert.Null(end.SkippedObjectIds);
+    }
+
     private static PrintStatus Probe(params string[] frames)
     {
         var reports = new BambuReports("20P000000000001") { IncludeJob = true };
