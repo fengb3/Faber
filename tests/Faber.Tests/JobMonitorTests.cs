@@ -295,6 +295,130 @@ public sealed class JobMonitorTests
         Assert.Equal("fault", status.Job!.EndEvidence);
     }
 
+    [Theory]
+    [InlineData("gcode_file", "\"\"")]
+    [InlineData("gcode_file", "\"   \"")]
+    [InlineData("gcode_file", "null")]
+    [InlineData("plate_idx", "0")]
+    [InlineData("plate_idx", "-1")]
+    [InlineData("plate_idx", "null")]
+    [InlineData("plate_idx", "\"\"")]
+    [InlineData("subtask_name", "null")]
+    [InlineData("subtask_name", "\"\"")]
+    [InlineData("subtask_name", "\"   \"")]
+    public void Identity_gap_invalidates_skips_but_cannot_erase_a_terminal_reason(string field, string value)
+    {
+        var reports = new BambuReports("20P000000000001") { IncludeJob = true };
+        var initial = Parse(reports, """
+            {"msg":0,"task_id":71,"gcode_state":"FAILED","print_error":50348034,"subtask_name":"same",
+            "plate_idx":1,"print_type":"local","gcode_file":"Metadata/plate_1.gcode","s_obj":[12]}
+            """);
+        Assert.Equal([12], initial.Job!.SkippedObjectIds!);
+        var gap = Parse(reports, $$"""{"msg":1,"task_id":71,"gcode_state":"FAILED","{{field}}":{{value}},"print_error":0}""");
+        Assert.Null(gap.Job!.SkippedObjectIds);
+        Assert.Equal("partialStop", gap.Job.EndEvidence);
+        var restored = Parse(reports, """
+            {"msg":0,"task_id":71,"gcode_state":"FAILED","subtask_name":"same","plate_idx":1,
+            "print_type":"local","gcode_file":"Metadata/plate_1.gcode","print_error":50348044}
+            """);
+        Assert.Equal("conflict", restored.Job!.EndEvidence);
+        Assert.Null(restored.Job.SkippedObjectIds);
+    }
+
+    [Theory]
+    [InlineData("gcode_file", "\"other.gcode\"")]
+    [InlineData("subtask_name", "\"other\"")]
+    [InlineData("plate_idx", "2")]
+    [InlineData("task_id", "72")]
+    [InlineData("gcode_state", "\"IDLE\"")]
+    public void Verified_switch_during_a_gap_clears_the_previous_reason_even_after_switching_back(string field, string value)
+    {
+        var reports = new BambuReports("20P000000000001") { IncludeJob = true };
+        Parse(reports, """
+            {"msg":1,"task_id":71,"gcode_state":"FAILED","subtask_name":"same","plate_idx":1,
+            "gcode_file":"Metadata/plate_1.gcode","print_error":50348034}
+            """);
+        Parse(reports, """{"msg":0,"task_id":71,"gcode_state":"FAILED","print_error":0}""");
+        Parse(reports, $$"""{"msg":1,"{{field}}":{{value}}}""");
+        var end = Parse(reports, """
+            {"msg":0,"task_id":71,"gcode_state":"FAILED","subtask_name":"same","plate_idx":1,
+            "gcode_file":"Metadata/plate_1.gcode","print_error":50348044}
+            """);
+        Assert.Equal("cancel", end.Job!.EndEvidence);
+    }
+
+    [Theory]
+    [InlineData(50348034, 50348044, ""","gcode_state":"FAILED" """)]
+    [InlineData(50348044, 50348034, "")]
+    public void A_final_delta_with_a_missing_path_cannot_hide_a_conflict(int first, int last, string state)
+    {
+        Read("RUNNING");
+        var reports = new BambuReports("20P000000000001") { IncludeJob = true };
+        Parse(reports, $$"""
+            {"msg":0,"task_id":71,"gcode_state":"FAILED","subtask_name":"same","plate_idx":1,
+            "gcode_file":"Metadata/plate_1.gcode","print_type":"local","s_obj":[12],"print_error":{{first}}}
+            """);
+        var end = Parse(reports, $$"""{"msg":1,"task_id":71,"gcode_file":"","print_error":{{last}}{{state}}}""");
+        Assert.Null(end.Job!.SkippedObjectIds);
+        Assert.Equal("conflict", end.Job.EndEvidence);
+        Assert.Null(monitor.Observe(new(end, null), time.AddSeconds(1)).Result);
+        Assert.Equal("endedUnknown", Read("FAILED", code: last).Result);
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("0")]
+    [InlineData("\"\"")]
+    public void Unidentified_report_cannot_prove_or_disprove_a_stop(string missing)
+    {
+        var reports = new BambuReports("20P000000000001") { IncludeJob = true };
+        Parse(reports, """{"msg":1,"task_id":71,"gcode_state":"FAILED","print_error":50348034}""");
+        var gap = Parse(reports, $$"""{"msg":1,"task_id":{{missing}},"gcode_state":"FAILED","print_error":50348044}""");
+        Assert.Null(gap.DeviceTaskId);
+        Assert.Null(gap.Job!.EndEvidence);
+        var end = Parse(reports, """{"msg":0,"task_id":71,"gcode_state":"FAILED","print_error":50348044}""");
+        Assert.Equal("conflict", end.Job!.EndEvidence);
+        var next = Parse(reports, """{"msg":0,"task_id":72,"gcode_state":"FAILED","print_error":50348044}""");
+        Assert.Equal("cancel", next.Job!.EndEvidence);
+    }
+
+    [Fact]
+    public void A_gap_in_task_number_prevents_reusing_a_positive_reason_on_a_cleared_report()
+    {
+        var reports = new BambuReports("20P000000000001") { IncludeJob = true };
+        Parse(reports, """{"msg":1,"task_id":71,"gcode_state":"FAILED","print_error":50348034}""");
+        Parse(reports, """{"msg":1,"task_id":null,"gcode_state":"FAILED","print_error":50348044}""");
+        var end = Parse(reports, """{"msg":0,"task_id":71,"gcode_state":"FAILED","print_error":0}""");
+        Assert.Equal("stop", end.Job!.EndEvidence);
+        Assert.Equal(0, end.Job.ErrorCode);
+    }
+
+    [Fact]
+    public void A_path_first_seen_without_a_state_can_still_disprove_identity()
+    {
+        var reports = new BambuReports("20P000000000001") { IncludeJob = true };
+        Parse(reports, """{"msg":1,"task_id":71,"gcode_state":"FAILED","print_error":50348034}""");
+        Parse(reports, """{"msg":0,"task_id":71,"gcode_file":"first.gcode"}""");
+        Parse(reports, """{"msg":1,"task_id":71,"gcode_file":""}""");
+        var end = Parse(reports, """{"msg":0,"task_id":71,"gcode_file":"next.gcode","gcode_state":"FAILED","print_error":50348044}""");
+        Assert.Equal("cancel", end.Job!.EndEvidence);
+    }
+
+    [Fact]
+    public void Missing_title_with_a_valid_path_does_not_create_a_different_probe_identity()
+    {
+        var reports = new BambuReports("20P000000000001") { IncludeJob = true };
+        Parse(reports, """{"msg":1,"task_id":71,"gcode_state":"FAILED","subtask_name":"same","print_error":50348034}""");
+        var regular = Parse(reports, """
+            {"msg":0,"task_id":71,"gcode_state":"FAILED","subtask_name":null,"plate_idx":1,
+            "gcode_file":"Metadata/plate_1.gcode","print_error":50348044}
+            """);
+        Assert.Equal("Metadata/plate_1.gcode", regular.JobName);
+        var probe = ObservationOutput.Summary(reports.ObserveProbe());
+        Assert.Null(probe.JobName);
+        Assert.Equal("conflict", probe.Job!.EndEvidence);
+    }
+
     [Fact]
     public void Changed_plate_in_a_delta_cannot_keep_a_previous_job_even_during_pause()
     {

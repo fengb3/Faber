@@ -341,6 +341,60 @@ public sealed class PrinterProbeTests : IDisposable
         Assert.Equal(7, broker.RequestCount);
     }
 
+    [Theory]
+    [InlineData(50348034, 50348044, ""","gcode_file":"" """)]
+    [InlineData(50348044, 50348034, ""","gcode_file":"" """)]
+    [InlineData(50348034, 50348044, ""","gcode_file":"   " """)]
+    [InlineData(50348044, 50348034, ""","gcode_file":null """)]
+    [InlineData(50348034, 50348044, "")]
+    [InlineData(50348044, 50348034, "")]
+    public async Task Missing_file_cannot_hide_conflicting_end_reports_from_subscribers(int first, int last, string file)
+    {
+        const string serial = "20P000000000001";
+        const string path = ""","gcode_file":"Metadata/plate_1.gcode" """;
+        await using var broker = await BrokerPrinter.StartAsync(serial, "testcode");
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var app = Build(broker);
+        await using var scope = app.CreateAsyncScope();
+        var registry = scope.ServiceProvider.GetRequiredService<PrinterRegistry>();
+        var printer = registry.Add("bench", "bambu", "lan", "127.0.0.1", serial, "testcode");
+        registry.Accept(printer, "job-submit", new("accepted", "ok", "71", new("pair", "70")));
+        var api = new PrinterApi(registry, scope.ServiceProvider.GetRequiredService<PrinterSession>(),
+            new ClientGrants(home.FullName, TimeProvider.System), limit.Token);
+        var clock = new TestClock();
+        var hub = new StateHub(() => registry.List(), clock);
+        var client = new Subscriber();
+        hub.Apply(client, new("subscribe", "1", SubId: "j", Topics: ["printer.job"]));
+        Assert.Equal("subscribed", (await client.Queue.Reader.ReadAsync(limit.Token)).Type);
+
+        async Task<JsonElement> SampleAsync(params string[] frames)
+        {
+            clock.Advance(3);
+            hub.Poll(api.ProbeAsync, limit.Token);
+            var request = await broker.JobRequests.Reader.ReadAsync(limit.Token);
+            Assert.Contains("pushall", request.ConvertPayloadToString(), StringComparison.Ordinal);
+            foreach (var frame in frames) await broker.ReportAsync(frame, limit.Token);
+            await hub.DrainAsync().WaitAsync(limit.Token);
+            var job = (await client.Queue.Reader.ReadAsync(limit.Token)).Data!["job"]!.Value;
+            Assert.Equal("job-submit", job.GetProperty("jobId").GetString());
+            Assert.Equal("71", job.GetProperty("deviceTaskId").GetString());
+            return job;
+        }
+
+        static string Report(int msg, string state, int code, string member) => $$$"""
+            {"print":{"msg":{{{msg}}},"task_id":71,"gcode_state":"{{{state}}}","subtask_name":"pair",
+            "plate_idx":1,"print_type":"local","print_error":{{{code}}}{{{member}}}}}
+            """;
+
+        await SampleAsync(Report(0, "RUNNING", 0, path));
+        var end = await SampleAsync(Report(1, "FAILED", first, path), Report(0, "FAILED", last, file));
+        Assert.Equal("ended", end.GetProperty("phase").GetString());
+        Assert.Null(end.GetProperty("result").GetString());
+        var recheck = await SampleAsync(Report(0, "FAILED", last, path));
+        Assert.Equal("endedUnknown", recheck.GetProperty("result").GetString());
+        Assert.Equal(3, broker.RequestCount);
+    }
+
     [Fact]
     public async Task Shared_alerts_survive_reordering_partial_reports_and_reconnect_until_confirmed_clear()
     {

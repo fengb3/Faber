@@ -14,9 +14,11 @@ internal sealed partial class BambuReports
     private int[]? skipped;
     private bool sawStop;
     private bool sawFinish;
+    private bool sawFullEnd;
     private bool sawCancellation;
     private bool sawFault;
     private int? terminalError;
+    private string? terminalTask;
     private int? terminalPlate;
     private string? terminalTitle;
     private string? terminalFile;
@@ -65,8 +67,7 @@ internal sealed partial class BambuReports
 
         // An explicit plate can disprove identity even without a usable full report.
         int? plate = JobPlate;
-        if (!hasJobBaseline && phase == "ended")
-            return new("unknown", plate, null, null, status.State == "FAILED" ? "partialStop" : "partialFinish");
+        if (!hasJobBaseline && phase == "ended") return PartialEnd(status.State, plate);
         if (!hasJobBaseline) return new(phase, plate, null, null, null);
 
         bool project = printType == "local" && subtaskName is not null && PlateMatches();
@@ -74,31 +75,52 @@ internal sealed partial class BambuReports
         return new(phase, plate, project ? skipped : null, ReportedError(evidence), evidence);
     }
 
+    private JobDetails PartialEnd(string? state, int? plate)
+    {
+        // Losing the live project baseline hides skips and prevents positive conclusions.
+        // A full end already seen in this probe still allows us to report a contradiction.
+        if (sawFullEnd && EndEvidence(state) == "conflict")
+            return new("ended", plate, null, JobError, "conflict");
+        return new("unknown", plate, null, null, state == "FAILED" ? "partialStop" : "partialFinish");
+    }
+
     private int? ReportedError(string? evidence) =>
         evidence is "fault" or "cancel" && JobError is null or 0 ? terminalError : JobError;
 
     // A pushall replaces readings, but cannot erase a contradictory delta for the same print.
-    private void TrackTerminalStates(PrinterSnapshot status, bool changed)
+    private void TrackTerminalStates(PrinterSnapshot status, bool switched, bool full)
     {
-        // Keep identity constraints even when an intervening full report omits them.
-        if (changed || status.DeviceTaskId is null || status.State == "IDLE" || JobActive(status.State) == true
-            || (terminalPlate.HasValue && JobPlate.HasValue && terminalPlate != JobPlate)
-            || (terminalTitle is not null && subtaskName is not null && terminalTitle != subtaskName)
-            || (terminalFile is not null && gcodeFile is not null && terminalFile != gcodeFile))
+        if (switched || status.State == "IDLE" || JobActive(status.State) == true)
         {
             sawStop = false;
             sawFinish = false;
+            sawFullEnd = false;
             sawCancellation = false;
             sawFault = false;
             terminalError = null;
+            terminalTask = null;
             terminalPlate = null;
             terminalTitle = null;
             terminalFile = null;
         }
-        if (status.DeviceTaskId is null || status.State is not ("FAILED" or "FINISH")) return;
-        terminalPlate ??= JobPlate;
-        terminalTitle ??= subtaskName;
-        terminalFile ??= gcodeFile;
+        if (status.DeviceTaskId is null)
+        {
+            // Previous reasons may still contradict a later report of this number,
+            // but neither they nor an unnumbered code can confirm a new result.
+            terminalError = null;
+            sawFullEnd = false;
+            return;
+        }
+        bool ended = status.State is "FAILED" or "FINISH";
+        if (ended || terminalTask is not null)
+        {
+            terminalTask = status.DeviceTaskId;
+            terminalPlate ??= JobPlate;
+            terminalTitle ??= subtaskName;
+            terminalFile ??= gcodeFile;
+        }
+        if (!ended) return;
+        sawFullEnd |= full;
         sawStop |= status.State == "FAILED";
         sawFinish |= status.State == "FINISH";
         // Only documented X2D print_error values count, never HMS or command replies.
@@ -115,8 +137,8 @@ internal sealed partial class BambuReports
         return state switch
         {
             "FINISH" => sawCancellation || sawFault ? "conflict" : "finish",
-            "FAILED" when sawCancellation => "cancel",
-            "FAILED" when sawFault => "fault",
+            "FAILED" when terminalError.HasValue && sawCancellation => "cancel",
+            "FAILED" when terminalError.HasValue && sawFault => "fault",
             "FAILED" => "stop",
             _ => null
         };
@@ -128,7 +150,21 @@ internal sealed partial class BambuReports
         return plateId is > 0 && (gcodeFile == member || gcodeFile == "Metadata/" + member || gcodeFile == "/data/Metadata/" + member);
     }
 
-    private bool ProjectChanged(JsonElement print) =>
+    // Missing optional fields invalidate live readings, not a previously verified stop.
+    // Compare new positive evidence to the retained identity even across a full report
+    // that omitted one of the constraints.
+    private bool ProjectChanged(JsonElement print, string? task) =>
+        terminalTask is not null && task is not null &&
+        (task != terminalTask
+            || (terminalPlate.HasValue && ReadInt(print, "plate_idx", null) is > 0 and var plate && plate != terminalPlate)
+            || (terminalTitle is not null && ReadString(print, "subtask_name", null) is { } title && title != terminalTitle)
+            || (terminalFile is not null && ReadString(print, "gcode_file", null) is { } file && file != terminalFile));
+
+    private string? PreviousEnd(string? task, bool full, bool switched) =>
+        !full && !switched && task is not null && task == terminalTask && task == Latest?.DeviceTaskId
+            && Latest.State is "FAILED" or "FINISH" ? Latest.State : null;
+
+    private bool InvalidatesJobBaseline(JsonElement print) =>
         (plateId.HasValue && ReadInt(print, "plate_idx", plateId) != plateId)
         || (subtaskName is not null && ReadString(print, "subtask_name", subtaskName) != subtaskName)
         || (gcodeFile is not null && ReadString(print, "gcode_file", gcodeFile) != gcodeFile);

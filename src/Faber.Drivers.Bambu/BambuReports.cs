@@ -170,12 +170,7 @@ internal sealed partial class BambuReports
         }
 
         if (sections.Contains("status", StringComparer.Ordinal))
-            builder.Root.Add(FaberComponents.PrintStatus, new PrintStatus(status.State, status.JobName,
-                status.ProgressPercent, status.Layer, status.TotalLayers, status.RemainingMinutes,
-                status.NozzleCelsius, status.BedCelsius, status.DeviceTaskId, JobActive(status.State))
-            {
-                Job = IncludeJob ? JobDetailsFor(status, isX2D) : null
-            });
+            builder.Root.Add(FaberComponents.PrintStatus, StatusFor(status, probe, isX2D));
 
         var chamberNode = hardware.AddEntities(builder, sections);
         airduct.AddEntities(builder, sections, model, chamberNode);
@@ -205,6 +200,15 @@ internal sealed partial class BambuReports
             });
         return builder.Build();
     }
+
+    // A file fallback is useful for display but must not look like a changed task title.
+    private PrintStatus StatusFor(PrinterSnapshot status, bool probe, bool isX2D) =>
+        new(status.State, probe && isX2D ? subtaskName : status.JobName,
+            status.ProgressPercent, status.Layer, status.TotalLayers, status.RemainingMinutes,
+            status.NozzleCelsius, status.BedCelsius, status.DeviceTaskId, JobActive(status.State))
+        {
+            Job = IncludeJob ? JobDetailsFor(status, isX2D) : null
+        };
 
     private void AddErrors(SnapshotBuilder builder, string[] sections)
     {
@@ -256,7 +260,8 @@ internal sealed partial class BambuReports
     private void MergeReadings(JsonElement print, bool full, DateTimeOffset receivedAt)
     {
         var task = ReadTaskId(print, full ? null : Latest?.DeviceTaskId);
-        bool changed = IncludeJob && (task != Latest?.DeviceTaskId || ProjectChanged(print));
+        bool switched = ProjectChanged(print, task);
+        bool changed = IncludeJob && (switched || task != Latest?.DeviceTaskId || InvalidatesJobBaseline(print));
         bool reset = full || changed;
         MergeJob(print, full, reset);
         var previous = reset ? null : Latest;
@@ -264,7 +269,7 @@ internal sealed partial class BambuReports
         subtaskName = ReadString(print, "subtask_name", reset ? null : subtaskName);
         gcodeFile = ReadString(print, "gcode_file", reset ? null : gcodeFile);
         Latest = new PrinterSnapshot(
-            ReadString(print, "gcode_state", previous?.State),
+            ReadString(print, "gcode_state", previous?.State ?? PreviousEnd(task, full, switched)),
             subtaskName ?? gcodeFile,
             ReadInt(print, "mc_percent", previous?.ProgressPercent, 100),
             ReadInt(print, "layer_num", previous?.Layer),
@@ -276,7 +281,7 @@ internal sealed partial class BambuReports
 
         if (IncludeJob)
         {
-            TrackTerminalStates(Latest, changed);
+            TrackTerminalStates(Latest, switched, full);
             if (full) hasJobBaseline = task is not null && Latest.State != "IDLE" && JobActive(Latest.State).HasValue;
             else if (changed || Latest.State == "IDLE") hasJobBaseline = false;
         }
