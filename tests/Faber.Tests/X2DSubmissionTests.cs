@@ -233,6 +233,42 @@ public sealed class X2DSubmissionTests
         }
     }
 
+    [Fact]
+    public async Task ReadOnlyObjectLookupRejectsIncompleteRefreshThenRecoversWithoutControl()
+    {
+        await using var mqtt = await BrokerPrinter.StartAsync(Serial, Code);
+        using var leaf = BrokerPrinter.IssuePrinterCertificate(Serial, mqtt.Root);
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var token = deadline.Token;
+        var storage = new BambuStorage(new LoopbackPrinter(), ((IPEndPoint)listener.LocalEndpoint).Port, [mqtt.Root]);
+        var driver = new BambuJobs(storage, ct => BambuJobSession.OpenAsync(("127.0.0.1", Serial, Code), mqtt.Port, [mqtt.Root], ct));
+
+        async Task<CurrentPlate> ReadAsync(string refreshed)
+        {
+            var files = ProjectFilesAsync(listener, leaf, "objects", token);
+            var lookup = driver.GetObjectsAsync(token);
+            foreach (string frame in new[] { Active, refreshed })
+            {
+                var request = await mqtt.JobRequests.Reader.ReadAsync(token);
+                using var json = JsonDocument.Parse(request.Payload);
+                Assert.Equal("pushall", json.RootElement.GetProperty("pushing").GetProperty("command").GetString());
+                await mqtt.ReportAsync(frame, token);
+            }
+            await files;
+            return await lookup;
+        }
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => ReadAsync(Active.Replace("\"s_obj\":[]", "\"s_obj\":null", StringComparison.Ordinal)));
+        Assert.Equal(2, mqtt.RequestCount);
+        var plate = await ReadAsync(Active.Replace("[]", "[480]", StringComparison.Ordinal));
+        Assert.Equal(480, Assert.Single(plate.Objects, item => item.Skipped).Id);
+        Assert.Equal(444, Assert.Single(plate.Objects, item => !item.Skipped).Id);
+        Assert.NotNull(plate.Image);
+        Assert.Equal(4, mqtt.RequestCount);
+    }
+
     [Theory]
     [InlineData("objects")]
     [InlineData("no-image")]
