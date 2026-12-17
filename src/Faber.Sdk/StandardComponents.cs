@@ -87,7 +87,12 @@ public sealed record JobDetails(string Phase, int? Plate, int[]? SkippedObjectId
 }
 
 /// <summary>Verified project constraints and discontinuities within one observation. Never include a file path.</summary>
-public sealed record JobConstraints(string? Title, int? Plate, string? ProjectKey, bool Interrupted, bool NumberGap);
+public sealed record JobConstraints(string? Title, int? Plate, string? ProjectKey, bool Interrupted, bool NumberGap)
+{
+    /// <summary>An explicit idle report preceded this sample in the same observation.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AfterIdle { get; init; }
+}
 
 /// <summary>Supported sources and their readings, in arrival order. Omission in a delta means unchanged.</summary>
 public sealed record ProbeAlerts(string[] Sources, AlertReport[] Reports);

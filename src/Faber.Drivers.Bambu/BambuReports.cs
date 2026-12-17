@@ -263,6 +263,13 @@ internal sealed partial class BambuReports
     private void MergeReadings(JsonElement print, bool full, DateTimeOffset receivedAt)
     {
         var task = ReadTaskId(print, full ? null : Latest?.DeviceTaskId);
+        // A late stop for a different number or plate does not replace the
+        // active project in this probe. Still process independent device readings.
+        if (ForeignTerminalDelta(print, task, full))
+        {
+            MergeComponents(print, full, receivedAt);
+            return;
+        }
         bool switched = ProjectChanged(print, task);
         bool changed = IncludeJob && (switched || task != Latest?.DeviceTaskId || InvalidatesJobBaseline(print));
         bool reset = full || changed;
@@ -285,12 +292,16 @@ internal sealed partial class BambuReports
         if (IncludeJob)
         {
             numberGap |= MissingJobNumber(print, Latest);
-            TrackTerminalStates(Latest, switched, full);
             if (full) hasJobBaseline = task is not null && Latest.State != "IDLE" && JobActive(Latest.State).HasValue;
             else if (changed || Latest.State == "IDLE") hasJobBaseline = false;
+            TrackTerminalStates(Latest, switched, full);
         }
         DiscardConflictingLayer();
+        MergeComponents(print, full, receivedAt);
+    }
 
+    private void MergeComponents(JsonElement print, bool full, DateTimeOffset receivedAt)
+    {
         if (full)
         {
             hardware = new BambuHardware();

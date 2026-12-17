@@ -1,4 +1,7 @@
+using System.Buffers;
 using System.Globalization;
+using System.Text;
+using Faber.Drivers.Bambu;
 using Faber.Registry;
 using Faber.Sdk;
 using Faber.Serve;
@@ -281,6 +284,113 @@ public sealed class JobTrackingTests : IDisposable
         Assert.True(subscriber.Queue.Reader.TryRead(out var frame));
         Assert.Equal(type, frame.Type);
         return frame;
+    }
+
+    [Theory]
+    [InlineData(50348034, 50348044, "failed")]
+    [InlineData(50348044, 50348034, "terminated")]
+    public void Cleared_stop_preserves_the_verified_cause_across_probes(int first, int opposite, string result)
+    {
+        string[] changes = [
+            """" "gcode_file":"plate_1.gcode" """",
+            """" "gcode_file":"/data/Metadata/plate_1.gcode" """",
+            """" "gcode_file":"" """",
+            """" "gcode_file":"   " """",
+            """ "gcode_file":null """,
+            """ "subtask_name":null """,
+            """ "plate_idx":0 """,
+        ];
+        foreach (string change in changes)
+        {
+            Sample(Status() with { Active = false, State = "IDLE", Job = new("idle", null, null, null, null) });
+            var start = Sample(Status());
+            var stopped = Sample(Probe(Stop(first), $$"""{"msg":1,"task_id":71,"gcode_state":"FAILED","print_error":0,{{change}}}"""));
+            Assert.Equal(start.JobId, stopped.JobId);
+            Assert.Equal(result, stopped.Result);
+            Assert.Equal(first, stopped.ErrorCode);
+            Assert.Equal(result, Sample(Probe(Stop(0))).Result);
+            Assert.Equal("endedUnknown", Sample(Probe(Stop(opposite))).Result);
+            Assert.Equal("endedUnknown", Sample(Probe(Stop(opposite))).Result);
+        }
+
+        static string Stop(int code) => $$"""
+            {"msg":0,"task_id":71,"gcode_state":"FAILED","print_error":{{code}},"subtask_name":"same",
+            "plate_idx":1,"print_type":"local","gcode_file":"Metadata/plate_1.gcode"}
+            """;
+    }
+
+    [Theory]
+    [InlineData(71, 2)]
+    [InlineData(72, 1)]
+    public void Continuity_standalone_foreign_end_delta_cannot_retire_a_candidate(int task, int plate)
+    {
+        var original = Sample(Status(skips: [12]));
+        var rejected = Sample(Probe($$"""
+            {"msg":1,"task_id":{{task}},"plate_idx":{{plate}},"subtask_name":"same","gcode_state":"FAILED","print_error":50348034}
+            """));
+        Assert.Null(rejected.JobId);
+        Assert.Null(rejected.Result);
+        Assert.Equal(original.JobId, registry.Get("desk").Association!.JobId);
+        Assert.Equal(original.JobId, Sample(Status()).JobId);
+        var end = Sample(Status(end: "finish"));
+        Assert.Equal("completed", end.Result);
+        Assert.Equal([12], end.SkippedObjectIds!);
+    }
+
+    [Fact]
+    public void Continuity_idle_then_unverified_delta_must_not_reuse_project_fields()
+    {
+        var first = Sample(Status(skips: [12]));
+        var partial = Sample(Probe(
+            """{"msg":0,"task_id":71,"subtask_name":"same","plate_idx":1,"gcode_state":"RUNNING","mc_percent":90}""",
+            """{"msg":1,"task_id":71,"gcode_state":"IDLE"}""",
+            """{"msg":1,"task_id":71,"gcode_state":"RUNNING"}"""));
+        Assert.Null(partial.JobId);
+        Assert.Null(partial.JobName);
+        Assert.Null(partial.Plate);
+        Assert.Null(partial.SkippedObjectIds);
+        Assert.Null(registry.Get("desk").Association!.JobId);
+        var next = Sample(Status());
+        Assert.NotNull(next.JobId);
+        Assert.NotEqual(first.JobId, next.JobId, StringComparer.Ordinal);
+        Assert.Null(Sample(Status(end: "finish")).SkippedObjectIds);
+    }
+
+    [Theory]
+    [InlineData(71, 2)]
+    [InlineData(72, 1)]
+    public void Continuity_active_full_report_survives_isolated_late_end(int task, int plate)
+    {
+        var first = Sample(Status());
+        var report = Probe(
+            """{"msg":0,"task_id":71,"subtask_name":"same","plate_idx":1,"gcode_state":"RUNNING","mc_percent":47}""",
+            $$"""{"msg":1,"task_id":{{task}},"plate_idx":{{plate}},"gcode_state":"FINISH","mc_percent":100}""");
+        Assert.Equal(47, report.ProgressPercent);
+        Assert.Equal(first.JobId, Sample(report).JobId);
+        Assert.Equal("completed", Sample(Status(end: "finish")).Result);
+    }
+
+    [Fact]
+    public void Cleared_stop_without_a_confirmed_cause_stays_unverified()
+    {
+        Sample(Status());
+        var stop = Probe(
+            """{"msg":0,"task_id":71,"gcode_state":"FAILED","subtask_name":"same","plate_idx":1,"print_error":0}""",
+            """{"msg":1,"task_id":71,"gcode_state":"FAILED","plate_idx":0,"print_error":50348044}""");
+        Assert.Equal("partialStop", stop.Job!.EndEvidence);
+        Assert.Null(Sample(stop).Result);
+        Assert.True(registry.Get("desk").Association!.Active);
+    }
+
+    private static PrintStatus Probe(params string[] frames)
+    {
+        var reports = new BambuReports("20P000000000001") { IncludeJob = true };
+        foreach (var frame in frames)
+        {
+            var bytes = Encoding.UTF8.GetBytes("{\"print\":" + frame + "}");
+            Assert.True(reports.Merge(new ReadOnlySequence<byte>(bytes), DateTimeOffset.UnixEpoch));
+        }
+        return ObservationOutput.Summary(reports.ObserveProbe());
     }
 
     private JobReading Sample(PrintStatus status)

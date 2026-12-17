@@ -33,7 +33,7 @@ internal sealed record JobAssociation(string? DeviceId, string? JobId, DateTimeO
 
     internal string? VisibleId(PrintStatus status) =>
         status.Active == true && Active && DeviceId is not null && DeviceId == status.DeviceTaskId
-        && !Conflicts(status) ? JobId : null;
+        && status.Job?.Constraints?.AfterIdle != true && !Conflicts(status) ? JobId : null;
 
     internal bool Conflicts(PrintStatus status) => Conflicts(Name, Plate, ProjectKey, status);
 
@@ -96,7 +96,7 @@ internal sealed partial class PrinterRegistry
     internal JobTracking Track(RegisteredPrinter printer, PrintStatus status, string observedAt, bool monitor,
         CancellationToken token = default)
     {
-        if (!status.Active.HasValue && status.Job?.Constraints is not ({ Interrupted: true } or { NumberGap: true }))
+        if (!status.Active.HasValue && status.Job?.Constraints is not ({ Interrupted: true } or { NumberGap: true } or { AfterIdle: true }))
             return new(null, JobDisposition.Unidentified);
         if (status.Job?.Constraints?.ProjectKey is { } key && (key.Length != 64 || !key.All(char.IsAsciiHexDigitUpper)))
             throw new InvalidOperationException("驱动返回的工程摘要无效。");
@@ -130,6 +130,7 @@ internal sealed partial class PrinterRegistry
             // An older CLI sample may display a matching active ID, but cannot change state.
             return new(before.VisibleId(status), JobDisposition.Rejected);
         }
+        if (status.Job?.Constraints?.AfterIdle == true) return AfterIdle(printer, status, time);
         if (before is not null && Interrupted(before, status))
             return Conflict(before, time);
         if (!status.Active.HasValue) return MissingNumber(before, time);
@@ -144,6 +145,18 @@ internal sealed partial class PrinterRegistry
             return Continue(before, status, time);
         }
         return DifferentTask(printer, status, time, device);
+    }
+
+    private JobTracking AfterIdle(RegisteredPrinter printer, PrintStatus status, DateTimeOffset time)
+    {
+        // Equivalent to accepting idle separately. Do not resurrect the old
+        // association if a submitter holds the lock or an end follows idle.
+        var idle = new JobAssociation(null, null, time, false, null);
+        if (status.Active != true || string.IsNullOrWhiteSpace(status.DeviceTaskId)
+            || status.Job is not { Phase: "running" or "paused" or "preparing", Constraints.Interrupted: false })
+            return Accepted(idle);
+        var fresh = DifferentTask(printer with { Association = idle }, status, time, status.DeviceTaskId);
+        return fresh.Expected is null ? fresh with { Expected = idle } : fresh;
     }
 
     private static JobTracking? Pending(JobAssociation? before, PrintStatus status, DateTimeOffset time)
@@ -176,6 +189,9 @@ internal sealed partial class PrinterRegistry
 
     private static JobTracking Continue(JobAssociation before, PrintStatus status, DateTimeOffset time)
     {
+        if (status.Job?.EndEvidence is "partialStop" or "partialFinish"
+            && before.Plate.HasValue && JobAssociation.ReportedPlate(status) is int plate && before.Plate != plate)
+            return new(null, JobDisposition.Rejected);
         if (before.Conflicts(status)) return Conflict(before, time);
         if (!before.Active && status.Active == true) return new(null, JobDisposition.Rejected);
 

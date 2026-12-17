@@ -316,7 +316,8 @@ public sealed class JobMonitorTests
         Assert.Equal([12], initial.Job!.SkippedObjectIds!);
         var gap = Parse(reports, $$"""{"msg":1,"task_id":71,"gcode_state":"FAILED","{{field}}":{{value}},"print_error":0}""");
         Assert.Null(gap.Job!.SkippedObjectIds);
-        Assert.Equal("partialStop", gap.Job.EndEvidence);
+        Assert.Equal("fault", gap.Job.EndEvidence);
+        Assert.Equal(50348034, gap.Job.ErrorCode);
         var restored = Parse(reports, """
             {"msg":0,"task_id":71,"gcode_state":"FAILED","subtask_name":"same","plate_idx":1,
             "print_type":"local","gcode_file":"Metadata/plate_1.gcode","print_error":50348044}

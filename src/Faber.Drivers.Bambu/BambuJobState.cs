@@ -21,6 +21,9 @@ internal sealed partial class BambuReports
     private bool sawFault;
     private int? terminalError;
     private bool interrupted;
+    private bool afterIdle;
+    private bool unconfirmedActive;
+    private int? verifiedStop;
     private bool numberGap;
     private bool sawActive;
     private bool sawSwitch;
@@ -75,7 +78,13 @@ internal sealed partial class BambuReports
     {
         var details = CurrentJob(status, isX2D);
         if (!isX2D) return details;
-        return details with { Constraints = new(observedTitle, observedPlate, ProjectKey(observedFile), interrupted, numberGap) };
+        return details with
+        {
+            Constraints = new(observedTitle, observedPlate, ProjectKey(observedFile), interrupted, numberGap)
+            {
+                AfterIdle = afterIdle && status.State != "IDLE"
+            }
+        };
     }
 
     private static string? ProjectKey(string? file) =>
@@ -108,6 +117,8 @@ internal sealed partial class BambuReports
             "FINISH" or "FAILED" => "ended",
             _ => "unknown"
         };
+        if (unconfirmedActive || (afterIdle && !hasJobBaseline && JobActive(status.State) == true))
+            return new("unknown", null, null, null, null);
         if (!isX2D || status.DeviceTaskId is null || phase is "idle" or "unknown")
             return new(phase, null, null, null, null);
 
@@ -123,10 +134,13 @@ internal sealed partial class BambuReports
 
     private JobDetails PartialEnd(string? state, int? plate)
     {
-        // Losing the live project baseline hides skips and prevents positive conclusions.
-        // A full end already seen in this probe still allows us to report a contradiction.
-        if (sawFullEnd && EndEvidence(state) == "conflict")
+        // A missing optional field invalidates the live skip list. It cannot retract
+        // an already verified stop, or turn a delta-only cause into a verified one.
+        var evidence = EndEvidence(state);
+        if ((sawFullEnd || verifiedStop.HasValue) && evidence == "conflict")
             return new("ended", plate, null, JobError, "conflict");
+        if (verifiedStop.HasValue && evidence is "cancel" or "fault")
+            return new("ended", plate, null, verifiedStop, evidence);
         return new("unknown", plate, null, null, state == "FAILED" ? "partialStop" : "partialFinish");
     }
 
@@ -138,26 +152,39 @@ internal sealed partial class BambuReports
         status.DeviceTaskId is null && (print.TryGetProperty("task_id", out _) || status.State is not null
         || subtaskName is not null || JobPlate is not null || gcodeFile is not null);
 
+    private void ChangeProject(PrinterSnapshot status, bool idle)
+    {
+        // Idle is a positive boundary. Only switches *after* it can invalidate
+        // the next active project, even when the device reuses the same number.
+        bool lateEnd = !sawActive && !sawFullEnd && (sawStop || sawFinish)
+            && DifferentNumberOrPlate(status.DeviceTaskId, JobPlate);
+        if (idle)
+        {
+            afterIdle = true;
+            numberGap = false;
+            interrupted = false;
+            sawSwitch = false;
+        }
+        else if (!lateEnd)
+        {
+            interrupted |= sawActive || sawSwitch || sawFullEnd
+                || (observedTask == status.DeviceTaskId && (observedFile is not null || observedTitle is not null));
+            sawSwitch = true;
+        }
+        observedTask = null;
+        observedPlate = null;
+        observedTitle = null;
+        observedFile = null;
+        sawActive = false;
+    }
+
     // A pushall replaces readings, but cannot erase a contradictory delta for the same print.
     private void TrackTerminalStates(PrinterSnapshot status, bool switched, bool full)
     {
         bool active = JobActive(status.State) == true;
         bool idle = status.State == "IDLE";
-        // A foreign end alone can be late. A verified active replacement or idle,
-        // even before the final pushall, invalidates the preceding association.
-        if (idle || switched)
-        {
-            // A lone foreign terminal delta (e.g. a different plate) does not
-            // supersede a known active project matching the following full report.
-            interrupted |= idle || sawActive || sawSwitch || sawFullEnd
-                || (observedTask == status.DeviceTaskId && (observedFile is not null || observedTitle is not null));
-            sawSwitch = true;
-            observedTask = null;
-            observedPlate = null;
-            observedTitle = null;
-            observedFile = null;
-            sawActive = false;
-        }
+        if (full || idle || switched || !active) unconfirmedActive = false;
+        if (idle || switched) ChangeProject(status, idle);
         if (switched || idle || active)
         {
             sawStop = false;
@@ -166,12 +193,14 @@ internal sealed partial class BambuReports
             sawCancellation = false;
             sawFault = false;
             terminalError = null;
+            verifiedStop = null;
         }
         if (idle) return;
         if (status.DeviceTaskId is null)
         {
             // Retain contradictions, but an unnumbered stop cannot prove a reason.
             terminalError = null;
+            verifiedStop = null;
             sawFullEnd = false;
             return;
         }
@@ -188,6 +217,7 @@ internal sealed partial class BambuReports
         // Keep the raw latest code separate from the cumulative reason.
         bool canceled = JobError is 0x0300400C or 0x0500400E;
         if (canceled || HasJobFault) terminalError = JobError;
+        if (hasJobBaseline && status.State == "FAILED") verifiedStop = terminalError;
         sawCancellation |= canceled;
         sawFault |= HasJobFault;
     }
@@ -211,13 +241,27 @@ internal sealed partial class BambuReports
         return plateId is > 0 && (gcodeFile == member || gcodeFile == "Metadata/" + member || gcodeFile == "/data/Metadata/" + member);
     }
 
-    // Missing optional fields invalidate live readings, not a previously verified stop.
-    // Compare new positive evidence to the retained identity even across a full report
-    // that omitted one of the constraints.
+    private bool DifferentNumberOrPlate(string? task, int? plate) =>
+        observedTask is not null && task is not null && (observedTask != task
+            || (observedPlate.HasValue && plate is > 0 && observedPlate != plate));
+
+    private bool ForeignTerminalDelta(JsonElement print, string? task, bool full)
+    {
+        if (!IncludeJob || full || !sawActive || sawStop || sawFinish
+            || ReadString(print, "gcode_state", null) is not ("FAILED" or "FINISH")
+            || !DifferentNumberOrPlate(task, ReadInt(print, "plate_idx", null)))
+            return false;
+
+        // An uncorroborated number alone is not enough to report a running phase
+        // after a competing end. Keep the identity for the next full report.
+        unconfirmedActive = observedTitle is null && observedPlate is null && observedFile is null;
+        return true;
+    }
+
+    // Missing optional fields do not retract a previously verified constraint.
     private bool ProjectChanged(JsonElement print, string? task) =>
         observedTask is not null && task is not null &&
-        (task != observedTask
-            || (observedPlate.HasValue && ReadInt(print, "plate_idx", null) is > 0 and var plate && plate != observedPlate)
+        (DifferentNumberOrPlate(task, ReadInt(print, "plate_idx", null))
             || (observedTitle is not null && ReadString(print, "subtask_name", null) is { } title && title != observedTitle)
             || (observedFile is not null && ReadString(print, "gcode_file", null) is { } file && CanonicalFile(file) != observedFile));
 
@@ -226,9 +270,16 @@ internal sealed partial class BambuReports
             && Latest.State is "FAILED" or "FINISH" ? Latest.State : null;
 
     private bool InvalidatesJobBaseline(JsonElement print) =>
-        (plateId.HasValue && ReadInt(print, "plate_idx", plateId) != plateId)
+        Latest?.State == "IDLE" || ReadString(print, "gcode_state", null) == "IDLE"
+        || (plateId.HasValue && ReadInt(print, "plate_idx", plateId) != plateId)
         || (subtaskName is not null && ReadString(print, "subtask_name", subtaskName) != subtaskName)
-        || (gcodeFile is not null && ReadString(print, "gcode_file", gcodeFile) != gcodeFile);
+        || (gcodeFile is not null && FileChanged(print));
+
+    private bool FileChanged(JsonElement print)
+    {
+        var next = ReadString(print, "gcode_file", gcodeFile);
+        return IncludeJob ? CanonicalFile(next) != CanonicalFile(gcodeFile) : next != gcodeFile;
+    }
 
     private void MergeJob(JsonElement print, bool full, bool reset)
     {
@@ -242,7 +293,7 @@ internal sealed partial class BambuReports
         var previousPlate = plateId;
         plateId = ReadInt(print, "plate_idx", reset ? null : plateId);
         if (reset || plateId != previousPlate
-            || ReadString(print, "gcode_file", gcodeFile) != gcodeFile
+            || FileChanged(print)
             || ReadString(print, "subtask_name", subtaskName) != subtaskName)
             skipped = null;
         MergeOptions(print, full);

@@ -40,12 +40,8 @@ internal sealed class JobMonitor
             return new(time, null, null, null, null, null, "unknown", null, null, null, null);
 
         var details = status.Job;
-        string phase = details?.Phase switch
-        {
-            "idle" or "ended" when status.Active == false => details.Phase,
-            "running" or "paused" or "preparing" when status.Active == true => details.Phase,
-            _ => "unknown"
-        };
+        if (details?.Constraints?.AfterIdle == true) Reset();
+        var phase = Phase(status);
         if (phase == "idle")
         {
             Reset();
@@ -77,6 +73,13 @@ internal sealed class JobMonitor
 
         return ObserveEnd(reading, details?.EndEvidence, tracking, details?.Constraints?.ProjectKey);
     }
+
+    private static string Phase(PrintStatus status) => status.Job?.Phase switch
+    {
+        "idle" or "ended" when status.Active == false => status.Job.Phase,
+        "running" or "paused" or "preparing" when status.Active == true => status.Job.Phase,
+        _ => "unknown"
+    };
 
     private JobReading ObserveEnd(JobReading reading, string? next, JobTracking tracking, string? currentKey)
     {
