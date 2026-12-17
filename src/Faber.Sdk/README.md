@@ -51,6 +51,8 @@ PrinterObservation observation = snapshot.Build();
 
 - `Phase` 在 `Active=true` 时可为 `preparing`、`running`、`paused`，在 `Active=false` 时可为 `idle`、`ended`。其他情况使用 `unknown`。
 - `Plate` 为盘号。`SkippedObjectIds` 只含本单本盘确认跳过的正整数编号，不能核实时传 `null`，确定无跳件传空数组。`ErrorCode` 为设备当前报告的整数码。
+- 可选 `Constraints` 给出同一观察内已核实的 `Title`、`Plate` 和 `ProjectKey`。缺测填 `null`。提供时以这里的标题作关联约束，避免将 `JobName` 中用于显示的回退文件名误作标题。`ProjectKey` 只接受规范路径 UTF-8 字节的 SHA-256 大写十六进制摘要，禁止传原路径。它只供比较，不能证明来源或单独认领任务。
+- `Constraints.Interrupted` 表示本次观测内已经确认原关联中断，例如空闲或出现不同的活动单，即使最后一帧又报相同编号也要撤销旧关联。`NumberGap` 表示任务编号曾缺失，恢复后需要新的肯定证据。两者都只针对当前观测。旧驱动可省略整个 `Constraints`，组件版本及原有构造参数保持不变。
 - `EndEvidence` 须关联当前任务。完整证据确认正常结束用 `finish`，明确取消用 `cancel`，明确故障结束用 `fault`，只能确认停止用 `stop`，证据冲突用 `conflict`。缺少当前任务的有效完整基线时，可用 `Phase=unknown` 和 `partialStop` 或 `partialFinish` 表示仅在增量看到停止或完成，供复核冲突。这两种值不能确认结束。缺少判断能力时留空。所有字段不得含凭据或诊断文本。
 
 ## 0.3.2 可选连接探测

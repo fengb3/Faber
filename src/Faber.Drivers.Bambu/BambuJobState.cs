@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Faber.Sdk;
 
@@ -18,10 +20,14 @@ internal sealed partial class BambuReports
     private bool sawCancellation;
     private bool sawFault;
     private int? terminalError;
-    private string? terminalTask;
-    private int? terminalPlate;
-    private string? terminalTitle;
-    private string? terminalFile;
+    private bool interrupted;
+    private bool numberGap;
+    private bool sawActive;
+    private bool sawSwitch;
+    private string? observedTask;
+    private int? observedPlate;
+    private string? observedTitle;
+    private string? observedFile;
     internal int? JobPlate => plateId is > 0 ? plateId : null;
     internal string? JobTitle => subtaskName;
     internal string? JobFile => gcodeFile;
@@ -51,7 +57,47 @@ internal sealed partial class BambuReports
     internal int[]? Skipped => skipped;
     internal bool CanSkip => (functions & (1UL << 49)) != 0;
 
+    // Only documented aliases for a plate member are equivalent. Other directories matter.
+    private static string? CanonicalFile(string? file)
+    {
+        if (file is null) return null;
+        const string prefix = "Metadata/";
+        const string absolute = "/data/Metadata/";
+        string member = file;
+        if (file.StartsWith(absolute, StringComparison.Ordinal)) member = file[absolute.Length..];
+        else if (file.StartsWith(prefix, StringComparison.Ordinal)) member = file[prefix.Length..];
+        return member.StartsWith("plate_", StringComparison.Ordinal) && member.EndsWith(".gcode", StringComparison.Ordinal)
+            && int.TryParse(member.AsSpan()[6..^6], NumberStyles.None, CultureInfo.InvariantCulture, out int plate)
+            && plate > 0 ? member : file;
+    }
+
     private JobDetails JobDetailsFor(PrinterSnapshot status, bool isX2D)
+    {
+        var details = CurrentJob(status, isX2D);
+        if (!isX2D) return details;
+        return details with { Constraints = new(observedTitle, observedPlate, ProjectKey(observedFile), interrupted, numberGap) };
+    }
+
+    private static string? ProjectKey(string? file) =>
+        file is null ? null : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(file)));
+
+    // Watch keeps display deltas across a number change. Correlation cannot inherit them.
+    private JobDetails? WatchDetails(JsonElement print, bool full, string? previousTask)
+    {
+        if (!Watching || model?.Id != "N6" || Latest is null) return null;
+        bool reset = full || previousTask != Latest.DeviceTaskId;
+        if (Latest.State == "IDLE") return new("idle", null, null, null, null);
+        var previous = reset ? null : WatchJob?.Constraints;
+        var title = ReadString(print, "subtask_name", previous?.Title);
+        var plate = ReadInt(print, "plate_idx", previous?.Plate);
+        var key = print.TryGetProperty("gcode_file", out _) ? ProjectKey(CanonicalFile(gcodeFile)) : previous?.ProjectKey;
+        return new("unknown", null, null, null, null)
+        {
+            Constraints = new(title, plate is > 0 ? plate : null, key, false, Latest.DeviceTaskId is null)
+        };
+    }
+
+    private JobDetails CurrentJob(PrinterSnapshot status, bool isX2D)
     {
         string phase = status.State switch
         {
@@ -87,10 +133,32 @@ internal sealed partial class BambuReports
     private int? ReportedError(string? evidence) =>
         evidence is "fault" or "cancel" && JobError is null or 0 ? terminalError : JobError;
 
+    // Temperature-only deltas before the first task report are not identity gaps.
+    private bool MissingJobNumber(JsonElement print, PrinterSnapshot status) =>
+        status.DeviceTaskId is null && (print.TryGetProperty("task_id", out _) || status.State is not null
+        || subtaskName is not null || JobPlate is not null || gcodeFile is not null);
+
     // A pushall replaces readings, but cannot erase a contradictory delta for the same print.
     private void TrackTerminalStates(PrinterSnapshot status, bool switched, bool full)
     {
-        if (switched || status.State == "IDLE" || JobActive(status.State) == true)
+        bool active = JobActive(status.State) == true;
+        bool idle = status.State == "IDLE";
+        // A foreign end alone can be late. A verified active replacement or idle,
+        // even before the final pushall, invalidates the preceding association.
+        if (idle || switched)
+        {
+            // A lone foreign terminal delta (e.g. a different plate) does not
+            // supersede a known active project matching the following full report.
+            interrupted |= idle || sawActive || sawSwitch || sawFullEnd
+                || (observedTask == status.DeviceTaskId && (observedFile is not null || observedTitle is not null));
+            sawSwitch = true;
+            observedTask = null;
+            observedPlate = null;
+            observedTitle = null;
+            observedFile = null;
+            sawActive = false;
+        }
+        if (switched || idle || active)
         {
             sawStop = false;
             sawFinish = false;
@@ -98,28 +166,21 @@ internal sealed partial class BambuReports
             sawCancellation = false;
             sawFault = false;
             terminalError = null;
-            terminalTask = null;
-            terminalPlate = null;
-            terminalTitle = null;
-            terminalFile = null;
         }
+        if (idle) return;
         if (status.DeviceTaskId is null)
         {
-            // Previous reasons may still contradict a later report of this number,
-            // but neither they nor an unnumbered code can confirm a new result.
+            // Retain contradictions, but an unnumbered stop cannot prove a reason.
             terminalError = null;
             sawFullEnd = false;
             return;
         }
-        bool ended = status.State is "FAILED" or "FINISH";
-        if (ended || terminalTask is not null)
-        {
-            terminalTask = status.DeviceTaskId;
-            terminalPlate ??= JobPlate;
-            terminalTitle ??= subtaskName;
-            terminalFile ??= gcodeFile;
-        }
-        if (!ended) return;
+        sawActive |= active;
+        observedTask = status.DeviceTaskId;
+        observedPlate ??= JobPlate;
+        observedTitle ??= subtaskName;
+        observedFile ??= CanonicalFile(gcodeFile);
+        if (status.State is not ("FAILED" or "FINISH")) return;
         sawFullEnd |= full;
         sawStop |= status.State == "FAILED";
         sawFinish |= status.State == "FINISH";
@@ -154,14 +215,14 @@ internal sealed partial class BambuReports
     // Compare new positive evidence to the retained identity even across a full report
     // that omitted one of the constraints.
     private bool ProjectChanged(JsonElement print, string? task) =>
-        terminalTask is not null && task is not null &&
-        (task != terminalTask
-            || (terminalPlate.HasValue && ReadInt(print, "plate_idx", null) is > 0 and var plate && plate != terminalPlate)
-            || (terminalTitle is not null && ReadString(print, "subtask_name", null) is { } title && title != terminalTitle)
-            || (terminalFile is not null && ReadString(print, "gcode_file", null) is { } file && file != terminalFile));
+        observedTask is not null && task is not null &&
+        (task != observedTask
+            || (observedPlate.HasValue && ReadInt(print, "plate_idx", null) is > 0 and var plate && plate != observedPlate)
+            || (observedTitle is not null && ReadString(print, "subtask_name", null) is { } title && title != observedTitle)
+            || (observedFile is not null && ReadString(print, "gcode_file", null) is { } file && CanonicalFile(file) != observedFile));
 
     private string? PreviousEnd(string? task, bool full, bool switched) =>
-        !full && !switched && task is not null && task == terminalTask && task == Latest?.DeviceTaskId
+        !full && !switched && task is not null && task == observedTask && task == Latest?.DeviceTaskId
             && Latest.State is "FAILED" or "FINISH" ? Latest.State : null;
 
     private bool InvalidatesJobBaseline(JsonElement print) =>

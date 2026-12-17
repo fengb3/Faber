@@ -79,7 +79,15 @@ public sealed record PrintStatus(
 }
 
 /// <summary>Driver-normalized phase, project, and terminal evidence. See SDK README for allowed values.</summary>
-public sealed record JobDetails(string Phase, int? Plate, int[]? SkippedObjectIds, int? ErrorCode, string? EndEvidence);
+public sealed record JobDetails(string Phase, int? Plate, int[]? SkippedObjectIds, int? ErrorCode, string? EndEvidence)
+{
+    /// <summary>Optional correlation constraints, independent of the current display fields.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JobConstraints? Constraints { get; init; }
+}
+
+/// <summary>Verified project constraints and discontinuities within one observation. Never include a file path.</summary>
+public sealed record JobConstraints(string? Title, int? Plate, string? ProjectKey, bool Interrupted, bool NumberGap);
 
 /// <summary>Supported sources and their readings, in arrival order. Omission in a delta means unchanged.</summary>
 public sealed record ProbeAlerts(string[] Sources, AlertReport[] Reports);

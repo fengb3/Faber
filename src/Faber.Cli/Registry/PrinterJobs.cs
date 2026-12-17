@@ -10,19 +10,32 @@ internal sealed record JobAssociation(string? DeviceId, string? JobId, DateTimeO
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? Plate { get; init; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProjectKey { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public DateTimeOffset LastNumberGap { get; init; }
+
     // Guard one displaced task, without assuming numeric ordering or keeping job history.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? PreviousDeviceId { get; init; }
 
-    internal static bool Conflicts(string? name, int? plate, PrintStatus status) =>
-        (name is not null && status.JobName is not null && name != status.JobName)
-        || (plate.HasValue && status.Job?.Plate is int reported && plate.Value != reported);
+    internal static string? Title(PrintStatus status) =>
+        status.Job?.Constraints is { } identity ? identity.Title : status.JobName;
+
+    internal static int? ReportedPlate(PrintStatus status) => status.Job?.Constraints?.Plate ?? status.Job?.Plate;
+
+    internal static bool Conflicts(string? name, int? plate, string? projectKey, PrintStatus status) =>
+        status.Job?.Constraints?.Interrupted == true
+        || (name is not null && Title(status) is { } title && name != title)
+        || (plate.HasValue && ReportedPlate(status) is int reported && plate.Value != reported)
+        || (projectKey is not null && status.Job?.Constraints?.ProjectKey is { } key && projectKey != key);
 
     internal string? VisibleId(PrintStatus status) =>
         status.Active == true && Active && DeviceId is not null && DeviceId == status.DeviceTaskId
         && !Conflicts(status) ? JobId : null;
 
-    internal bool Conflicts(PrintStatus status) => Conflicts(Name, Plate, status);
+    internal bool Conflicts(PrintStatus status) => Conflicts(Name, Plate, ProjectKey, status);
 
     internal static bool SameObservation(JobAssociation? previous, JobAssociation? current) =>
         previous is null ? current is null : current is not null && previous with { ObservedAt = current.ObservedAt } == current;
@@ -83,7 +96,10 @@ internal sealed partial class PrinterRegistry
     internal JobTracking Track(RegisteredPrinter printer, PrintStatus status, string observedAt, bool monitor,
         CancellationToken token = default)
     {
-        if (!status.Active.HasValue) return new(null, JobDisposition.Unidentified);
+        if (!status.Active.HasValue && status.Job?.Constraints is not ({ Interrupted: true } or { NumberGap: true }))
+            return new(null, JobDisposition.Unidentified);
+        if (status.Job?.Constraints?.ProjectKey is { } key && (key.Length != 64 || !key.All(char.IsAsciiHexDigitUpper)))
+            throw new InvalidOperationException("驱动返回的工程摘要无效。");
         var time = DateTimeOffset.Parse(observedAt, CultureInfo.InvariantCulture);
         return WithLock(printers =>
         {
@@ -114,33 +130,62 @@ internal sealed partial class PrinterRegistry
             // An older CLI sample may display a matching active ID, but cannot change state.
             return new(before.VisibleId(status), JobDisposition.Rejected);
         }
-        if (before?.Pending is { } proof && time - before.ObservedAt < TimeSpan.FromSeconds(30))
-        {
-            if (device is null || device == proof.PreviousDeviceTaskId) return new(null, JobDisposition.Rejected);
-            if (status.Active == true && status.JobName == proof.Title)
-                return Accepted(before with { DeviceId = device, ObservedAt = time, Pending = null, Plate = status.Job?.Plate });
-        }
+        if (before is not null && Interrupted(before, status))
+            return Conflict(before, time);
+        if (!status.Active.HasValue) return MissingNumber(before, time);
+        if (Pending(before, status, time) is { } pending) return pending;
         if (status.Job?.Phase == "idle")
             return Accepted(new(null, null, time, false, null));
-        if (string.IsNullOrWhiteSpace(device)) return new(null, JobDisposition.Unidentified);
-        if (before?.DeviceId == device) return Continue(before, status, time);
+        if (string.IsNullOrWhiteSpace(device)) return MissingNumber(before, time);
+        if (before?.DeviceId == device)
+        {
+            if (before is { Active: true, JobId: null } && status.Active == true && !before.Conflicts(status))
+                return DifferentTask(printer, status, time, device);
+            return Continue(before, status, time);
+        }
         return DifferentTask(printer, status, time, device);
     }
 
+    private static JobTracking? Pending(JobAssociation? before, PrintStatus status, DateTimeOffset time)
+    {
+        if (before?.Pending is { } proof && time - before.ObservedAt < TimeSpan.FromSeconds(30))
+        {
+            if (status.DeviceTaskId is null || status.DeviceTaskId == proof.PreviousDeviceTaskId) return new(null, JobDisposition.Rejected);
+            if (status.Active == true && JobAssociation.Title(status) == proof.Title)
+                return Accepted(before with
+                {
+                    DeviceId = status.DeviceTaskId, ObservedAt = time, Pending = null,
+                    Plate = JobAssociation.ReportedPlate(status), ProjectKey = status.Job?.Constraints?.ProjectKey
+                });
+        }
+        return null;
+    }
+
+    private static JobTracking MissingNumber(JobAssociation? before, DateTimeOffset time) =>
+        new(null, JobDisposition.Unidentified, before?.DeviceId is null ? null : before with { ObservedAt = time, LastNumberGap = time });
+
+    private static bool Interrupted(JobAssociation before, PrintStatus status) =>
+        status.Job?.Constraints?.Interrupted == true && status.Job.Phase != "idle"
+        && (status.DeviceTaskId == before.DeviceId || status.DeviceTaskId is null || status.Active != true || before.Pending is not null);
+
+    private static JobTracking Conflict(JobAssociation before, DateTimeOffset time) =>
+        new(null, JobDisposition.Conflict, new(before.DeviceId, null, time, false, null)
+        {
+            PreviousDeviceId = before.PreviousDeviceId
+        });
+
     private static JobTracking Continue(JobAssociation before, PrintStatus status, DateTimeOffset time)
     {
-        if (before.Conflicts(status))
-            return new(null, JobDisposition.Conflict, new(before.DeviceId, null, time, false, null)
-            {
-                PreviousDeviceId = before.PreviousDeviceId
-            });
+        if (before.Conflicts(status)) return Conflict(before, time);
         if (!before.Active && status.Active == true) return new(null, JobDisposition.Rejected);
 
         var next = before with
         {
             ObservedAt = time,
-            Name = status.JobName ?? before.Name,
-            Plate = status.Job?.Plate ?? before.Plate
+            Name = JobAssociation.Title(status) ?? before.Name,
+            Plate = JobAssociation.ReportedPlate(status) ?? before.Plate,
+            ProjectKey = status.Job?.Constraints?.ProjectKey ?? before.ProjectKey,
+            LastNumberGap = status.Job?.Constraints?.NumberGap == true ? time : before.LastNumberGap
         };
         if (status.Job?.EndEvidence is "partialStop" or "partialFinish")
             return new(null, JobDisposition.Unidentified, next);
@@ -159,15 +204,21 @@ internal sealed partial class PrinterRegistry
             return new(null, JobDisposition.Unidentified);
         }
         if (before?.PreviousDeviceId == device) return new(null, JobDisposition.Rejected);
-        if (string.IsNullOrWhiteSpace(status.JobName)) return new(null, JobDisposition.Unidentified);
 
         // The submitter owns assignment while a start receipt is in flight.
         try { using var idle = LockSubmission(printer); }
         catch (IOException) { return new(null, JobDisposition.Unidentified); }
-        return Accepted(new(device, NewJobId(), time, true, status.JobName)
+        // A new active number displaces the old one even before its title arrives.
+        // Bind an external ID only after a subsequent, consistent named observation.
+        var name = JobAssociation.Title(status);
+        bool identified = !string.IsNullOrWhiteSpace(name);
+        bool continuing = before?.DeviceId == device;
+        var next = new JobAssociation(device, identified ? NewJobId() : null, time, true, name)
         {
-            Plate = status.Job?.Plate,
-            PreviousDeviceId = before?.DeviceId
-        });
+            Plate = JobAssociation.ReportedPlate(status) ?? (continuing ? before?.Plate : null),
+            ProjectKey = status.Job?.Constraints?.ProjectKey ?? (continuing ? before?.ProjectKey : null),
+            PreviousDeviceId = continuing ? before?.PreviousDeviceId : before?.DeviceId
+        };
+        return identified ? Accepted(next) : new(null, JobDisposition.Unidentified, next);
     }
 }

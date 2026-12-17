@@ -65,6 +65,50 @@ public sealed class JobTrackingTests : IDisposable
         Assert.Equal(first.JobId, end.JobId);
     }
 
+    [Theory]
+    [InlineData("cancel", "terminated")]
+    [InlineData("fault", "endedUnknown")]
+    public void A_cli_number_gap_revokes_old_proof_but_retains_contradictions(string fresh, string result)
+    {
+        var active = Sample(Status(skips: [12]));
+        Assert.Equal("terminated", Sample(Status(end: "cancel")).Result);
+        var cli = ManagedDrivers.Registry(home.FullName);
+        Assert.Null(cli.Track(printer, Status(id: null, end: "fault"), At(++tick)));
+        var cleared = Sample(Status(end: "stop"));
+        Assert.Null(cleared.JobId);
+        Assert.Null(cleared.Result);
+        Assert.Null(cleared.SkippedObjectIds);
+        var verified = Sample(Status(end: fresh));
+        Assert.Equal(active.JobId, verified.JobId);
+        Assert.Equal(result, verified.Result);
+        Assert.Null(verified.SkippedObjectIds);
+    }
+
+    [Fact]
+    public void Bare_replacement_seen_by_cli_invalidates_previous_monitor_candidate()
+    {
+        var original = Sample(Status(skips: [12]));
+        var cli = ManagedDrivers.Registry(home.FullName);
+        Assert.Null(cli.Track(printer, Status(id: "72", name: null), At(++tick)));
+        var stale = Sample(Status(end: "finish"));
+        Assert.Null(stale.JobId);
+        Assert.Null(stale.Result);
+        Assert.Null(stale.SkippedObjectIds);
+        var current = Sample(Status("72"));
+        Assert.NotNull(current.JobId);
+        Assert.NotEqual(original.JobId, current.JobId, StringComparer.Ordinal);
+        Assert.Null(Sample(Status()).JobId);
+    }
+
+    [Fact]
+    public void Raw_paths_are_not_valid_project_keys()
+    {
+        var sample = Status();
+        var bad = sample with { Job = sample.Job! with { Constraints = new("same", 1, "private/other.gcode", false, false) } };
+        Assert.Throws<InvalidOperationException>(() => Sample(bad));
+        Assert.Null(registry.Get("desk").Association);
+    }
+
     [Fact]
     public void Latest_observation_is_shared_even_when_payload_is_unchanged()
     {

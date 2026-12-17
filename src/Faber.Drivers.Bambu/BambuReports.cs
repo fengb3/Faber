@@ -48,6 +48,8 @@ internal sealed partial class BambuReports
     // Single-read status probes establish their own task baseline. Continuous CLI
     // watches retain their existing delta and control semantics.
     internal bool IncludeJob { get; init; }
+    internal bool Watching { get; init; }
+    internal JobDetails? WatchJob { get; private set; }
     internal BambuCameraState Cameras { get; } = new();
     public PrinterSnapshot? Latest { get; private set; }
     internal long FullRevision { get; private set; }
@@ -151,6 +153,7 @@ internal sealed partial class BambuReports
             functions = 0;
         var previousProject = ProjectFields;
         MergeReadings(print, full, receivedAt);
+        WatchJob = WatchDetails(print, full, previousProject.Id);
         if (ProjectFields != previousProject) projectRevision++;
         if (full) FullRevision++;
         return true;
@@ -207,7 +210,7 @@ internal sealed partial class BambuReports
             status.ProgressPercent, status.Layer, status.TotalLayers, status.RemainingMinutes,
             status.NozzleCelsius, status.BedCelsius, status.DeviceTaskId, JobActive(status.State))
         {
-            Job = IncludeJob ? JobDetailsFor(status, isX2D) : null
+            Job = IncludeJob ? JobDetailsFor(status, isX2D) : WatchJob
         };
 
     private void AddErrors(SnapshotBuilder builder, string[] sections)
@@ -281,6 +284,7 @@ internal sealed partial class BambuReports
 
         if (IncludeJob)
         {
+            numberGap |= MissingJobNumber(print, Latest);
             TrackTerminalStates(Latest, switched, full);
             if (full) hasJobBaseline = task is not null && Latest.State != "IDLE" && JobActive(Latest.State).HasValue;
             else if (changed || Latest.State == "IDLE") hasJobBaseline = false;

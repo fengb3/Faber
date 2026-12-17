@@ -275,7 +275,15 @@ def check_service(cli, env, run, desk, server):
         port = sock.getsockname()[1]
 
     def manage(*args):
-        return json.loads(run("serve", *args))
+        started = time.monotonic()
+        try:
+            return json.loads(run("serve", *args))
+        except Exception:
+            if args[0] in ("stop", "restart"):
+                endpoint = Path(env["FABER_HOME"]) / "serve" / "instance"
+                elapsed = round((time.monotonic() - started) * 1000)
+                print(f"serve {args[0]} failed after {elapsed}ms, endpoint visible={endpoint.is_file()}", flush=True)
+            raise
 
     def request(path, token=None, body=None, expected=200, method="GET"):
         connection = HTTPConnection("127.0.0.1", port, timeout=12)

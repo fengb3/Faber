@@ -28,6 +28,9 @@ internal sealed class JobMonitor
 {
     private JobReading? tracked;
     private string? evidence;
+    private string? projectKey;
+    private DateTimeOffset lastNumberGap;
+    private bool needsConfirmation;
     private int[]? verifiedSkips;
 
     internal JobReading Observe(JobObservation observation, DateTime time)
@@ -52,19 +55,30 @@ internal sealed class JobMonitor
         var reading = new JobReading(time, status.Active == true && device is not null ? tracking.JobId : null,
             device, status.JobName, details?.Plate, status.State, phase, null, details?.ErrorCode,
             details?.SkippedObjectIds, null);
-        if (device is null) return reading;
         if (tracking.Disposition == JobDisposition.Conflict || Conflicts(status, tracking))
         {
             Reset();
             return reading with { JobId = null };
         }
+        var gap = tracking.Expected?.LastNumberGap ?? default;
+        if (device is null || details?.Constraints?.NumberGap == true || gap > lastNumberGap)
+        {
+            verifiedSkips = null;
+            needsConfirmation = tracked?.Phase == "ended";
+        }
+        if (device is null) return reading;
         if (phase is "running" or "paused" or "preparing")
-            return Active(reading, tracking.Expected);
+        {
+            var active = Active(reading, tracking.Expected);
+            projectKey = details?.Constraints?.ProjectKey ?? tracking.Expected?.ProjectKey ?? projectKey;
+            lastNumberGap = gap;
+            return active;
+        }
 
-        return ObserveEnd(reading, details?.EndEvidence, tracking);
+        return ObserveEnd(reading, details?.EndEvidence, tracking, details?.Constraints?.ProjectKey);
     }
 
-    private JobReading ObserveEnd(JobReading reading, string? next, JobTracking tracking)
+    private JobReading ObserveEnd(JobReading reading, string? next, JobTracking tracking, string? currentKey)
     {
         if (tracked is null || tracked.DeviceTaskId != reading.DeviceTaskId) return reading;
         if ((tracking.Expected is { } association && association.JobId != tracked.JobId)
@@ -75,7 +89,15 @@ internal sealed class JobMonitor
         }
         if (reading.Phase == "ended")
         {
+            projectKey ??= tracking.Expected?.ProjectKey ?? currentKey;
+            lastNumberGap = tracking.Expected?.LastNumberGap ?? default;
+            if (needsConfirmation && next is not ("cancel" or "fault" or "finish"))
+            {
+                MergeEvidence(next);
+                return reading;
+            }
             tracked = End(tracked, reading, next);
+            needsConfirmation = false;
             return tracked;
         }
         // Unverified terminal deltas may contradict a later full report,
@@ -87,11 +109,14 @@ internal sealed class JobMonitor
     private bool Conflicts(PrintStatus status, JobTracking tracking) =>
         tracked is not null && tracked.DeviceTaskId == status.DeviceTaskId
         && (tracking.Expected is null || tracking.Expected.JobId == tracked.JobId)
-        && JobAssociation.Conflicts(tracked.JobName, tracked.Plate, status);
+        && JobAssociation.Conflicts(tracked.JobName, tracked.Plate, projectKey, status);
 
     private void Reset()
     {
         tracked = null;
+        projectKey = null;
+        lastNumberGap = default;
+        needsConfirmation = false;
         verifiedSkips = null;
         evidence = null;
     }
@@ -103,6 +128,7 @@ internal sealed class JobMonitor
         if (reading.JobId is null) return reading;
 
         evidence = null;
+        needsConfirmation = false;
         verifiedSkips = reading.SkippedObjectIds ?? verifiedSkips;
         // A gap in the live display does not weaken previously verified constraints.
         tracked = reading with
@@ -146,7 +172,7 @@ internal sealed class JobMonitor
             JobName = current.JobName ?? previous.JobName,
             Plate = current.Plate ?? previous.Plate,
             Result = result,
-            ErrorCode = rechecked && previous.ErrorCode is > 0 && current.ErrorCode is null or 0
+            ErrorCode = !needsConfirmation && rechecked && previous.ErrorCode is > 0 && current.ErrorCode is null or 0
                 ? previous.ErrorCode : current.ErrorCode,
             SkippedObjectIds = verifiedSkips
         };
