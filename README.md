@@ -60,6 +60,14 @@ npm install --global @fengb3/faber@0.2.0-rc.1 --include=optional
 python -m pip install faber-cli==0.2.0rc1
 ```
 
+### 安装 Faber Agent Skill
+
+[Faber Skill 0.1](skills/faber/SKILL.md) 可让 Agent 查询已登记的设备、按授权处理单机任务和查看单帧画面。[分阶段计划与验证](docs/faber-skill.md)独立于 CLI 版本。
+
+从含有此目录的本地仓库安装到当前项目，可用 [Vercel Skills CLI](https://github.com/vercel-labs/skills) 运行 `npx skills add ./skills/faber --skill faber --project`。仅在 Skill 合入默认分支后，有仓库读取权限的用户才能使用 `npx skills add fengb3/Faber --skill faber`。
+
+安装 Skill 不会安装 Faber 或登记打印机。请先按上文任选一种方式安装 CLI。截图另需 Node.js 22+ 和 FFmpeg，详见[单帧截图](skills/faber/references/snapshot.md)。
+
 ## 连接第一台打印机
 
 先运行 `faber --version` 和 `faber printer --help` 检查安装，无需连接设备。然后按打印机类型选择下面一组命令。登记只需做一次，后续用别名即可查询。
