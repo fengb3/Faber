@@ -1,0 +1,364 @@
+{
+  "slice": {
+    "Metadata/slice_info.config": [
+      "<config><plate><metadata key=\"index\" value=\"1\"/><metadata key=\"printer_model_id\" value=\"N6\"/>",
+      "<metadata key=\"nozzle_diameters\" value=\"0.6,0.6\"/><metadata key=\"nozzle_volume_type\" value=\"1 1\"/>",
+      "<filament id=\"1\" type=\"PLA\" color=\"#112233\" group_id=\"0\" nozzle_diameter=\"0.60\" volume_type=\"High Flow\"/>",
+      "<nozzle id=\"0\" extruder_id=\"1\" nozzle_diameter=\"0.6\" volume_type=\"High Flow\"/></plate></config>"
+    ],
+    "Metadata/plate_1.gcode": [
+      "; HEADER_BLOCK_START",
+      "; filament: 1",
+      "; HEADER_BLOCK_END",
+      "; CONFIG_BLOCK_START",
+      "; printer_model = Bambu Lab X2D",
+      "; filament_type = PLA",
+      "; filament_colour = #112233",
+      "; nozzle_diameter = 0.6,0.6",
+      "; nozzle_volume_type = High Flow,High Flow",
+      "; physical_extruder_map = 1,0",
+      "; filament_map = 1",
+      "; filament_nozzle_map = 0",
+      "; CONFIG_BLOCK_END",
+      "G1 X1 Y1 E1"
+    ]
+  },
+  "check": {
+    "discovery": {
+      "observedAt": "2026-12-18T18:01:23.2053164+00:00",
+      "availableSections": [
+        "status",
+        "toolheads",
+        "feeders",
+        "temperatures",
+        "fans",
+        "chamber",
+        "lights",
+        "motion",
+        "errors",
+        "cameras",
+        "storage",
+        "print-options"
+      ],
+      "availableSectionsCoverage": "complete"
+    },
+    "storage": {
+      "recommended": "usb",
+      "targets": [
+        {
+          "id": "usb",
+          "name": "机身 USB",
+          "available": true,
+          "writable": [
+            ".gcode.3mf",
+            ".gcode"
+          ],
+          "printable": [
+            ".gcode.3mf",
+            ".gcode"
+          ],
+          "reason": "模型列表仅验证切片包可见。开打可能更新内置历史。"
+        },
+        {
+          "id": "internal",
+          "name": "内置历史区",
+          "available": false,
+          "writable": [
+            ".gcode.3mf"
+          ],
+          "printable": [],
+          "reason": "写入可能挤出旧记录。裸 G-code 及直接开打能力未知。"
+        }
+      ]
+    },
+    "print-options": [
+      {
+        "descriptor": {
+          "name": "bedLeveling",
+          "type": "enum",
+          "available": true,
+          "reason": null,
+          "unit": null,
+          "minimum": null,
+          "maximum": null,
+          "step": null,
+          "values": [
+            "true",
+            "false",
+            "auto"
+          ],
+          "argument": null,
+          "description": "开打前自动调平"
+        },
+        "defaultValue": null
+      }
+    ],
+    "status": {
+      "observedAt": "2026-12-18T18:01:23.2053164+00:00",
+      "sections": [
+        { "section": "status", "coverage": "complete" }
+      ],
+      "entities": [
+        {
+          "id": "printer",
+          "components": [
+            {
+              "type": "faber.print-status",
+              "schemaVersion": 1,
+              "payload": {
+                "state": "IDLE",
+                "jobName": null,
+                "progressPercent": null,
+                "layer": null,
+                "totalLayers": null,
+                "remainingMinutes": null,
+                "nozzleCelsius": null,
+                "bedCelsius": null,
+                "active": false
+              }
+            }
+          ]
+        }
+      ],
+      "relations": []
+    },
+    "toolheads": {
+      "observedAt": "2026-12-18T18:01:23.2053164+00:00",
+      "sections": [
+        { "section": "toolheads", "coverage": "complete" }
+      ],
+      "entities": [
+        {
+          "id": "printer",
+          "components": []
+        },
+        {
+          "id": "head-0",
+          "components": [
+            { "type": "faber.toolhead", "schemaVersion": 1, "payload": {} }
+          ]
+        },
+        {
+          "id": "nozzle-0",
+          "components": [
+            { "type": "faber.nozzle", "schemaVersion": 1, "payload": {} },
+            {
+              "type": "bambu.nozzle",
+              "schemaVersion": 1,
+              "payload": {
+                "reportedDiameterMm": 0.6,
+                "typeCode": "HS01",
+                "invalidDiameter": false,
+                "extruderId": 1,
+                "typeDiameterMm": null,
+                "conflict": false,
+                "diameterMm": 0.6,
+                "flowType": "Standard",
+                "material": "hardenedSteel"
+              }
+            }
+          ]
+        },
+        {
+          "id": "nozzle-1",
+          "components": [
+            { "type": "faber.nozzle", "schemaVersion": 1, "payload": {} },
+            {
+              "type": "bambu.nozzle",
+              "schemaVersion": 1,
+              "payload": {
+                "reportedDiameterMm": 0.6,
+                "typeCode": "HH05",
+                "invalidDiameter": false,
+                "extruderId": 0,
+                "typeDiameterMm": null,
+                "conflict": false,
+                "diameterMm": 0.6,
+                "flowType": "High Flow",
+                "material": "tungstenCarbide"
+              }
+            }
+          ]
+        }
+      ],
+      "relations": [
+        { "from": "printer", "kind": "contains", "to": "head-0" },
+        { "from": "head-0", "kind": "contains", "to": "nozzle-0" },
+        { "from": "head-0", "kind": "contains", "to": "nozzle-1" }
+      ]
+    },
+    "feeders": {
+      "observedAt": "2026-12-18T18:01:23.2053164+00:00",
+      "sections": [
+        { "section": "feeders", "coverage": "complete" }
+      ],
+      "entities": [
+        {
+          "id": "printer",
+          "components": []
+        },
+        {
+          "id": "ams-0",
+          "components": [
+            { "type": "faber.filament-feeder", "schemaVersion": 1, "payload": {} }
+          ]
+        },
+        {
+          "id": "ams-0/slot-0",
+          "components": [
+            {
+              "type": "faber.filament-slot",
+              "schemaVersion": 1,
+              "payload": {
+                "occupied": true,
+                "material": "PLA",
+                "color": "112233FF"
+              }
+            }
+          ]
+        }
+      ],
+      "relations": [
+        { "from": "printer", "kind": "contains", "to": "ams-0" },
+        { "from": "ams-0", "kind": "contains", "to": "ams-0/slot-0" }
+      ]
+    },
+    "defaults": {
+      "storage": null,
+      "options": []
+    }
+  },
+  "diagnose": {
+    "status": {
+      "observedAt": "2026-12-18T17:58:50.4113736+00:00",
+      "sections": [
+        { "section": "status", "coverage": "complete" }
+      ],
+      "entities": [
+        {
+          "id": "printer",
+          "components": [
+            {
+              "type": "faber.print-status",
+              "schemaVersion": 1,
+              "payload": {
+                "state": "RUNNING",
+                "jobName": null,
+                "progressPercent": null,
+                "layer": null,
+                "totalLayers": null,
+                "remainingMinutes": null,
+                "nozzleCelsius": null,
+                "bedCelsius": null,
+                "active": true
+              }
+            }
+          ]
+        }
+      ],
+      "relations": []
+    },
+    "errors": {
+      "observedAt": "2026-12-18T17:58:50.4113736+00:00",
+      "sections": [
+        { "section": "errors", "coverage": "partial" }
+      ],
+      "entities": [
+        {
+          "id": "printer",
+          "components": [
+            {
+              "type": "bambu.errors",
+              "schemaVersion": 1,
+              "payload": {
+                "sources": [
+                  {
+                    "source": "print_error",
+                    "coverage": "complete",
+                    "state": "active",
+                    "observedAt": "2026-12-18T17:58:50.4113736+00:00",
+                    "active": [
+                      {
+                        "code": 84066322,
+                        "attr": null,
+                        "module": null,
+                        "moduleNumber": null,
+                        "part": null,
+                        "level": null,
+                        "messageCode": null,
+                        "occurredAt": null,
+                        "clearedAt": null,
+                        "clearedObservedAt": null
+                      }
+                    ],
+                    "cleared": []
+                  },
+                  {
+                    "source": "mc_print_error_code",
+                    "coverage": "partial",
+                    "state": "unknown",
+                    "observedAt": null,
+                    "active": null,
+                    "cleared": []
+                  },
+                  {
+                    "source": "hms",
+                    "coverage": "complete",
+                    "state": "active",
+                    "observedAt": "2026-12-18T17:58:50.4113736+00:00",
+                    "active": [
+                      {
+                        "code": 4276988877,
+                        "attr": 4043440900,
+                        "module": 241,
+                        "moduleNumber": 2,
+                        "part": 3,
+                        "level": 65261,
+                        "messageCode": 43981,
+                        "occurredAt": null,
+                        "clearedAt": null,
+                        "clearedObservedAt": null
+                      },
+                      {
+                        "code": 4276988877,
+                        "attr": 4043441412,
+                        "module": 241,
+                        "moduleNumber": 2,
+                        "part": 5,
+                        "level": 65261,
+                        "messageCode": 43981,
+                        "occurredAt": null,
+                        "clearedAt": null,
+                        "clearedObservedAt": null
+                      }
+                    ],
+                    "cleared": []
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "relations": []
+    },
+    "discovery": {
+      "observedAt": "2026-12-18T17:58:50.4113736+00:00",
+      "availableSections": [
+        "status",
+        "toolheads",
+        "feeders",
+        "temperatures",
+        "fans",
+        "chamber",
+        "lights",
+        "motion",
+        "errors",
+        "cameras",
+        "storage",
+        "print-options"
+      ],
+      "availableSectionsCoverage": "complete"
+    }
+  }
+}

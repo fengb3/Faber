@@ -1,4 +1,4 @@
 interface:
   display_name: "Faber"
-  short_description: "查询局域网 3D 打印机，获取单帧截图，按授权发送切片并核验任务状态"
+  short_description: "查询 3D 打印机，只读预检切片、诊断故障，按授权发送切片并核验任务"
   default_prompt: "用 $faber 查看已登记打印机的进度，标明哪些设备无法查询。"

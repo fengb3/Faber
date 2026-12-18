@@ -2,28 +2,13 @@
 
 以下 `demo`、文件、盘号和映射仅示意。先读[查询指南](query.md)，按实际返回值替换，不能照抄。当前任务命令操作执行时的那一单，不能用本地编号锁单。
 
-## 只检查
+## 执行前
 
-对照用户指定的文件和设备做只读核对。只查相关且可用的项。
-
-```sh
-faber printer status --printerName demo
-faber printer inspect --printerName demo
-faber printer inspect --printerName demo --section storage
-faber printer inspect --printerName demo --section print-options
-faber job defaults --printerName demo
-faber printer inspect --printerName demo --section feeders
-faber printer inspect --printerName demo --section toolheads
-```
-
-- 存储返回 `recommended` 和 `targets[]`。按 `id`、`available`、`reason`、`writable`（可存后缀）和 `printable`（可打后缀）核对。确认目标及覆盖历史的风险。只查默认值时不带 `--storage`、`--option` 或 `--clear`。打印选项是数组，读 `descriptor` 和 `defaultValue`，按本次参数、本机该设备的 `storage` / `options`、驱动默认值的顺序核对。
-- 需要开打时确认设备空闲、现场已准备、文件来源可信且已切片。对照切片元数据或切片软件的可核实记录检查目标机型、选盘、耗材编号和实际使用的挤出机。多盘必须明确盘号。按 `faber.filament-slot` 的 `occupied`、`material`、`color` 匹配每种用料和完整槽位 ID。有多个候选就询问。不可按颜色或序号猜测。只有用户单独接受具体已知色差且驱动允许时才考虑 `--allow-color-mismatch`，不能放宽未知值、材质或喷嘴。
-- 按用料到喷嘴、物理挤出机的映射逐一比对。若有 `bambu.nozzle`，查 `extruderId`、`diameterMm`、`flowType`、`material`、`conflict`。不按顺序猜左右。规格或绑定缺失、冲突、不符时停止开打，要求现场核实或重新切片。旧驱动缺少自动把关时同样需要可靠证据。
-- 仅检查时列出匹配项、冲突和未核实项。上述检查无法证明固件会接受。不得上传、开打或更改配置来补证。
+按[只读预检](preflight.md)核对开打条件。仅传文件只查目标、可信文件、存储和副作用。只检查或[诊断](diagnostics.md)时停在只读结果，不执行下方动作。用户仅允许读取时，核实回执也用指定别名的 `printer inspect --section status`。
 
 ## 发送一次
 
-用户只授权传文件时仅核实设备、文件、存储及其副作用。只传不验证可打印性，不附加盘号、用料、开打或打印选项。
+只传不验证可打印性，不附加盘号、用料、开打或打印选项。
 
 ```sh
 faber job send --printerName demo --file ./sample.gcode.3mf
@@ -39,7 +24,7 @@ faber job send --printerName demo --file ./sample.gcode.3mf --print --plate 2 --
 
 ## 当前任务与操作归属
 
-执行前和读回后立即读同机 `printer status`。比较采集时间、状态、设备任务号、可用的本地关联、名称、盘号及工程证据。`jobId` 标识一次发送，不能替代 `deviceTaskId`。后者可能延迟、为空或在任务结束后保留。外部任务可能无本地关联。只凭同名、相同进度或同一对象编号不能认定同单。编号中断、证据冲突、换单或换盘后又切回均保留不确定性，停止后续控制。需要操作新任务时重新确认授权。
+执行获准的控制前和读回后立即查同机状态。允许更新本机任务关联时可用 `printer status`。比较采集时间、状态、设备任务号、可用的本地关联、名称、盘号及工程证据。`jobId` 标识一次发送，不能替代 `deviceTaskId`。后者可能延迟、为空或在任务结束后保留。外部任务可能无本地关联。只凭同名、相同进度或同一对象编号不能认定同单。编号中断、证据冲突、换单或换盘后又切回均保留不确定性，停止后续控制。需要操作新任务时重新确认授权。
 
 - 明确暂停或恢复才执行 `faber job pause --printerName demo` 或 `faber job resume --printerName demo`。X2D 暂停前应为 `RUNNING`，恢复前应为 `PAUSE`，确认仍为原暂停任务且现场允许继续。暂停被拒时查状态和错误，不升级为终止。
 - 明确要终止这单且用户理解不能继续时才执行 `faber job terminate --printerName demo`。取消等待、暂停和取消打印含义不同。X2D 须核对同一任务的 `FAILED` 和取消码 `0x0300400C`，结合 `readback.printError` 与 `errors`。仅失败、码缺失、其他故障或归属冲突均不能确认取消。

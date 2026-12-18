@@ -62,7 +62,7 @@ python -m pip install faber-cli==0.2.0rc1
 
 ### 安装 Faber Agent Skill
 
-[Faber Skill 0.1](skills/faber/SKILL.md) 可让 Agent 查询已登记的设备、按授权处理单机任务和查看单帧画面。[分阶段计划与验证](docs/faber-skill.md)独立于 CLI 版本。
+[Faber Skill 0.2](skills/faber/SKILL.md) 可让 Agent 查询已登记的设备、[只读核对切片与机器](skills/faber/references/preflight.md)、[排查故障和 HMS 告警](skills/faber/references/diagnostics.md)、按授权处理单机任务和查看单帧画面。[分阶段计划与验证](docs/faber-skill.md)独立于 CLI 版本。
 
 从含有此目录的本地仓库安装到当前项目，可用 [Vercel Skills CLI](https://github.com/vercel-labs/skills) 运行 `npx skills add ./skills/faber --skill faber --project`。仅在 Skill 合入默认分支后，有仓库读取权限的用户才能使用 `npx skills add fengb3/Faber --skill faber`。
 
