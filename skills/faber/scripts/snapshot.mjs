@@ -12,9 +12,14 @@ function fail(message) {
 }
 
 function runnable(file) {
-    if (!statSync(file, { throwIfNoEntry: false })?.isFile()) return false;
-    accessSync(file, constants.X_OK);
-    return true;
+    try {
+        if (!statSync(file, { throwIfNoEntry: false })?.isFile()) return false;
+        accessSync(file, constants.X_OK);
+        return true;
+    } catch (error) {
+        if (error.code === 'EACCES' || error.code === 'ENOENT') return false;
+        throw error;
+    }
 }
 
 // 官方 npm 包按平台分发。跳过 cmd 和中间进程，超时时直接终止取帧程序。

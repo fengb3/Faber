@@ -58,11 +58,11 @@ for (const shell of ['bash', 'pwsh', ...(windows ? ['powershell'] : [])]) {
         const calls = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse) : [];
         const args = bash ? ['skill scripts/snapshot.sh'] :
             ['-NoProfile', '-NonInteractive', '-File', 'skill scripts/snapshot.ps1'];
-        function run(mode, camera = 'cameras/4') {
+        function run(mode, camera = 'cameras/4', path = bin) {
             const env = { ...process.env, FABER_HOME: join(root, 'empty'), MODE: mode,
                 OUTPUT: output, FABER_SNAPSHOT_TIMEOUT_MS: mode === 'hang' ? '800' : '6000' };
             for (const key of Object.keys(env)) if (key.toLowerCase() === 'path') delete env[key];
-            env.PATH = bin;
+            env.PATH = path;
             const result = spawnSync(tool, [...args, printer, file, ...(camera ? [camera] : [])],
                 { env, cwd: root, timeout: 15000, encoding: 'utf8' });
             assert.ifError(result.error);
@@ -84,6 +84,19 @@ for (const shell of ['bash', 'pwsh', ...(windows ? ['powershell'] : [])]) {
             assert.notEqual(run('ok').status, 0);
             assert.deepEqual(readFileSync(output), old);
             assert.equal(calls().length, 1);
+            rmSync(output);
+        });
+        if (!windows) await t.test('跳过 PATH 前部不可执行的同名文件', () => {
+            const shadow = join(root, 'shadow');
+            mkdirSync(shadow);
+            for (const name of ['faber', 'ffmpeg']) {
+                writeFileSync(join(shadow, name), 'not executable', { mode: 0o600 });
+            }
+            const count = calls().length;
+            const result = run('ok', 'cameras/4', shadow + delimiter + bin);
+            assert.equal(result.status, 0, result.stderr);
+            assert.equal(calls().length, count + 1);
+            assert.ok(existsSync(output));
             rmSync(output);
         });
         for (const mode of ['error', 'empty', 'broken', 'hang', 'race']) {
