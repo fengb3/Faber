@@ -5,9 +5,11 @@
 ## 启用和只读核对
 
 1. 维护者评审并将工作流合入默认分支 `main`。确认 `0.4.x` 系列分支已准备好，检查 Actions 设置允许验收任务写 Issues，核对 Project 内置规则是否会自动关闭或提前完成卡片。
-2. 在仓库 Actions secrets 配置专用短期 `FABER_PROJECT_TOKEN`，授予 fengb3 个人 Projects 读写及识别本私有仓库 Issue 所需的读取权限。优先选择支持个人项目并能缩小资源范围的凭据。若凭据类型无法限制到单个项目，先评估授权范围，定期轮换。只允许可信维护者写工作流及仓库分支。不要把个人 CLI 凭据复制到脚本、日志或仓库。
+2. 在仓库 Actions secrets 配置专用短期 `FABER_PROJECT_TOKEN`，授予 fengb3 个人 Projects 读写及识别本仓库 Issue 所需的读取权限。优先选择支持个人项目并能缩小资源范围的凭据。若凭据类型无法限制到单个项目，先评估授权范围，定期轮换。只允许可信维护者写工作流及仓库分支。不要把个人 CLI 凭据复制到脚本、日志或仓库。
 3. 在 Actions 的 **Dashboard coordination** 选 `main` 手动运行，只读预览。也可在仓库根目录用已有只读访问权的 GitHub CLI 运行 `python -I scripts/dashboard_coordination.py --check`。两种方式都只读取当前关系、看板和 PR，输出预计状态，不发评论、不写看板、不关单。未配置密钥时线上任务会报错退出。只读成功无法证明写权限。
-4. 核对首个真实实现 PR 的摘要和卡片。第一次正式验收时由负责人对照 #42 逐项确认，检查评论、关闭原因和看板回读。不要用真实验收标签测试配置。
+4. 若系列分支早于工作流修复，首个实现 PR 也须带上同版 [Dashboard PR](../.github/workflows/dashboard-pr.yml)。在 `main` 启用修复后，核对真实 PR 事件的两次运行、同步摘要和卡片。第一次正式验收时由负责人对照 #42 逐项确认，检查评论、关闭原因和看板回读。不要用真实验收标签测试配置。
+
+GitHub 对公开仓库[默认限制 `pull_request_target`](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)。保留默认策略。**Dashboard PR** 使用 `pull_request` 接收面向 `0.4.x` 的本仓变更，无令牌权限，不检出代码或引用密钥。成功后，默认分支的 **Dashboard coordination** 通过 `workflow_run` 核对来源路径、事件、仓库和运行结果。它只把上游成功视为重新查询的通知，不读上游产物、不依赖事件附带的 PR 列表，也不据此判定验收。若 PR 存在合并冲突，通知可能无法运行。先只读核对并按实际状态更新看板，解除冲突后复查新事件。
 
 ## 实现 PR
 

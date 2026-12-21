@@ -567,20 +567,21 @@ def main():
             "仅适用于 fengb3/Faber 默认分支 main")
     require(os.getenv("FABER_PROJECT_TOKEN") and os.getenv("GH_TOKEN"), "缺少 FABER_PROJECT_TOKEN 或 GH_TOKEN，未写入")
     name = os.environ["GITHUB_EVENT_NAME"]
-    if name == "pull_request_target":
-        pr = event["pull_request"]
-        require(pr["base"]["ref"] == SERIES and (pr["head"]["repo"] or {}).get("id") == repo["id"],
-                "忽略跨仓库或非系列 PR")
+    require(os.environ["GITHUB_REF"] == "refs/heads/main", "仅允许 main")
+    if name == "workflow_run":
+        # The signal only wakes us. Never consume artifacts or infer PR state from this event.
+        run = event["workflow_run"]
+        require(event["action"] == "completed" and run["event"] == "pull_request"
+                and run["path"] == ".github/workflows/dashboard-pr.yml" and run["conclusion"] == "success"
+                and (run["head_repository"] or {}).get("id") == repo["id"], "忽略非本仓 Dashboard PR 通知")
         sync(GitHub("sync"))
+    elif name == "workflow_dispatch":
+        sync(GitHub("check"))
     else:
-        require(os.environ["GITHUB_REF"] == "refs/heads/main", "仅允许 main")
-        if name == "workflow_dispatch":
-            sync(GitHub("check"))
-        else:
-            require(name == "issues" and event["action"] == "labeled" and event["issue"]["number"] == PARENT
-                    and event["label"]["name"] == PASSED and event["sender"]["id"] == OWNER
-                    and os.environ["GITHUB_TRIGGERING_ACTOR"] == "fengb3", "未获负责人授权")
-            accept(GitHub("accept"), event)
+        require(name == "issues" and event["action"] == "labeled" and event["issue"]["number"] == PARENT
+                and event["label"]["name"] == PASSED and event["sender"]["id"] == OWNER
+                and os.environ["GITHUB_TRIGGERING_ACTOR"] == "fengb3", "未获负责人授权")
+        accept(GitHub("accept"), event)
 
 
 if __name__ == "__main__":
