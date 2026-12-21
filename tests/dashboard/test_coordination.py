@@ -215,6 +215,85 @@ class Acceptance(unittest.TestCase):
         self.assertEqual({35, 36}, d.exclusions(a, 1))
         self.assertEqual("open", a.issues[42]["state"])
 
+    def test_closed_children_lose_evidence_before_or_after_parent_receipt(self):
+        for phase in ("sibling", "before", "after", "retry"):
+            with self.subTest(phase=phase):
+                os.environ.update(GITHUB_RUN_ATTEMPT="1", GITHUB_RUN_ID="123")
+                self.api = a = PullSnapshotFake()
+                a.nodes[-1]["author"] = {"login": "writer"}
+                a.nodes.append(pr(number=94, body="Refs #36", author={"login": "writer"}))
+                lost = False
+                a.permission = lambda login: "read" if login == "writer" and lost else "admin"
+
+                def lose_permission():
+                    nonlocal lost
+                    if phase != "after" or a.comments[42][-1]["body"].startswith("<!-- faber-04:42:"):
+                        lost = True
+
+                approval = 1
+                if phase == "retry":
+                    a.nodes.append(pr("OPEN", number=95, body="Refs #41"))
+                    self.run_accept()
+                    a.nodes.pop()
+                    self.reauthorize()
+                    lost = True
+                    self.run_or_stop()
+                    approval = 2
+                elif phase == "before":
+                    original = a.move
+
+                    def move(issue, card, target):
+                        original(issue, card, target)
+                        if issue["number"] == 41:
+                            lose_permission()
+
+                    with patch.object(a, "move", side_effect=move):
+                        self.run_or_stop()
+                else:
+                    self.during_comment(41 if phase == "sibling" else 42, lose_permission)
+                self.assertTrue(lost)
+                self.assertIn("#81、#92", a.comments[35][0]["body"])
+                self.assertEqual("已合入 #81。", d.evidence_for(a.pulls()[35]))
+                self.assertEqual("open", a.issues[42]["state"])
+                lost = False
+                os.environ["GITHUB_RUN_ATTEMPT"] = "2"
+                a.writes.clear()
+                self.run_accept()
+                self.assertEqual("open", a.issues[42]["state"])
+                self.assertEqual({35, 36}, d.exclusions(a, approval))
+                self.assertEqual([], a.writes)
+                os.environ.update(GITHUB_RUN_ATTEMPT="1", GITHUB_RUN_ID="789")
+                a.events[42].append(dict(a.events[42][0], id=3, created_at="12"))
+                a.event["issue"]["updated_at"] = "12"
+                self.run_accept()
+                self.assertEqual("closed", a.issues[42]["state"])
+                a.writes.clear()
+                self.run_accept()
+                self.assertEqual([], a.writes)
+
+    def test_missing_closed_receipt_does_not_prove_a_number_change(self):
+        a = self.api
+        self.during_comment(41, lambda: a.comments[35].clear())
+        self.assertEqual("open", a.issues[42]["state"])
+        self.assertEqual(set(), d.exclusions(a, 1))
+
+    def test_unavailable_closed_receipt_pauses_without_claiming_pr_changes(self):
+        a = self.api
+        original = a.pages
+
+        def unavailable(path):
+            if path == "issues/35/comments" and a.issues[41]["state"] == "closed":
+                raise RuntimeError("temporary API failure")
+            return original(path)
+
+        with patch.object(a, "pages", side_effect=unavailable):
+            self.assertRaisesRegex(RuntimeError, "temporary API failure", self.run_accept)
+        self.assertEqual("open", a.issues[42]["state"])
+        self.assertEqual(set(), d.exclusions(a, 1))
+        os.environ["GITHUB_RUN_ATTEMPT"] = "2"
+        self.run_accept()
+        self.assertEqual("closed", a.issues[42]["state"])
+
     def test_changed_prs_after_receipt_permanently_exclude_child(self):
         for mode in ("open", "edit", "remove", "retry_remove"):
             with self.subTest(mode=mode):

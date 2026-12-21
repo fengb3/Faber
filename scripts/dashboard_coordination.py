@@ -363,14 +363,29 @@ def approved_scope(api, approval_id, issues, cards, pulls, stamp):
     return scope
 
 
+def exclude_changed_evidence(api, approval_id, scope, n, evidence):
+    if scope[n] is None or scope[n] == evidence:
+        return False
+    exclude(api, approval_id, n, "已关闭子项的可信合入 PR 编号与回执不符")
+    del scope[n]
+    return True
+
+
 def narrow_scope(api, approval_id, scope, issues, cards, pulls, stamp):
     # Pre-close reads refresh only one issue, but the PR response covers all children.
+    records = None
     for n in sorted(scope):
         skip = (reason(issues[n], cards[n][1], pulls[n], stamp) if n in issues
                 else pr_reason(pulls[n], stamp))
         if skip:
             exclude(api, approval_id, n, skip)
-            scope.remove(n)
+            del scope[n]
+            continue
+        if scope[n] is None and n in issues and issues[n]["state"] == "closed":
+            if records is None:
+                records = list(api.pages("issues/42/comments"))
+            scope[n] = closure_evidence(api, n, api.pages(f"issues/{n}/events"), records)
+        exclude_changed_evidence(api, approval_id, scope, n, evidence_for(pulls[n]))
 
 
 def evidence_for(prs):
@@ -396,36 +411,56 @@ def valid_receipt(comments, n, approval_id, evidence, run):
             and matches[0]["body"] == receipt(n, approval_id, evidence, run))
 
 
-def automated_close(api, n, evidence, events, records):
+def closure_evidence(api, n, events, records):
+    """Return only evidence from a complete, trusted receipt for the latest close."""
     changes = [e for e in events if e["event"] in ("reopened", "closed")]
     if not changes or changes[-1]["event"] != "closed" or not actions_bot(changes[-1]["actor"]):
-        return False
+        return None
     reopened = max((e["created_at"] for e in changes if e["event"] == "reopened"), default="")
     comments = [c for c in api.pages(f"issues/{n}/comments")
                 if c["body"].startswith(f"<!-- faber-04:{n}:") and c["created_at"] > reopened]
     if not comments or comments[-1]["created_at"] > changes[-1]["created_at"]:
-        return False
+        return None
     match = re.fullmatch(rf"<!-- faber-04:{n}:(\d+) -->", comments[-1]["body"].splitlines()[0])
     if not match:
-        return False
+        return None
     approval_id = int(match[1])
     record = scope_record(records, approval_id)
-    return (record is not None and (n == PARENT or n in record[1])
-            and valid_receipt(comments, n, approval_id, evidence, record[0]))
+    if record is None or (n != PARENT and n not in record[1]):
+        return None
+    if n == PARENT:
+        evidence = "#35–#41 全部完成。"
+    else:
+        refs = re.search(r"已合入 #[0-9]+(?:、#[0-9]+)*。", comments[-1]["body"])
+        if not refs:
+            return None
+        evidence = refs[0]
+    return evidence if valid_receipt(comments, n, approval_id, evidence, record[0]) else None
+
+
+def confirm_close(api, n, evidence, events, records, approval_id, scope):
+    recorded = closure_evidence(api, n, events, records)
+    if recorded is None:
+        return False
+    if n == PARENT:
+        return recorded == evidence
+    scope[n] = recorded
+    return not exclude_changed_evidence(api, approval_id, scope, n, evidence)
 
 
 def verify_children(api, event, approval_id, stamp, scope):
     issues, cards, pulls = api.snapshot()
     require(approval(api, event, issues[PARENT]) == (approval_id, stamp), "父项授权已变化")
     narrow_scope(api, approval_id, scope, issues, cards, pulls, stamp)
-    require(scope == set(CHILDREN) and not exclusions(api, approval_id), "子项资格变化，保留父项")
     records = list(api.pages("issues/42/comments"))
-    for n in CHILDREN:
+    failed = set(CHILDREN) - scope.keys()
+    for n in sorted(scope):
         events = list(api.pages(f"issues/{n}/events"))
-        require(cards[n][1] == DONE and issues[n]["state"] == "closed"
-                and not invalidated(events, stamp)
-                and automated_close(api, n, evidence_for(pulls[n]), events, records),
-                f"#{n} 状态、关闭人或回执变化，保留父项")
+        valid = confirm_close(api, n, evidence_for(pulls[n]), events, records, approval_id, scope)
+        if not valid or cards[n][1] != DONE or issues[n]["state"] != "closed" or invalidated(events, stamp):
+            failed.add(n)
+    failed.update(exclusions(api, approval_id))
+    require(not failed, f"子项 {sorted(failed)} 状态、关闭人或回执变化，保留父项")
     return issues[PARENT], cards[PARENT]
 
 
@@ -473,8 +508,8 @@ def complete(api, issue, card, approval_id, evidence, event, stamp, scope):
         require(closed["state"] == "closed" and closed["state_reason"] == "completed",
                 f"#{n} 关闭失败")
     events = list(api.pages(f"issues/{n}/events"))
-    if not automated_close(api, n, evidence, events, list(api.pages("issues/42/comments"))):
-        report(f"#{n} 已关闭但缺少可信的自动验收记录，请人工核对")
+    if not confirm_close(api, n, evidence, events, list(api.pages("issues/42/comments")), approval_id, scope):
+        report(f"#{n} 关闭事件或验收回执未通过核验，请人工核对")
         return False
     api.move(issue, card, DONE)
     report(f"#{n} 已通过，{evidence}")
@@ -491,7 +526,8 @@ def accept(api, event):
                 "#42 已提前关闭，请人工核对")
     else:
         require(cards[PARENT][1] == WAIT, "#42 未待验收")
-    scope = approved_scope(api, approval_id, issues, cards, pulls, stamp)
+    # Remember verified receipts across full PR reads, including sibling pre-close checks.
+    scope = dict.fromkeys(approved_scope(api, approval_id, issues, cards, pulls, stamp))
     narrow_scope(api, approval_id, scope, issues, cards, pulls, stamp)
     passed = set()
     for n in CHILDREN:
