@@ -281,19 +281,53 @@ def reason(issue, status, prs, stamp):
     return None
 
 
+def actions_bot(user):
+    return user and user["id"] == 41898282 and user["login"] == "github-actions[bot]"
+
+
+def approved_scope(api, approval_id, issues, cards, pulls, stamp):
+    marker = f"<!-- faber-04-scope:{approval_id} -->"
+    records = [c for c in api.pages("issues/42/comments")
+               if actions_bot(c["user"]) and c["body"].startswith(marker)]
+    if records:
+        require(len(records) == 1 and records[0]["updated_at"] == records[0]["created_at"],
+                "验收范围记录重复或已修改")
+        return set(map(int, re.findall(r"#(\d+)", records[0]["body"])))
+    require(os.getenv("GITHUB_RUN_ATTEMPT", "1") == "1", "原运行缺少授权范围，请重新加标签")
+    scope = set()
+    lines = [marker, "本轮联合验收范围（最终结果见运行摘要）"]
+    for n in CHILDREN:
+        skip = reason(issues[n], cards[n][1], pulls[n], stamp)
+        if not skip:
+            scope.add(n)
+        lines.append(f"- {n} 跳过，{skip}" if skip else f"- #{n} 纳入核验")
+    api.rest("issues/42/comments", {"body": "\n".join(lines)})
+    return scope
+
+
+def automated_close(api, n, comments):
+    events = [e for e in api.pages(f"issues/{n}/events") if e["event"] in ("reopened", "closed")]
+    if not events or events[-1]["event"] != "closed" or not actions_bot(events[-1]["actor"]):
+        return False
+    reopened = max((e["created_at"] for e in events if e["event"] == "reopened"), default="")
+    return any(re.match(rf"<!-- faber-04:{n}:\d+ -->", c["body"])
+               and reopened < c["created_at"] <= events[-1]["created_at"]
+               and c["created_at"] == c["updated_at"] for c in comments)
+
+
 def complete(api, issue, card, approval_id, evidence):
     n = issue["number"]
     marker = f"<!-- faber-04:{n}:{approval_id} -->"
     comments = [c for c in api.pages(f"issues/{n}/comments")
-                if c["user"]["id"] == 41898282 and c["user"]["login"] == "github-actions[bot]"]
+                if actions_bot(c["user"])]
     if issue["state"] == "closed":
-        if not any(c["body"].startswith(f"<!-- faber-04:{n}:") for c in comments):
+        if not automated_close(api, n, comments):
             report(f"#{n} 已关闭但缺少自动验收记录，请人工核对")
             return False
     else:
         if not any(c["body"].startswith(marker) for c in comments):
             run = os.environ["GITHUB_RUN_ID"]
-            body = (f"{marker}\n#42 联合验收通过，负责人 @fengb3，标签事件 {approval_id}。"
+            body = (f"{marker}\n#42 联合验收通过，负责人 fengb3，标签事件 {approval_id}。"
                     f"{evidence} [运行记录](https://github.com/{REPO}/actions/runs/{run})")
             api.rest(f"issues/{n}/comments", {"body": body})
         current = api.rest(f"issues/{n}")
@@ -318,10 +352,14 @@ def accept(api, event):
                 "#42 已提前关闭，请人工核对")
     else:
         require(cards[PARENT][1] == WAIT, "#42 未待验收")
+    scope = approved_scope(api, approval_id, issues, cards, pulls, stamp)
     passed = set()
     for n in CHILDREN:
         if skip := reason(issues[n], cards[n][1], pulls[n], stamp):
             report(f"#{n} 跳过，{skip}")
+            continue
+        if n not in scope:
+            report(f"#{n} 不在原授权范围，请重新确认")
             continue
         # A retry may repair a partial write, but must not accept newly unblocked work.
         if any(e["event"] in ("reopened", "milestoned", "demilestoned")

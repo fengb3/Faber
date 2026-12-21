@@ -58,10 +58,12 @@ class Fake(d.GitHub):
         n = int(path.split("/")[1])
         if data:
             self.writes.append((n, data))
+            bot = {"id": 41898282, "login": "github-actions[bot]"}
             if path.endswith("/comments"):
-                self.comments[n].append(dict(data, user={"id": 41898282, "login": "github-actions[bot]"}))
+                self.comments[n].append(dict(data, user=bot, created_at="04", updated_at="04"))
             else:
                 self.issues[n].update(data)
+                self.events.setdefault(n, []).append({"event": "closed", "created_at": "05", "actor": bot})
         return self.issues[n]
 
 
@@ -92,6 +94,8 @@ class Acceptance(unittest.TestCase):
         a.issues[40]["issue_dependencies_summary"] = {"blocked_by": 0}
         self.run_accept()
         self.assertEqual("open", a.issues[35]["state"])
+        self.assertEqual("open", a.issues[40]["state"])
+        self.assertEqual("open", a.issues[38]["state"])
         a.events[42][0].update(id=2, created_at="05")
         a.event["issue"]["updated_at"] = "05"
         self.run_accept()
@@ -99,7 +103,23 @@ class Acceptance(unittest.TestCase):
         a.writes.clear()
         self.run_accept()
         self.assertEqual([], a.writes)
-        self.assertTrue(all(len(c) == 1 for c in a.comments.values()))
+        self.assertTrue(all(len(a.comments[n]) == 1 for n in d.CHILDREN))
+        self.assertEqual(3, len(a.comments[42]))
+
+    def test_old_receipt_does_not_authorize_manual_reclosure(self):
+        a = self.api
+        a.prs[36] = []
+        self.run_accept()
+        a.events[35].extend([{"event": "reopened", "created_at": "06"},
+                             {"event": "closed", "created_at": "07", "actor": {"id": 1}}])
+        a.prs[36] = [pr()]
+        a.events[42][0].update(id=2, created_at="08")
+        a.event["issue"]["updated_at"] = "08"
+        self.run_accept()
+        self.assertEqual("open", a.issues[42]["state"])
+        a.events[35][-1]["actor"] = a.comments[35][0]["user"]
+        self.run_accept()
+        self.assertEqual("open", a.issues[42]["state"])
 
     def test_interrupt_after_comment_or_close(self):
         a = self.api
