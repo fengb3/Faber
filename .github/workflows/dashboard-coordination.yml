@@ -1,0 +1,61 @@
+name: Dashboard coordination
+
+on:
+  pull_request_target:
+    branches: [0.4.x]
+    types: [opened, edited, reopened, converted_to_draft, ready_for_review, closed, synchronize]
+  issues:
+    types: [labeled]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: faber-dashboard-coordination
+  cancel-in-progress: false
+
+jobs:
+  reconcile:
+    if: >-
+      github.repository == 'fengb3/Faber' &&
+      github.event.repository.default_branch == 'main' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'pull_request_target' &&
+        github.event.pull_request.head.repo.id == github.event.repository.id))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - run: python3 -I scripts/dashboard_coordination.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FABER_PROJECT_TOKEN: ${{ secrets.FABER_PROJECT_TOKEN }}
+
+  accept:
+    if: >-
+      github.repository == 'fengb3/Faber' &&
+      github.event_name == 'issues' && github.event.repository.default_branch == 'main' &&
+      github.ref == 'refs/heads/main' && github.event.issue.number == 42 &&
+      github.event.label.name == 'acceptance:passed' && github.event.sender.id == 45181245
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - run: python3 -I scripts/dashboard_coordination.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FABER_PROJECT_TOKEN: ${{ secrets.FABER_PROJECT_TOKEN }}

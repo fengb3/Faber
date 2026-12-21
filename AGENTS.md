@@ -44,6 +44,12 @@ gh project item-edit --project-id "$projectId" --id "$itemId" --field-id "$field
 
 Rerun `item-list` after each change and verify the value by item ID. At handoff or completion, report the card and confirmed status. If access is missing or a step fails, report what remains unsynced and why without exposing credentials.
 
+## Dashboard 0.4.x coordination
+
+Follow [#42](https://github.com/fengb3/Faber/issues/42) and the [automation runbook](docs/dashboard-coordination.md). Reuse issues #35–#41 in patch order. Give each patch its own worktree, branch, implementation PR to `0.4.x` and independent review. Include exactly one standalone line such as `Refs #35` in the PR body. Avoid closing keywords. Keep the reference stable after merge.
+
+Check the workflow summary and actual card before manual updates. A series merge leaves the patch awaiting acceptance. Record redacted test evidence on #42 and flag affected issues with `acceptance:blocked`. Leave `acceptance:passed` to the owner after explicit verification. Never infer acceptance, merge to main or publish from a label, passing CI or a closed issue.
+
 ## Build, Test, and Run
 
 From the root, use the .NET 10 SDK selected by `global.json` (10.0.405 or later in the 10.0 line).
