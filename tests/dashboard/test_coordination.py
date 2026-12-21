@@ -1,4 +1,5 @@
 import copy
+import json
 import os
 from pathlib import Path
 import unittest
@@ -563,6 +564,34 @@ class Acceptance(unittest.TestCase):
 
 
 class Boundaries(unittest.TestCase):
+    def test_only_successful_same_repo_pr_signal_can_request_sync_on_main(self):
+        repo = {"id": 1475297083, "full_name": "fengb3/Faber", "default_branch": "main"}
+        run = {"event": "pull_request", "path": ".github/workflows/dashboard-pr.yml",
+               "conclusion": "success", "head_repository": repo, "pull_requests": []}
+        env = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_PATH": "event", "GH_TOKEN": "fake",
+               "FABER_PROJECT_TOKEN": "fake", "GITHUB_EVENT_NAME": "workflow_run",
+               "GITHUB_REF": "refs/heads/main"}
+
+        def deliver(**changes):
+            event = {"action": "completed", "repository": repo, "workflow_run": {**run, **changes}}
+            with patch.object(Path, "read_text", return_value=json.dumps(event)):
+                d.main()
+
+        with patch.dict(os.environ, env, clear=True), patch.object(d.sys, "argv", ["script"]), \
+                patch.object(d, "sync") as sync, patch.object(d, "accept") as accept:
+            for change in ({"event": "push"}, {"path": ".github/workflows/other.yml"},
+                           {"conclusion": "cancelled"}, {"head_repository": {"id": 1}},
+                           {"head_repository": None}):
+                self.assertRaises(RuntimeError, deliver, **change)
+            with patch.dict(os.environ, GITHUB_REF="refs/heads/0.4.x"):
+                self.assertRaises(RuntimeError, deliver)
+            sync.assert_not_called()
+            # GitHub can omit PR associations after closure. Re-read all PRs from GitHub.
+            deliver()
+            sync.assert_called_once()
+            self.assertEqual("sync", sync.call_args.args[0].mode)
+            accept.assert_not_called()
+
     def test_only_single_reference(self):
         self.assertEqual(35, d.reference(pr(body="说明\r\nRefs #35\r\n")))
         for body in ("#35", "Fixes #35", "Refs #42", "Refs #35 and #36", "Refs #35\nRefs #36"):
@@ -591,6 +620,14 @@ class Boundaries(unittest.TestCase):
 
     def test_workflow_boundary(self):
         workflow = Path(".github/workflows/dashboard-coordination.yml").read_text(encoding="utf-8")
+        self.assertNotIn("pull_request_target", workflow)
+        signal = Path(".github/workflows/dashboard-pr.yml").read_text(encoding="utf-8")
+        self.assertNotIn("secrets.", signal)
+        self.assertNotIn("uses:", signal)
+        self.assertIn("permissions: {}", signal)
+        self.assertIn("branches: [0.4.x]", signal)
+        self.assertIn("workflows: [Dashboard PR]", workflow)
+        self.assertNotIn("download-artifact", workflow)
         self.assertEqual(2, workflow.count("ref: refs/heads/main"))
         self.assertEqual(2, workflow.count("persist-credentials: false"))
         self.assertEqual(1, workflow.count("issues: write"))
