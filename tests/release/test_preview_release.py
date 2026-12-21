@@ -84,6 +84,11 @@ class PreviewTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Unexpected file"):
             preview.check_native_files(self.root, "win-x64")
 
+    def test_windows_preview_rejects_the_iis_hosting_module(self):
+        (self.root / "aspnetcorev2_inprocess.dll").touch()
+        with self.assertRaisesRegex(RuntimeError, "aspnetcorev2_inprocess.dll"):
+            preview.check_native_files(self.root, "win-x64")
+
     def test_macos_debug_bundle_is_rejected_before_upload(self):
         symbols = self.root / "faber.dSYM/Contents/Info.plist"
         symbols.parent.mkdir(parents=True)
