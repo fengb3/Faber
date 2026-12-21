@@ -432,8 +432,6 @@ def complete(api, issue, card, approval_id, evidence, event, stamp):
         comments = list(api.pages(f"issues/{n}/comments"))
         if not receipt_candidates(comments, n, approval_id, run):
             api.rest(f"issues/{n}/comments", {"body": receipt(n, approval_id, evidence, run)})
-            comments = list(api.pages(f"issues/{n}/comments"))
-        require(valid_receipt(comments, n, approval_id, evidence, run), f"#{n} 回执缺失、冲突或已改写")
         if n == PARENT:
             verify_children(api, event, approval_id, stamp)
         else:
@@ -445,10 +443,26 @@ def complete(api, issue, card, approval_id, evidence, event, stamp):
         if blocked(current):
             exclude(api, approval_id, n, "关闭前发现阻塞")
             return False
-        require(current["state"] == "open" and current["node_id"] == issue["node_id"]
-                and api.board({n: current})[n] == card, f"#{n} 验收期间发生变化")
+        require(current["state"] == "open" and current["node_id"] == issue["node_id"],
+                f"#{n} 验收期间发生变化")
         if n == PARENT:
+            require(api.board({n: current})[n] == card, "父卡状态变化")
             require(approval(api, event, current) == (approval_id, stamp), "父项授权已变化")
+            comments = api.pages(f"issues/{n}/comments")
+            require(valid_receipt(comments, n, approval_id, evidence, run), "父项回执缺失、冲突或已改写")
+        else:
+            # PR edits and new PRs do not appear in the child's issue event stream.
+            cards = api.board({n: current, PARENT: parent})
+            prs = api.pulls()[n]
+            skip = reason(current, cards[n][1], prs, stamp)
+            latest = evidence_for(prs)
+            if skip or cards[n] != card or cards[PARENT][1] != WAIT:
+                exclude(api, approval_id, n, skip or "关单前看板状态变化")
+                return False
+            comments = api.pages(f"issues/{n}/comments")
+            if latest != evidence or not valid_receipt(comments, n, approval_id, latest, run):
+                exclude(api, approval_id, n, "关单前合入 PR 依据变化或回执异常")
+                return False
         closed = api.rest(f"issues/{n}", {"state": "closed", "state_reason": "completed"})
         require(closed["state"] == "closed" and closed["state_reason"] == "completed",
                 f"#{n} 关闭失败")

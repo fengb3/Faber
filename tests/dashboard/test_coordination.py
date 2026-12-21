@@ -70,6 +70,21 @@ class Fake(d.GitHub):
         return self.issues[n]
 
 
+class PullSnapshotFake(Fake):
+    """Exercise the real PR filter with independent GraphQL responses."""
+    pulls = d.GitHub.pulls
+
+    def __init__(self):
+        super().__init__()
+        self.nodes = [pr(number=81 + n - 35, body=f"Refs #{n}") for n in d.CHILDREN]
+        self.nodes.append(pr(number=92))
+
+    def request(self, path, data=None):
+        assert path == "graphql" and data["query"] == d.PULLS
+        return {"repository": {"id": "R", "pullRequests": {
+            "nodes": copy.deepcopy(self.nodes), "pageInfo": {"hasNextPage": False}}}}
+
+
 @patch.dict(os.environ, GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="1")
 class Acceptance(unittest.TestCase):
     def setUp(self):
@@ -143,6 +158,64 @@ class Acceptance(unittest.TestCase):
         a.issues[35]["issue_dependencies_summary"]["blocked_by"] = 0
         self.run_accept()
         self.assertEqual("open", a.issues[35]["state"])
+
+    def test_changed_prs_after_receipt_permanently_exclude_child(self):
+        for mode in ("open", "edit", "remove", "retry_remove"):
+            with self.subTest(mode=mode):
+                os.environ.update(GITHUB_RUN_ATTEMPT="1", GITHUB_RUN_ID="123")
+                self.api = a = PullSnapshotFake()
+                original = copy.deepcopy(a.nodes)
+
+                def change():
+                    if mode == "open":
+                        a.nodes.append(pr("OPEN", number=93, mergedAt=None, mergedBy=None))
+                    elif mode == "edit":
+                        a.nodes[0].update(body="edit\nRefs #35", lastEditedAt="04", editor={"login": "fengb3"})
+                    else:
+                        a.nodes[-1].update(body="removed", lastEditedAt="04", editor={"login": "fengb3"})
+
+                if mode == "retry_remove":
+                    self.interrupt_after_receipt()
+                    change()
+                    self.run_or_stop()
+                else:
+                    self.during_comment(35, change)
+                if "remove" in mode:
+                    self.assertIsNone(d.reason(a.issues[35], d.WAIT, a.pulls()[35], "03"))
+                    self.assertEqual("已合入 #81。", d.evidence_for(a.pulls()[35]))
+                self.assertIn("#81、#92", a.comments[35][0]["body"])
+                self.assertEqual("open", a.issues[35]["state"])
+                self.assertIn(35, d.exclusions(a, 1))
+                a.nodes = original
+                os.environ["GITHUB_RUN_ATTEMPT"] = "3"
+                self.run_accept()
+                self.assertEqual("open", a.issues[35]["state"])
+                self.assertEqual(("35", d.WAIT), a.cards[35])
+                self.assertEqual("open", a.issues[42]["state"])
+                self.assertEqual(1, len([w for n, w in a.writes if n == 35]))
+                self.reauthorize()
+                self.run_accept()
+                self.assertEqual("closed", a.issues[42]["state"])
+
+    def test_unchanged_prs_can_reuse_receipt_and_repeat_without_writes(self):
+        self.api = a = PullSnapshotFake()
+        self.interrupt_after_receipt()
+        a.nodes.reverse()
+        self.run_accept()
+        self.assertEqual(1, len(a.comments[35]))
+        self.assertTrue(all(card[1] == d.DONE for card in a.cards.values()))
+        a.writes.clear()
+        self.run_accept()
+        self.assertEqual([], a.writes)
+
+    def test_parent_card_change_during_receipt_blocks_child(self):
+        a = self.api
+        self.during_comment(35, lambda: a.cards.update({42: ("42", d.DEV)}))
+        self.assertIn(35, d.exclusions(a, 1))
+        a.cards[42] = ("42", d.WAIT)
+        self.run_accept()
+        self.assertEqual("open", a.issues[35]["state"])
+        self.assertEqual(("35", d.WAIT), a.cards[35])
 
     def test_tampered_or_conflicting_receipt_never_authorizes_close(self):
         for mutation in ("edited", "truncated", "no_marker", "duplicate", "wrong_run", "wrong_actor", "wrong_pr"):
