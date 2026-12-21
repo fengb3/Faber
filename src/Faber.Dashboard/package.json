@@ -1,0 +1,17 @@
+{
+  "name": "faber-dashboard",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "test": "node --experimental-strip-types --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "lit": "3.3.3"
+  },
+  "devDependencies": {
+    "playwright": "1.60.0",
+    "typescript": "5.9.3",
+    "vite": "7.3.8"
+  }
+}

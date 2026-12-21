@@ -1,0 +1,78 @@
+:root {
+    --ink: #152e30;
+    --muted: #51686b;
+    --accent: #007964;
+    --track: #b3d8d1;
+    --line: #dce7e6;
+    font: 16px/1.6 system-ui, "Microsoft YaHei", sans-serif;
+    color: var(--ink);
+    background: #f4f7f7;
+}
+* { box-sizing: border-box }
+body { margin: 0; min-height: 100vh; min-height: 100svh; display: flex; flex-direction: column }
+header, small { display: flex; align-items: center }
+header {
+    background: white;
+    border-bottom: 1px solid var(--line);
+    padding: 16px max(5%, (100% - 1140px) / 2);
+}
+header svg { color: var(--accent) }
+header strong { font-size: 1.45rem; letter-spacing: -.04em; margin: 0 18px 0 9px }
+header span { font-size: .94rem; border-left: 1px solid var(--line); padding-left: 18px }
+header small { gap: 6px; color: var(--accent); margin-left: auto }
+main { flex: 1; display: grid; place-items: center; padding: 2rem 5% }
+faber-dashboard { width: min(100%, 932px); min-width: 0 }
+.panel {
+    display: grid;
+    grid-template-columns: 46% minmax(0, 1fr);
+    background: white;
+    border: 1px solid var(--line);
+    border-radius: 22px;
+    overflow: hidden;
+    box-shadow: 0 18px 54px -24px #124f4930;
+}
+.canvas {
+    background: radial-gradient(#216b611f .9px, transparent 1px) center / 18px 18px, #e3f3ef;
+    display: grid;
+    place-items: center;
+    padding: 34px 0;
+}
+.printer { width: 80%; max-width: 332px }
+form, article { min-width: 0; padding: clamp(28px, 5vw, 56px); align-self: center }
+h1 { font-size: clamp(1.6rem, 4vw, 2rem); margin: 0; line-height: 1.35; overflow-wrap: anywhere }
+p { margin: 12px 0 18px; color: var(--muted); font-size: .95rem }
+code {
+    display: block;
+    background: #edf3f3;
+    padding: .9em 1em;
+    border-radius: 9px;
+    user-select: all;
+    font: .87rem/1.6 Consolas, monospace;
+    overflow-wrap: anywhere;
+}
+label { display: block; margin: 1.65rem 0 .5rem; font-size: .93rem; font-weight: 600 }
+input, button { font: inherit; width: 100%; border-radius: 10px; padding: 13px 16px }
+input { border: 1px solid #afc3c3; color: inherit }
+:focus-visible { outline: 3px solid #11a894; outline-offset: 3px }
+[role=alert] { color: #af331d; margin-bottom: 0 }
+[role=status], footer { text-align: center }
+button { border: 0; background: var(--accent); color: white; font-weight: 600; margin-top: 20px; cursor: pointer }
+button span { margin-left: 8px }
+button:hover { background: #005c4e }
+button:disabled { opacity: .65; cursor: wait }
+form small, footer { margin-top: 16px; color: var(--muted); font-size: .81rem }
+footer { padding-bottom: 20px }
+a { color: inherit; margin-left: .5rem; text-underline-offset: 3px }
+.badge { color: var(--accent); text-transform: uppercase; letter-spacing: .1em; font-size: .84rem; font-weight: 600 }
+.detail h1 { margin: .5rem 0 1.7rem }
+@media (max-width: 760px) {
+    header { padding-block: 12px }
+    main { padding: 20px 4%; grid-template-columns: minmax(0, 1fr) }
+    .panel { grid-template-columns: minmax(0, 1fr); border-radius: 16px }
+    .canvas { padding: 12px 0 }
+    .printer { width: min(45%, 188px) }
+    faber-progress { max-width: 212px }
+    form, article { padding: 24px 6% }
+    code { font-size: .8rem }
+    .detail h1 { margin-bottom: 1rem }
+}

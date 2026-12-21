@@ -127,7 +127,9 @@ internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession sessio
         if (!events) context.Response.Headers.Connection = "close";
         try
         {
-            if (HttpMethods.IsPost(request.Method) && request.Path.Value == "/api/v1/pair")
+            if (Dashboard.Find(request) is { } asset)
+                await asset.WriteAsync(context);
+            else if (HttpMethods.IsPost(request.Method) && request.Path.Value == "/api/v1/pair")
                 await PairAsync(context);
             else if (events)
                 await new EventSocket(hub, grants).RunAsync(context, stopping);

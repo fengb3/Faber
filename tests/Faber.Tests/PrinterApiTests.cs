@@ -44,6 +44,45 @@ public sealed class PrinterApiTests : IAsyncLifetime
     }
 
     [Theory]
+    [InlineData("/", "text/html")]
+    [InlineData("/dashboard.js", "text/javascript")]
+    [InlineData("/dashboard.css", "text/css")]
+    [InlineData("/SOURCE.md", "text/plain")]
+    public async Task Dashboard_assets_are_embedded_and_public(string path, string mediaType)
+    {
+        foreach (string method in new[] { HttpMethods.Get, HttpMethods.Head })
+        {
+            var context = new DefaultHttpContext();
+            context.Request.Method = method;
+            context.Request.Path = path;
+            using var body = new MemoryStream();
+            context.Response.Body = body;
+            await api.HandleAsync(context);
+            Assert.Equal(200, context.Response.StatusCode);
+            Assert.Equal(mediaType + "; charset=utf-8", context.Response.ContentType);
+            Assert.Equal("no-store", context.Response.Headers.CacheControl);
+            Assert.Contains("script-src 'self'", context.Response.Headers.ContentSecurityPolicy.ToString(), StringComparison.Ordinal);
+            Assert.True(context.Response.ContentLength > 0);
+            Assert.Equal(method == HttpMethods.Head ? 0 : context.Response.ContentLength, body.Length);
+        }
+    }
+
+    [Theory]
+    [InlineData("/api/v1/printers")]
+    [InlineData("/api/v1/topics")]
+    [InlineData("/clients.json")]
+    [InlineData("/dashboard.js.map")]
+    [InlineData("/dist/index.html")]
+    public async Task Dashboard_does_not_expose_api_or_arbitrary_files(string path)
+    {
+        var context = new DefaultHttpContext();
+        context.Request.Method = HttpMethods.Get;
+        context.Request.Path = path;
+        await api.HandleAsync(context);
+        Assert.Equal(401, context.Response.StatusCode);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Only_explicit_cli_queries_can_fall_back_to_environment(bool mandatory)
