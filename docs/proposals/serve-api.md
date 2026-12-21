@@ -16,7 +16,7 @@ faber serve --foreground                         # 前台运行，同一默认�
 faber serve --host 192.168.1.10 --port 8787       # 显式监听运行 Faber 的电脑的局域网地址
 ```
 
-0.3.0 默认使用 `http://127.0.0.1:8787/api/v1`。0.3.1 WebSocket 使用同一主机和端口上的 `/api/v1/events`。明文 HTTP/WS 会在链路上传送授权令牌，适用范围为本机和受信局域网。[0.4.x Dashboard](../versions/0.4.x-dashboard.md#v040) 计划作为独立前端开发，构建后由同一服务在 `/` 托管，与手机、桌面客户端共用此接口。公网部署留待后续版本。
+0.3.0 默认使用 `http://127.0.0.1:8787/api/v1`。0.3.1 WebSocket 使用同一主机和端口上的 `/api/v1/events`。明文 HTTP/WS 会在链路上传送授权令牌，适用范围为本机和受信局域网。[0.4.x Dashboard](../versions/0.4.x-dashboard.md#v040) 从 0.4.0 开发版起由同一服务在 `/` 托管，与手机、桌面客户端共用此接口。公网部署留待后续版本。
 
 1. 首次配对时，操作者在运行服务的电脑上执行 `faber serve pair --client-name "工作台手机"`。本机 JSON 输出中的 `code` 为随机一次性配对码，`expiresAt` 为 UTC 到期时间。有效期为 5 分钟，服务退出后失效。每个客户端独立配对。
 2. 客户端向 `POST /api/v1/pair` 发送配对码。即使同时提交同一个码，也只有一次兑换成功。下例依次为请求体和成功响应体，示例值均为占位符。`clientId` 标识此次授权，`accessToken` 可跨服务重启使用。

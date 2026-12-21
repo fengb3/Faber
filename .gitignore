@@ -4,3 +4,5 @@ artifacts/
 TestResults/
 .vs/
 *.user
+src/Faber.Dashboard/node_modules/
+src/Faber.Dashboard/dist/

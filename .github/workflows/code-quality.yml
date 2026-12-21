@@ -2,7 +2,7 @@ name: Code quality
 
 on:
   pull_request:
-    branches: [main, 0.3.x]
+    branches: [main, 0.3.x, 0.4.x]
 
 permissions:
   contents: read
@@ -21,5 +21,14 @@ jobs:
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: '10.0.x'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
       - name: Build solution and run analyzers
         run: dotnet build Faber.slnx -c Release -warnaserror -p:FaberBuildPlugins=false
+      - name: Test Dashboard subscriptions
+        working-directory: src/Faber.Dashboard
+        run: npm test
+      - name: Test Dashboard hosting
+        run: dotnet test tests/Faber.Tests -c Release --no-build --filter FullyQualifiedName~Dashboard

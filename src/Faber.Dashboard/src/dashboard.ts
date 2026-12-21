@@ -1,0 +1,149 @@
+import { html, render } from 'lit';
+import { FaberClient, pair, Unauthorized } from './client';
+import type { Feed } from './readings';
+import './readings';
+import { printer } from './printer';
+
+const storageKey = 'faber.accessToken';
+const root = document.querySelector<HTMLElement>('faber-dashboard')!;
+let token = savedToken();
+let client: FaberClient | undefined;
+let request: AbortController | undefined;
+let retry: number | undefined;
+
+function savedToken() {
+    try {
+        return localStorage.getItem(storageKey);
+    } catch {
+        return null;
+    }
+}
+
+function remember(value: string | null) {
+    try {
+        if (value) localStorage.setItem(storageKey, value);
+        else if (savedToken() === token) localStorage.removeItem(storageKey);
+    } catch {
+        // With browser storage disabled the grant is limited to this tab's lifetime.
+    }
+    token = value;
+}
+
+function stop() {
+    window.clearTimeout(retry);
+    request?.abort();
+    request = undefined;
+    client?.close();
+    client = undefined;
+    render(null, root);
+}
+
+function pairing(message = '') {
+    render(html`
+        <section class="panel">
+            <div class="canvas">${printer}</div>
+            <form @submit=${submit} autocomplete="off">
+                <h1>配对浏览器</h1>
+                <p>在运行 Faber 的电脑上执行以下命令，获取五分钟内有效的一次性配对码。</p>
+                <code>faber serve pair --client-name web</code>
+                <label for="code">配对码</label>
+                <input id="code" type="password" autocomplete="off" placeholder="输入 16 位配对码"
+                    required pattern="[0-9a-fA-F]{16}" maxlength="16" autocapitalize="off" spellcheck="false">
+                ${message ? html`<p role="alert">${message}</p>` : null}
+                <button>配对并查看 <span aria-hidden="true">→</span></button>
+                <small>此浏览器将保存授权。仅在可信设备和网络上配对。</small>
+            </form>
+        </section>`, root);
+}
+
+async function submit(event: SubmitEvent) {
+    event.preventDefault();
+    if (request) return;
+    const form = event.currentTarget as HTMLFormElement;
+    const input = form.querySelector('input')!;
+    const button = form.querySelector('button')!;
+    button.disabled = true;
+    const pending = request = new AbortController();
+    const code = input.value.toUpperCase();
+    input.value = '';
+    try {
+        const grant = await pair(code, pending.signal);
+        if (pending.signal.aborted) return;
+        remember(grant);
+        start();
+    } catch (error) {
+        if (pending.signal.aborted) return;
+        button.disabled = false;
+        request = undefined;
+        pairing(error instanceof Unauthorized ? '配对码无效或已过期，请重新获取。'
+            : error instanceof RangeError ? '尝试次数过多，请稍后再试。' : '无法连接服务，请检查网络后重试。');
+        input.focus();
+    }
+}
+
+function notice(title: string, content: unknown) {
+    render(html`<section class="panel">
+        <div class="canvas">${printer}</div>
+        <article><h1>${title}</h1>${content}<button @click=${() => start()}>重新加载</button></article>
+    </section>`, root);
+}
+
+function disconnected(current: FaberClient, delay: number) {
+    if (current !== client) return;
+    stop();
+    notice('服务连接中断', html`<p>正在尝试重新连接，请检查网络和 Faber 服务。</p>`);
+    retry = window.setTimeout(() => start(Math.min(delay * 2, 15000)), delay);
+}
+
+async function start(delay = 500) {
+    stop();
+    if (!token) return pairing();
+    const current = client = new FaberClient(token);
+    render(html`<p role="status">正在连接 Faber…</p>`, root);
+    try {
+        const [device] = await current.printers();
+        const supported = device ? await current.topics(device.id) : [];
+        const topics = ['printer.progress', 'printer.connection'].filter(t => supported.includes(t));
+        if (current !== client) return;
+        current.connect(() => {
+            if (!device) {
+                notice('尚未登记打印机', html`<p>在运行服务的电脑上查看登记命令，完成登记后重新加载。</p>
+                    <code>faber printer register --help</code>`);
+                return;
+            }
+            const feed: Feed = { client: current, printerId: device.id, topics };
+            render(html`<section class="panel detail">
+                <div class="canvas"><faber-progress .feed=${feed}></faber-progress></div>
+                <article>
+                    <div class="badge">${device.driver} · ${device.via}</div>
+                    <h1>${device.name}</h1>
+                    <faber-readings .feed=${feed}></faber-readings>
+                </article>
+            </section>`, root);
+        }, () => disconnected(current, delay));
+    } catch (error) {
+        if (current !== client) return;
+        if (error instanceof Unauthorized) {
+            stop();
+            remember(null);
+            pairing('授权已失效，请重新配对。');
+        } else {
+            disconnected(current, delay);
+        }
+    }
+}
+
+window.addEventListener('pagehide', stop);
+window.addEventListener('pageshow', event => {
+    if (event.persisted) {
+        token = savedToken();
+        start();
+    }
+});
+window.addEventListener('storage', event => {
+    if (event.key === storageKey || event.key === null) {
+        token = savedToken();
+        start();
+    }
+});
+start();

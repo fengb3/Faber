@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Faber · 打印监看</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="/src/dashboard.css">
+    <script type="module" src="/src/dashboard.ts"></script>
+</head>
+<body>
+    <header>
+        <svg width="34" height="34" fill="none" viewBox="0 0 34 34" aria-hidden="true">
+            <path fill="currentColor" d="M1 10 17 2l16 8-16 8z"/>
+            <path stroke="currentColor" stroke-width="4" d="m2 16 15 7.5L32 16M2 23l15 7.5L32 23"/>
+        </svg>
+        <strong>Faber</strong><span>打印监看</span>
+        <small>
+            <svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 20 20" aria-hidden="true">
+                <path d="M1 10Q10-3 19 10 10 23 1 10Z"/><circle cx="10" cy="10" r="3"/>
+            </svg>只读
+        </small>
+    </header>
+    <main>
+        <faber-dashboard></faber-dashboard>
+        <noscript>请启用 JavaScript 后重新打开页面。</noscript>
+    </main>
+    <footer>Faber · AGPL-3.0-only <a href="/SOURCE.md">获取对应源码</a></footer>
+</body>
+</html>
