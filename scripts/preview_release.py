@@ -16,8 +16,8 @@ from scripts import publish_bundle as native
 from scripts import rehearse_release as local
 
 
-VERSION = "0.2.0-rc.1"
-PY_VERSION = "0.2.0rc1"
+VERSION = "0.3.6-rc.1"
+PY_VERSION = "0.3.6rc1"
 COMMON_RID = "linux-x64"
 MAIN = "@fengb3/faber"
 LAUNCHER = """#!/usr/bin/env node

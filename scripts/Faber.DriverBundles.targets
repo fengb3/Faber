@@ -21,6 +21,16 @@
     <_FaberDriverInput Include="$(_FaberRoot)Directory.Build.props;$(_FaberRoot).editorconfig" />
   </ItemGroup>
 
+  <!-- The standalone CLI uses Kestrel. Exclude the Windows IIS hosting module
+       before the native archive and the RID tool package take their payload. -->
+  <Target Name="FaberExcludeIisModule" AfterTargets="ComputeFilesToPublish"
+          Condition="'$(PublishAot)' == 'true' and '$(_FaberRid)' == 'win-x64'">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+                             Condition="'%(ResolvedFileToPublish.RelativePath)' == 'aspnetcorev2_inprocess.dll'" />
+    </ItemGroup>
+  </Target>
+
   <!-- Use the runtime pack selected for this SDK and RID. The three Microsoft.Extensions
        packages used by SuperCli ship identical notices alongside their lib/<tfm> trees. -->
   <Target Name="FaberIncludeRuntimeNotices" AfterTargets="ComputeFilesToPublish"

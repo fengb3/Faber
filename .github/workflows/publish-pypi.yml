@@ -6,7 +6,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: faber-pypi-0.2.0rc1
+  group: faber-pypi-0.3.6rc1
   cancel-in-progress: false
 
 jobs:

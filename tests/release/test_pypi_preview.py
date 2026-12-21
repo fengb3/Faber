@@ -2,9 +2,11 @@
 
 from copy import deepcopy
 import hashlib
+import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 from zipfile import ZipFile
 
 from scripts import pypi_preview as publish
@@ -43,19 +45,29 @@ class PublisherTests(unittest.TestCase):
     def test_only_the_reviewed_three_wheels_are_eligible(self):
         hashes = {name: "a" * 64 for name in publish.WHEELS}
         publish.require_wheels(hashes)
-        for invalid in ({}, {**hashes, "../other.whl": "b" * 64},
+        previous = {name.replace("0.3.6rc1", "0.2.0rc1"): h for name, h in hashes.items()}
+        for invalid in ({}, previous, {**hashes, "../other.whl": "b" * 64},
                         {**hashes, next(iter(hashes)): "invalid"}):
             with self.assertRaisesRegex(ValueError, "wheel"):
                 publish.require_wheels(invalid)
 
+    def test_unreviewed_preview_stops_before_any_download(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(publish.subprocess, "check_output") as api:
+            pin = Path(tmp) / "pin.json"
+            pin.write_text(json.dumps({"artifact": None, "sha256": None, "wheels": {}}))
+            with patch.object(publish, "PIN", pin), self.assertRaisesRegex(SystemExit, "disabled"):
+                publish.prepare()
+            api.assert_not_called()
+
     def test_wrong_artifact_cannot_be_selected(self):
         pin = {**self.pin, "artifact": 456, "sha256": "a" * 64}
         source = {"id": 123, "head_sha": pin["revision"], "repository_id": 1475297083}
-        artifact = {"id": 456, "name": "faber-0.2.0-rc.1", "expired": False,
+        artifact = {"id": 456, "name": "faber-0.3.6-rc.1", "expired": False,
                     "digest": "sha256:" + pin["sha256"], "workflow_run": source}
         publish.require_artifact(pin, artifact)
         for change in ({"expired": True}, {"id": 111}, {"digest": "sha256:" + "b" * 64},
-                       {"workflow_run": {**source, "id": 22}}, {"name": "win-x64"}):
+                       {"workflow_run": {**source, "id": 22}}, {"name": "win-x64"},
+                       {"name": "faber-0.2.0-rc.1"}):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, "artifact"):
                 publish.require_artifact(pin, {**artifact, **change})
 

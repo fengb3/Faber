@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       preview:
-        description: Build and test unsigned 0.2.0-rc.1 files locally on runners
+        description: Build and test unsigned 0.3.6-rc.1 files locally on runners
         type: boolean
         default: false
       deliver:
@@ -93,7 +93,7 @@ jobs:
       - id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: faber-0.2.0-rc.1
+          name: faber-0.3.6-rc.1
           path: artifacts/combined/
           if-no-files-found: error
           compression-level: 0

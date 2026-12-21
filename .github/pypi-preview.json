@@ -1,11 +1,7 @@
 {
-  "run": 49561508877,
-  "revision": "2e3ed5c7dfce89fac8055496129bdea394023bb1",
-  "artifact": 16893436017,
-  "sha256": "5cd82a9c963cff9069219c2688866afdca7399f833de08769e5f59b4a6655a5e",
-  "wheels": {
-    "faber_cli-0.2.0rc1-py3-none-macosx_15_0_arm64.whl": "194576a042bdee157881aea765c792eb9ea502c04c34f583214de127e8f7648e",
-    "faber_cli-0.2.0rc1-py3-none-manylinux_2_34_x86_64.whl": "d7f8a4395f04570a8b34c95fd55f05692329072233599f204e8ada2857a6e0b8",
-    "faber_cli-0.2.0rc1-py3-none-win_amd64.whl": "e980587ef92039c4a9e3500549c2d834bc0985935554fd5a5014ba86e7a7e7bb"
-  }
+  "run": null,
+  "revision": null,
+  "artifact": null,
+  "sha256": null,
+  "wheels": {}
 }
