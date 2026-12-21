@@ -67,7 +67,7 @@ class Fake(d.GitHub):
         return self.issues[n]
 
 
-@patch.dict(os.environ, GITHUB_RUN_ID="123")
+@patch.dict(os.environ, GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="1")
 class Acceptance(unittest.TestCase):
     def setUp(self):
         self.api = Fake()
@@ -76,6 +76,17 @@ class Acceptance(unittest.TestCase):
 
     def run_accept(self):
         d.accept(self.api, self.api.event)
+
+    def test_retry_requires_unmodified_scope(self):
+        with patch.dict(os.environ, GITHUB_RUN_ATTEMPT="2"):
+            self.assertRaisesRegex(RuntimeError, "缺少授权范围", self.run_accept)
+        self.assertEqual([], self.api.writes)
+        self.api.prs[35] = []
+        self.run_accept()
+        self.api.comments[42][0]["updated_at"] = "07"
+        self.api.writes.clear()
+        self.assertRaisesRegex(RuntimeError, "已修改", self.run_accept)
+        self.assertEqual([], self.api.writes)
 
     def test_partial_retry_then_repeat(self):
         a = self.api
