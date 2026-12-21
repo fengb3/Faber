@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { FaberClient } from '../src/client.ts';
+import { Feed } from '../src/feed.ts';
 
 function connect(t) {
     const sent = [];
@@ -32,7 +33,65 @@ function connect(t) {
     return { client, socket, events, sent };
 }
 
-const topics = ['printer.progress', 'printer.connection'];
+const topics = ['printer.progress', 'printer.connection', 'printer.job'];
+
+const online = { state: 'online' };
+const previous = {
+    connection: online, progress: { percent: 100 },
+    job: { jobId: 'a', jobName: 'repeat', phase: 'ended', result: 'completed', skippedObjectIds: [4] },
+};
+
+test('service loss preserves only the display, including on remount, until the new snapshot', t => {
+    const first = connect(t);
+    const feed = new Feed(first.client, 'desk', topics);
+    const values = [];
+    const release = feed.watch(display => values.push(display));
+    const frame = { type: 'snapshot', subId: first.sent[0].subId, printerId: 'desk' };
+    first.socket.receive({ ...frame, data: previous });
+    first.socket.onclose();
+    const second = connect(t);
+    feed.reconnect(second.client);
+    second.socket.receive({ ...frame, type: 'update', data: { progress: { percent: 42 } } });
+    assert.deepEqual(values.at(-1), { loss: 'service', sample: previous });
+    const replay = [];
+    const releaseOther = feed.watch(display => replay.push(display));
+    assert.equal(replay[0], values.at(-1));
+    assert.equal(second.sent.length, 1);
+    const next = { connection: online, job: { jobId: 'b', jobName: 'repeat', phase: 'running' } };
+    second.socket.receive({ ...frame, data: next });
+    assert.deepEqual(values.at(-1), { connection: 'online', sample: next });
+    assert.equal(replay.at(-1), values.at(-1));
+    release();
+    releaseOther();
+    assert.equal(second.sent[1].op, 'unsubscribe');
+    feed.watch(display => assert.deepEqual(display, {}));
+});
+
+test('printer loss retains the last sample across retries, never across removal or configuration changes', t => {
+    const { client, socket, sent } = connect(t);
+    const feed = new Feed(client, 'desk', topics);
+    let current;
+    feed.watch(value => current = value);
+    const send = (type, data) => socket.receive({ type, data, subId: sent[0].subId, printerId: 'desk' });
+    send('snapshot', previous);
+    for (const state of ['reconnecting', 'offline', 'error']) {
+        send('update', { connection: { state }, job: null, progress: null });
+        assert.deepEqual(current, { loss: 'printer', connection: state, sample: previous });
+    }
+    send('update', { connection: online, progress: { percent: 1 } });
+    assert.equal(current.loss, 'printer');
+    const idle = { connection: online, job: { phase: 'idle' }, progress: null };
+    send('snapshot', idle);
+    assert.deepEqual(current, { connection: 'online', sample: idle });
+    send('update', { connection: { state: 'unknown' }, job: null });
+    assert.equal(current.sample.job, null);
+    send('snapshot', previous);
+    send('update', { job: null, progress: null });
+    assert.deepEqual(current.sample, { connection: online, job: null, progress: null });
+    send('snapshot', previous);
+    send('snapshot', {});
+    assert.deepEqual(current.sample, {});
+});
 
 test('one subscription, late replay, independent release and fresh subId after teardown', t => {
     const { client, socket, sent } = connect(t);

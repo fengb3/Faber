@@ -1,6 +1,6 @@
 import { html, render } from 'lit';
 import { FaberClient, pair, Unauthorized } from './client';
-import type { Feed } from './readings';
+import { Feed } from './feed';
 import './readings';
 import { printer } from './printer';
 
@@ -8,6 +8,7 @@ const storageKey = 'faber.accessToken';
 const root = document.querySelector<HTMLElement>('faber-dashboard')!;
 let token = savedToken();
 let client: FaberClient | undefined;
+let feed: Feed | undefined;
 let request: AbortController | undefined;
 let retry: number | undefined;
 
@@ -29,13 +30,17 @@ function remember(value: string | null) {
     token = value;
 }
 
-function stop() {
+function stop(preserve = false) {
     window.clearTimeout(retry);
+    retry = undefined;
     request?.abort();
     request = undefined;
     client?.close();
     client = undefined;
-    render(null, root);
+    if (!preserve) {
+        feed = undefined;
+        render(null, root);
+    }
 }
 
 function pairing(message = '') {
@@ -90,28 +95,34 @@ function notice(title: string, content: unknown) {
 
 function disconnected(current: FaberClient, delay: number) {
     if (current !== client) return;
-    stop();
-    notice('服务连接中断', html`<p>正在尝试重新连接，请检查网络和 Faber 服务。</p>`);
+    stop(!!feed?.topics.length);
+    if (!feed) notice('服务连接中断', html`<p>正在尝试重新连接，请检查网络和 Faber 服务。</p>`);
     retry = window.setTimeout(() => start(Math.min(delay * 2, 15000)), delay);
 }
 
-async function start(delay = 500) {
-    stop();
+async function start(retryDelay?: number) {
+    stop(retryDelay !== undefined);
+    const delay = retryDelay ?? 500;
     if (!token) return pairing();
     const current = client = new FaberClient(token);
-    render(html`<p role="status">正在连接 Faber…</p>`, root);
+    if (!feed) render(html`<p role="status">正在连接 Faber…</p>`, root);
     try {
         const [device] = await current.printers();
         const supported = device ? await current.topics(device.id) : [];
-        const topics = ['printer.progress', 'printer.connection'].filter(t => supported.includes(t));
+        const topics = ['printer.progress', 'printer.connection', 'printer.job'].filter(t => supported.includes(t));
         if (current !== client) return;
         current.connect(() => {
             if (!device) {
+                feed = undefined;
                 notice('尚未登记打印机', html`<p>在运行服务的电脑上查看登记命令，完成登记后重新加载。</p>
                     <code>faber printer register --help</code>`);
                 return;
             }
-            const feed: Feed = { client: current, printerId: device.id, topics };
+            if (feed?.printerId === device.id && feed.topics.join() === topics.join()) {
+                feed.reconnect(current);
+            } else {
+                feed = new Feed(current, device.id, topics);
+            }
             render(html`<section class="panel detail">
                 <div class="canvas"><faber-progress .feed=${feed}></faber-progress></div>
                 <article>
@@ -133,7 +144,13 @@ async function start(delay = 500) {
     }
 }
 
-window.addEventListener('pagehide', stop);
+window.addEventListener('offline', () => {
+    if (client) disconnected(client, 500);
+});
+window.addEventListener('online', () => {
+    if (retry !== undefined) start(500);
+});
+window.addEventListener('pagehide', () => stop());
 window.addEventListener('pageshow', event => {
     if (event.persisted) {
         token = savedToken();

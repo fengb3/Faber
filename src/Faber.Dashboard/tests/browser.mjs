@@ -1,6 +1,7 @@
 // Exercise the real CLI, HTTP routes, WebSocket and Moonraker plugin in an isolated home.
 import { strict as assert } from 'node:assert';
 import { execFileSync } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -17,9 +18,12 @@ function run(...args) {
 }
 
 let progress = 0;
+let available = true;
 const printer = createServer((_, res) => {
+    if (!available) return res.destroy();
     res.end(JSON.stringify({ result: { status: {
-        print_stats: { state: 'printing' }, display_status: { progress },
+        print_stats: { state: 'printing', filename: 'Demo.gcode', info: { current_layer: 0, total_layer: 180 } },
+        display_status: { progress },
     } } }));
 });
 
@@ -36,19 +40,24 @@ async function exercise(browser, origin) {
     page.on('console', message => {
         if (/Content Security Policy/i.test(message.text())) failures.push('CSP');
     });
-    await page.route('**/*', route => {
+    const localOnly = route => {
         if (new URL(route.request().url()).origin === origin) return route.continue();
         failures.push('external request');
         return route.abort();
-    });
+    };
+    await page.route('**/*', localOnly);
     let activeSocket;
     page.on('websocket', socket => {
         activeSocket = socket;
         assert.equal(socket.url(), origin.replace('http:', 'ws:') + '/api/v1/events');
-        socket.on('framesent', frame => commands.push(JSON.parse(frame.payload).op));
+        socket.on('framesent', frame => {
+            const { op, topics } = JSON.parse(frame.payload);
+            if (op === 'subscribe') assert.deepEqual(topics, ['printer.connection', 'printer.job', 'printer.progress']);
+            commands.push(op);
+        });
         socket.on('framereceived', frame => {
             const { type, data } = JSON.parse(frame.payload);
-            frames.push({ type, state: data?.connection?.state });
+            frames.push({ type, state: data?.connection?.state, percent: data?.progress?.percent });
         });
     });
     const capture = async name => {
@@ -61,9 +70,10 @@ async function exercise(browser, origin) {
         await page.locator('#code').fill(code);
         await page.getByRole('button').click();
     };
-    const revoke = async () => {
+    const revoke = async (offline = false) => {
         const [{ clientId }] = run('serve', 'clients');
         run('serve', 'revoke', '--client-id', clientId);
+        if (offline) await page.context().setOffline(false);
         await page.getByText('授权已失效', { exact: false }).waitFor();
         assert.equal(await page.locator('faber-readings, faber-progress').count(), 0);
         assert.equal(await page.evaluate(() => localStorage.length), 0);
@@ -90,6 +100,8 @@ async function exercise(browser, origin) {
     const list = page.locator('faber-readings');
     await dial.getByText('0%', { exact: true }).waitFor();
     await list.getByText('0%', { exact: true }).waitFor();
+    await list.getByText('Demo.gcode').waitFor();
+    await list.getByText('0 / 180').waitFor();
     assert.ok(frames.some(frame => frame.type === 'snapshot'));
     progress = 0.68;
     await dial.getByText('68%').waitFor();
@@ -114,6 +126,37 @@ async function exercise(browser, origin) {
     assert.ok(commands.includes('unsubscribe'));
     await page.reload();
     await list.getByText('79%').waitFor();
+    await page.setViewportSize({ width: 375, height: 812 });
+    progress = 0.30;
+    await dial.getByText('30%').waitFor();
+    // A second browser stays online so we know the service has sampled 65% before reconnect.
+    const witness = await browser.newPage({ storageState: await page.context().storageState() });
+    await witness.route('**/*', localOnly);
+    await witness.goto(origin);
+    await witness.locator('faber-progress').getByText('30%').waitFor();
+    await page.context().setOffline(true);
+    await list.getByText(/服务连接中断.*已失效/).waitFor();
+    await dial.getByText('读数已失效').waitFor();
+    await capture('mobile-stale');
+    progress = 0.65;
+    await witness.locator('faber-progress').getByText('65%').waitFor();
+    await witness.close();
+    await list.getByText('30%').waitFor();
+    assert.equal(await page.evaluate(() => localStorage.length), 1);
+    frames.length = 0;
+    await page.context().setOffline(false);
+    await dial.getByText('65%').waitFor();
+    await list.getByText('65%').waitFor();
+    assert.equal(frames.find(frame => frame.type === 'snapshot')?.percent, 65);
+    assert.equal(await list.getByRole('status').count(), 0);
+    available = false;
+    await list.getByText(/打印机连接中断.*已失效/).waitFor();
+    await dial.getByText('65%').waitFor();
+    progress = 0.88;
+    available = true;
+    await list.getByText('88%').waitFor();
+    assert.ok(frames.some(frame => frame.type === 'snapshot' && frame.percent === 88));
+    assert.equal(await list.getByRole('status').count(), 0);
     await revoke();
     // No device ID or credential. The service can report this before any LAN I/O.
     run('printer', 'remove', '--printerName', 'Demo');
@@ -122,8 +165,93 @@ async function exercise(browser, origin) {
     await list.getByText('未配置', { exact: true }).waitFor();
     assert.ok(frames.some(frame => frame.type === 'snapshot' && frame.state === 'unconfigured'));
     await revoke();
+    run('printer', 'remove', '--printerName', 'Incomplete');
+    run('printer', 'register', 'moonraker', '--printerName', 'Demo', '--host', '127.0.0.1:' + printer.address().port);
+    await pair();
+    await list.getByText('88%').waitFor();
+    await replayJobs(page, capture);
+    await page.context().setOffline(true);
+    await list.getByText(/服务连接中断.*已失效/).waitFor();
+    await revoke(true);
     assert.deepEqual(failures, []);
     console.log(browser.version(), 'desktop and mobile viewport checks passed');
+}
+
+// Replay job evidence unavailable from Moonraker. HTTP auth and device discovery remain real.
+async function replayJobs(page, capture) {
+    const list = page.locator('faber-readings');
+    const dial = page.locator('faber-progress');
+    const see = text => list.getByText(text, { exact: true }).waitFor();
+    const absent = async text => assert.equal(await list.getByText(text, { exact: true }).count(), 0);
+    const online = { state: 'online' };
+    const observedAt = '2026-12-16T01:05:00Z';
+    const job = { observedAt, jobId: 'first', deviceTaskId: '12', jobName: 'Bracket',
+        plate: 1, skippedObjectIds: [0, 3], phase: 'running', result: null };
+    const progress = { observedAt, percent: 100, remainingMinutes: 0, layer: 52, totalLayers: 52 };
+    const events = new EventEmitter();
+    let socket, send;
+    await page.routeWebSocket('**/api/v1/events', route => {
+        route.onMessage(message => {
+            const { op, requestId, subId, printerIds, topics } = JSON.parse(message);
+            if (op === 'auth') route.send(JSON.stringify({ type: 'ready', requestId }));
+            if (op !== 'subscribe') return;
+            assert.deepEqual(topics, ['printer.connection', 'printer.job', 'printer.progress']);
+            events.emit('subscribe', route, (data, type = 'snapshot') =>
+                route.send(JSON.stringify({ type, subId, printerId: printerIds[0], data })));
+        });
+    });
+    async function subscribe(action) {
+        const next = once(events, 'subscribe', { signal: AbortSignal.timeout(12000) });
+        [[socket, send]] = await Promise.all([next, action()]);
+    }
+    for (const width of [375, 1280]) {
+        const size = width === 375 ? 'mobile' : 'desktop';
+        await page.setViewportSize({ width, height: width === 375 ? 812 : 800 });
+        await subscribe(() => page.reload());
+        await dial.getByText('等待读数').waitFor();
+        send({ connection: online, job, progress });
+        await see('100%');
+        await see('0 分钟');
+        await see('打印中');
+        await absent('已完成');
+        await list.getByText('任务详情').click();
+        await see('0、3');
+        await capture(size + '-job');
+        const end = result => send({ job: { ...job, phase: 'ended', result } }, 'update');
+        end(null);
+        await see('待确认');
+        end('endedUnknown');
+        await see('结束原因未知');
+        end('terminated');
+        await see('已终止');
+        end('failed');
+        await see('打印失败');
+        end('completed');
+        await see('已完成');
+        await subscribe(() => socket.close());
+        await list.getByText(/服务连接中断.*已失效/).waitFor();
+        await see('已完成');
+        send({ connection: online, job: { observedAt, jobId: 'second', jobName: 'Bracket', phase: 'paused' },
+            progress: { observedAt, percent: 0, layer: 0 } });
+        await see('已暂停');
+        await see('0%');
+        await see('0 / 未知');
+        await absent('已完成');
+        await absent('0、3');
+        await absent('0 分钟');
+        send({ job: { observedAt, jobId: 'second', phase: 'preparing', skippedObjectIds: [], plate: 0 } }, 'update');
+        await see('准备中');
+        await see('无');
+        await see('0');
+        await absent('Bracket');
+        await subscribe(() => socket.close());
+        send({ connection: online, job: { observedAt, phase: 'idle' }, progress: null });
+        await see('空闲');
+        await absent('Bracket');
+        await absent('已暂停');
+        await dial.getByText('空闲').waitFor();
+        await capture(size + '-idle');
+    }
 }
 
 let browser, running;
