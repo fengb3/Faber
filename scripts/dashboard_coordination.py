@@ -243,15 +243,24 @@ def sync(api):
         if api.mode == "sync":
             api.move(issues[n], cards[n], target)
 
+
 def approval(api, event, parent):
     require(event["sender"]["id"] == OWNER and event["issue"]["node_id"] == parent["node_id"]
             and api.permission("fengb3") == "admin", "负责人身份或当前管理权限不匹配")
-    require(labeled(parent, PASSED) and not labeled(parent, BLOCKED), "#42 未通过或仍有阻塞")
-    events = [e for e in api.pages("issues/42/events")
+    require(labeled(parent, PASSED), "#42 未通过")
+    history = list(api.pages("issues/42/events"))
+    events = [e for e in history
               if e["event"] in ("labeled", "unlabeled") and e["label"]["name"] == PASSED]
     require(events and events[-1]["event"] == "labeled" and events[-1]["actor"]["id"] == OWNER
             and events[-1]["created_at"] <= event["issue"]["updated_at"], "验收标签已更换或授权失效")
     stamp = events[-1]["created_at"]
+    require(not invalidated(history, stamp) and sum(e["created_at"] == stamp for e in events) == 1,
+            "父项重开、阻塞变化或授权时间有歧义，请重新授权")
+    approval_id = events[-1]["id"]
+    require(not labeled(parent, BLOCKED) and PARENT not in exclusions(api, approval_id), "父项存在阻塞")
+    if blocked(parent):
+        exclude(api, approval_id, PARENT, "父项存在依赖阻塞")
+        raise RuntimeError("父项存在依赖阻塞，请重新授权")
     body = (event["issue"]["body"] or "").partition("## 本轮记录")[2].strip()
     record = body and "尚未开始验收" not in body
     if not record:
@@ -276,7 +285,7 @@ def reason(issue, status, prs, stamp):
         return "没有可信的已合入 PR"
     if any(p["mergedAt"] > stamp or (p["lastEditedAt"] or "") > p["mergedAt"] for p in merged):
         return "合入晚于验收或合入后编辑了 PR"
-    if (issue.get("issue_dependencies_summary") or {}).get("blocked_by", 0):
+    if blocked(issue):
         return "尚有 Issue 依赖阻塞"
     return None
 
@@ -285,58 +294,168 @@ def actions_bot(user):
     return user and user["id"] == 41898282 and user["login"] == "github-actions[bot]"
 
 
-def approved_scope(api, approval_id, issues, cards, pulls, stamp):
+def blocked(issue):
+    return labeled(issue, BLOCKED) or (issue.get("issue_dependencies_summary") or {}).get("blocked_by", 0)
+
+
+def invalidated(events, stamp):
+    return any(e["created_at"] >= stamp and (
+        e["event"] in ("reopened", "milestoned", "demilestoned", "blocked_by_added", "blocked_by_removed")
+        or (e["event"] in ("labeled", "unlabeled") and e["label"]["name"] == BLOCKED))
+        for e in events)
+
+
+def trusted(comment):
+    return actions_bot(comment["user"]) and comment["created_at"] == comment["updated_at"]
+
+
+def exclusions(api, approval_id):
+    prefix = f"<!-- faber-04-exclude:{approval_id}:"
+    excluded = set()
+    for c in api.pages("issues/42/comments"):
+        if c["body"].startswith(prefix):
+            match = re.fullmatch(r"(\d+) -->", c["body"].splitlines()[0][len(prefix):])
+            require(match and trusted(c), "排除记录无效，请重新授权")
+            excluded.add(int(match[1]))
+    return excluded
+
+
+def exclude(api, approval_id, n, why):
+    if n not in exclusions(api, approval_id):
+        body = f"<!-- faber-04-exclude:{approval_id}:{n} -->\n#{n} 本轮退出验收，{why}。请重新授权。"
+        api.rest("issues/42/comments", {"body": body})
+    report(f"#{n} 跳过，{why}")
+
+
+def scope_record(comments, approval_id):
     marker = f"<!-- faber-04-scope:{approval_id} -->"
-    records = [c for c in api.pages("issues/42/comments")
-               if actions_bot(c["user"]) and c["body"].startswith(marker)]
-    if records:
-        require(len(records) == 1 and records[0]["updated_at"] == records[0]["created_at"],
-                "验收范围记录重复或已修改")
-        return set(map(int, re.findall(r"#(\d+)", records[0]["body"])))
+    records = [c for c in comments if c["body"].startswith(marker)]
+    if not records:
+        return None
+    require(len(records) == 1 and trusted(records[0]), "验收范围记录重复或已修改")
+    body = records[0]["body"]
+    run = re.search(r"^本轮联合验收范围，运行 (\d+)$", body, re.M)
+    require(run, "验收范围记录缺失运行号")
+    return run[1], set(map(int, re.findall(r"^- #(\d+) 纳入核验$", body, re.M)))
+
+
+def approved_scope(api, approval_id, issues, cards, pulls, stamp):
+    run = os.environ["GITHUB_RUN_ID"]
+    record = scope_record(api.pages("issues/42/comments"), approval_id)
+    if record:
+        require(record[0] == run, "授权范围与运行不匹配")
+        return record[1] - exclusions(api, approval_id)
     require(os.getenv("GITHUB_RUN_ATTEMPT", "1") == "1", "原运行缺少授权范围，请重新加标签")
     scope = set()
-    lines = [marker, "本轮联合验收范围（最终结果见运行摘要）"]
+    lines = [f"<!-- faber-04-scope:{approval_id} -->", f"本轮联合验收范围，运行 {run}"]
     for n in CHILDREN:
         skip = reason(issues[n], cards[n][1], pulls[n], stamp)
         if not skip:
             scope.add(n)
         lines.append(f"- {n} 跳过，{skip}" if skip else f"- #{n} 纳入核验")
     api.rest("issues/42/comments", {"body": "\n".join(lines)})
+    require(scope_record(api.pages("issues/42/comments"), approval_id) == (run, scope),
+            "授权范围回读失败")
     return scope
 
 
-def automated_close(api, n, comments):
-    events = [e for e in api.pages(f"issues/{n}/events") if e["event"] in ("reopened", "closed")]
-    if not events or events[-1]["event"] != "closed" or not actions_bot(events[-1]["actor"]):
+def narrow_scope(api, approval_id, scope, issues, cards, pulls, stamp):
+    # A later snapshot can lose transient blockers on a different child.
+    for n in sorted(scope):
+        if skip := reason(issues[n], cards[n][1], pulls[n], stamp):
+            exclude(api, approval_id, n, skip)
+            scope.remove(n)
+
+
+def evidence_for(prs):
+    refs = "、".join(f"#{number}" for number in sorted(p["number"] for p in prs if p["state"] == "MERGED"))
+    return f"已合入 {refs}。"
+
+
+def receipt(n, approval_id, evidence, run):
+    return (f"<!-- faber-04:{n}:{approval_id} -->\n#42 联合验收待关单，负责人 fengb3，标签事件 {approval_id}。"
+            f"{evidence} [运行记录](https://github.com/{REPO}/actions/runs/{run})")
+
+
+def receipt_candidates(comments, n, approval_id, run):
+    marker = rf"^<!-- faber-04:{n}:{approval_id}(?!\d)"
+    link = rf"/actions/runs/{run}(?!\d)"
+    return [c for c in comments if re.match(marker, c["body"])
+            or (actions_bot(c["user"]) and re.search(link, c["body"]))]
+
+
+def valid_receipt(comments, n, approval_id, evidence, run):
+    matches = receipt_candidates(comments, n, approval_id, run)
+    return (len(matches) == 1 and trusted(matches[0])
+            and matches[0]["body"] == receipt(n, approval_id, evidence, run))
+
+
+def automated_close(api, n, evidence, events, records):
+    changes = [e for e in events if e["event"] in ("reopened", "closed")]
+    if not changes or changes[-1]["event"] != "closed" or not actions_bot(changes[-1]["actor"]):
         return False
-    reopened = max((e["created_at"] for e in events if e["event"] == "reopened"), default="")
-    return any(re.match(rf"<!-- faber-04:{n}:\d+ -->", c["body"])
-               and reopened < c["created_at"] <= events[-1]["created_at"]
-               and c["created_at"] == c["updated_at"] for c in comments)
-
-
-def complete(api, issue, card, approval_id, evidence):
-    n = issue["number"]
-    marker = f"<!-- faber-04:{n}:{approval_id} -->"
+    reopened = max((e["created_at"] for e in changes if e["event"] == "reopened"), default="")
     comments = [c for c in api.pages(f"issues/{n}/comments")
-                if actions_bot(c["user"])]
-    if issue["state"] == "closed":
-        if not automated_close(api, n, comments):
-            report(f"#{n} 已关闭但缺少自动验收记录，请人工核对")
-            return False
-    else:
-        if not any(c["body"].startswith(marker) for c in comments):
-            run = os.environ["GITHUB_RUN_ID"]
-            body = (f"{marker}\n#42 联合验收通过，负责人 fengb3，标签事件 {approval_id}。"
-                    f"{evidence} [运行记录](https://github.com/{REPO}/actions/runs/{run})")
-            api.rest(f"issues/{n}/comments", {"body": body})
+                if c["body"].startswith(f"<!-- faber-04:{n}:") and c["created_at"] > reopened]
+    if not comments or comments[-1]["created_at"] > changes[-1]["created_at"]:
+        return False
+    match = re.fullmatch(rf"<!-- faber-04:{n}:(\d+) -->", comments[-1]["body"].splitlines()[0])
+    if not match:
+        return False
+    approval_id = int(match[1])
+    record = scope_record(records, approval_id)
+    return (record is not None and (n == PARENT or n in record[1])
+            and valid_receipt(comments, n, approval_id, evidence, record[0]))
+
+
+def verify_children(api, event, approval_id, stamp):
+    issues, cards, pulls = api.snapshot()
+    require(approval(api, event, issues[PARENT]) == (approval_id, stamp), "父项授权已变化")
+    records = list(api.pages("issues/42/comments"))
+    require(not exclusions(api, approval_id), "存在退出记录，保留父项")
+    for n in CHILDREN:
+        events = list(api.pages(f"issues/{n}/events"))
+        skip = reason(issues[n], cards[n][1], pulls[n], stamp)
+        if skip:
+            exclude(api, approval_id, n, skip)
+        require(not skip and cards[n][1] == DONE and issues[n]["state"] == "closed"
+                and not invalidated(events, stamp)
+                and automated_close(api, n, evidence_for(pulls[n]), events, records),
+                f"#{n} 状态、关闭人或回执变化，保留父项")
+    return issues[PARENT], cards[PARENT]
+
+
+def complete(api, issue, card, approval_id, evidence, event, stamp):
+    n = issue["number"]
+    if issue["state"] == "open":
+        run = os.environ["GITHUB_RUN_ID"]
+        comments = list(api.pages(f"issues/{n}/comments"))
+        if not receipt_candidates(comments, n, approval_id, run):
+            api.rest(f"issues/{n}/comments", {"body": receipt(n, approval_id, evidence, run)})
+            comments = list(api.pages(f"issues/{n}/comments"))
+        require(valid_receipt(comments, n, approval_id, evidence, run), f"#{n} 回执缺失、冲突或已改写")
+        if n == PARENT:
+            verify_children(api, event, approval_id, stamp)
+        else:
+            parent = api.rest("issues/42")
+            require(approval(api, event, parent) == (approval_id, stamp) and parent["state"] == "open",
+                    "父项授权已变化")
+            require(not invalidated(api.pages(f"issues/{n}/events"), stamp), f"#{n} 关单前状态变化")
         current = api.rest(f"issues/{n}")
-        require(current["state"] == "open" and not labeled(current, BLOCKED)
-                and current["node_id"] == issue["node_id"] and api.board({n: current})[n] == card,
-                f"#{n} 验收期间发生变化")
+        if blocked(current):
+            exclude(api, approval_id, n, "关闭前发现阻塞")
+            return False
+        require(current["state"] == "open" and current["node_id"] == issue["node_id"]
+                and api.board({n: current})[n] == card, f"#{n} 验收期间发生变化")
+        if n == PARENT:
+            require(approval(api, event, current) == (approval_id, stamp), "父项授权已变化")
         closed = api.rest(f"issues/{n}", {"state": "closed", "state_reason": "completed"})
         require(closed["state"] == "closed" and closed["state_reason"] == "completed",
                 f"#{n} 关闭失败")
+    events = list(api.pages(f"issues/{n}/events"))
+    if not automated_close(api, n, evidence, events, list(api.pages("issues/42/comments"))):
+        report(f"#{n} 已关闭但缺少可信的自动验收记录，请人工核对")
+        return False
     api.move(issue, card, DONE)
     report(f"#{n} 已通过，{evidence}")
     return True
@@ -353,40 +472,31 @@ def accept(api, event):
     else:
         require(cards[PARENT][1] == WAIT, "#42 未待验收")
     scope = approved_scope(api, approval_id, issues, cards, pulls, stamp)
+    narrow_scope(api, approval_id, scope, issues, cards, pulls, stamp)
     passed = set()
     for n in CHILDREN:
-        if skip := reason(issues[n], cards[n][1], pulls[n], stamp):
-            report(f"#{n} 跳过，{skip}")
-            continue
         if n not in scope:
-            report(f"#{n} 不在原授权范围，请重新确认")
+            report(f"#{n} 跳过，{reason(issues[n], cards[n][1], pulls[n], stamp) or '不在授权范围'}")
             continue
-        # A retry may repair a partial write, but must not accept newly unblocked work.
-        if any(e["event"] in ("reopened", "milestoned", "demilestoned")
-               or (e["event"] == "unlabeled" and e["label"]["name"] == BLOCKED)
-               for e in api.pages(f"issues/{n}/events") if e["created_at"] > stamp):
-            report(f"#{n} 验收后重新打开、变更里程碑或解除阻塞，请重新确认")
+        if invalidated(api.pages(f"issues/{n}/events"), stamp):
+            report(f"#{n} 验收后重新打开、变更里程碑或变更阻塞，请重新确认")
             continue
         issues, cards, pulls = api.snapshot()
         require(approval(api, event, issues[PARENT]) == (approval_id, stamp)
                 and issues[PARENT]["state"] == parent["state"]
                 and (parent["state"] == "closed" or cards[PARENT][1] == WAIT), "验收期间父项发生变化")
-        if skip := reason(issues[n], cards[n][1], pulls[n], stamp):
-            report(f"#{n} 跳过，{skip}")
+        narrow_scope(api, approval_id, scope, issues, cards, pulls, stamp)
+        if n not in scope:
             continue
-        refs = "、".join(f"#{p['number']}" for p in pulls[n] if p["state"] == "MERGED")
-        if complete(api, issues[n], cards[n], approval_id, f"已合入 {refs}。"):
+        if complete(api, issues[n], cards[n], approval_id, evidence_for(pulls[n]), event, stamp):
             passed.add(n)
     if passed != set(CHILDREN):
         report(f"#42 保留，已通过 {len(passed)}/7。补测后请重新加标签")
         return
-    issues, cards, pulls = api.snapshot()
-    require(approval(api, event, issues[PARENT]) == (approval_id, stamp)
-            and all(cards[n][1] == DONE and issues[n]["state"] == "closed"
-                    and not reason(issues[n], DONE, pulls[n], stamp) for n in CHILDREN),
-            "子项状态已变化，保留父项")
-    require(cards[PARENT][1] == WAIT or issues[PARENT]["state"] == "closed", "父卡状态变化")
-    complete(api, issues[PARENT], cards[PARENT], approval_id, "#35–#41 全部完成。")
+    current, card = verify_children(api, event, approval_id, stamp)
+    require(card[1] == WAIT or current["state"] == "closed", "父卡状态变化")
+    require(complete(api, current, card, approval_id, "#35–#41 全部完成。", event, stamp),
+            "父项关闭或回执核验失败")
 
 
 def main():

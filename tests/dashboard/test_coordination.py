@@ -59,11 +59,14 @@ class Fake(d.GitHub):
         if data:
             self.writes.append((n, data))
             bot = {"id": 41898282, "login": "github-actions[bot]"}
+            stamp = int(self.event["issue"]["updated_at"])
             if path.endswith("/comments"):
-                self.comments[n].append(dict(data, user=bot, created_at="04", updated_at="04"))
+                created = f"{stamp + 1:02}"
+                self.comments[n].append(dict(data, user=bot, created_at=created, updated_at=created))
             else:
                 self.issues[n].update(data)
-                self.events.setdefault(n, []).append({"event": "closed", "created_at": "05", "actor": bot})
+                self.events.setdefault(n, []).append({"event": "closed", "created_at": f"{stamp + 2:02}",
+                                                      "actor": bot})
         return self.issues[n]
 
 
@@ -76,6 +79,165 @@ class Acceptance(unittest.TestCase):
 
     def run_accept(self):
         d.accept(self.api, self.api.event)
+
+    def interrupt_after_receipt(self):
+        api = self.api
+        original = api.rest
+
+        def interrupt(path, data=None):
+            result = original(path, data)
+            if path == "issues/35/comments" and data:
+                raise RuntimeError("interrupted")
+            return result
+
+        with patch.object(api, "rest", side_effect=interrupt):
+            self.assertRaisesRegex(RuntimeError, "interrupted", self.run_accept)
+        os.environ["GITHUB_RUN_ATTEMPT"] = "2"
+
+    def during_comment(self, n, change):
+        original = self.api.rest
+
+        def mutate(path, data=None):
+            result = original(path, data)
+            if path == f"issues/{n}/comments" and data:
+                change()
+            return result
+
+        with patch.object(self.api, "rest", side_effect=mutate):
+            self.run_or_stop()
+
+    def run_or_stop(self):
+        try:
+            self.run_accept()
+        except RuntimeError as exc:
+            self.assertRegex(str(exc), "阻塞|变化|记录|回执|授权|重新|核验")
+
+    def test_dependency_seen_during_retry_permanently_excludes_child(self):
+        a = self.api
+        self.interrupt_after_receipt()
+        a.issues[35]["issue_dependencies_summary"] = {"blocked_by": 1}
+        self.run_accept()
+        self.assertEqual("closed", a.issues[41]["state"])
+        a.issues[35]["issue_dependencies_summary"]["blocked_by"] = 0
+        os.environ["GITHUB_RUN_ATTEMPT"] = "3"
+        self.run_accept()
+        self.assertEqual("open", a.issues[35]["state"])
+        self.assertEqual("open", a.issues[42]["state"])
+        self.reauthorize()
+        self.run_accept()
+        self.assertEqual("closed", a.issues[42]["state"])
+
+    def reauthorize(self):
+        os.environ["GITHUB_RUN_ATTEMPT"] = "1"
+        os.environ["GITHUB_RUN_ID"] = "456"
+        a = self.api
+        a.events[42].append(dict(a.events[42][0], id=2, created_at="08"))
+        a.event["issue"]["updated_at"] = "08"
+
+    def test_dependency_added_while_writing_receipt(self):
+        a = self.api
+        self.during_comment(35, lambda: a.issues[35].update(issue_dependencies_summary={"blocked_by": 1}))
+        self.assertEqual("open", a.issues[35]["state"])
+        self.assertEqual("open", a.issues[42]["state"])
+        self.assertNotIn("验收通过", a.comments[35][0]["body"])
+        a.issues[35]["issue_dependencies_summary"]["blocked_by"] = 0
+        self.run_accept()
+        self.assertEqual("open", a.issues[35]["state"])
+
+    def test_tampered_or_conflicting_receipt_never_authorizes_close(self):
+        for mutation in ("edited", "truncated", "no_marker", "duplicate", "wrong_run", "wrong_actor", "wrong_pr"):
+            with self.subTest(mutation=mutation):
+                self.api = a = Fake()
+                os.environ["GITHUB_RUN_ATTEMPT"] = "1"
+                self.interrupt_after_receipt()
+                c = a.comments[35][0]
+                if mutation == "edited":
+                    c["updated_at"] = "07"
+                elif mutation == "truncated":
+                    c["body"] = c["body"].splitlines()[0]
+                elif mutation == "no_marker":
+                    c["body"] = c["body"].splitlines()[1]
+                elif mutation == "duplicate":
+                    a.comments[35].append(copy.deepcopy(c))
+                elif mutation == "wrong_run":
+                    c["body"] = c["body"].replace("/runs/123", "/runs/999")
+                elif mutation == "wrong_actor":
+                    c["user"]["id"] = 1
+                else:
+                    c["body"] = c["body"].replace("#81", "#99")
+                self.run_or_stop()
+                self.assertEqual("open", a.issues[35]["state"])
+                self.assertEqual("open", a.issues[42]["state"])
+                self.assertEqual(2 if mutation == "duplicate" else 1, len(a.comments[35]))
+
+    def test_reopened_parent_needs_fresh_authorization(self):
+        a = self.api
+        self.run_accept()
+        a.issues[42].update(state="open", state_reason="reopened")
+        a.cards[42] = ("42", d.WAIT)
+        a.events[42].append({"event": "reopened", "created_at": "06"})
+        a.writes.clear()
+        self.run_or_stop()
+        self.assertEqual("open", a.issues[42]["state"])
+        self.assertEqual([], a.writes)
+        self.reauthorize()
+        self.run_accept()
+        self.assertEqual("closed", a.issues[42]["state"])
+
+    def test_parent_blocked_after_receipt_cannot_retry_without_authorization(self):
+        a = self.api
+
+        def block_parent():
+            if a.comments[42][-1]["body"].startswith("<!-- faber-04:42:"):
+                a.issues[42]["issue_dependencies_summary"] = {"blocked_by": 1}
+
+        self.during_comment(42, block_parent)
+        self.assertEqual("open", a.issues[42]["state"])
+        a.issues[42]["issue_dependencies_summary"]["blocked_by"] = 0
+        self.run_or_stop()
+        self.assertEqual("open", a.issues[42]["state"])
+        self.reauthorize()
+        self.run_accept()
+        self.assertEqual("closed", a.issues[42]["state"])
+
+    def test_transient_blocker_on_later_child_is_remembered(self):
+        a = self.api
+        self.interrupt_after_receipt()
+        a.issues[41]["issue_dependencies_summary"] = {"blocked_by": 1}
+        self.during_comment(36, lambda: a.issues[41].update(issue_dependencies_summary={"blocked_by": 0}))
+        self.assertEqual("open", a.issues[41]["state"])
+        self.run_accept()
+        self.assertEqual("open", a.issues[41]["state"])
+
+    def test_parent_blocked_or_unblocked_since_approval(self):
+        for mode in ("dependency", "unblocked"):
+            with self.subTest(mode=mode):
+                self.api = a = Fake()
+                if mode == "dependency":
+                    a.issues[42]["issue_dependencies_summary"] = {"blocked_by": 1}
+                else:
+                    a.events[42].append({"event": "unlabeled", "label": {"name": d.BLOCKED},
+                                         "created_at": "06"})
+                self.run_or_stop()
+                self.assertEqual("open", a.issues[42]["state"])
+                self.assertEqual("open", a.issues[35]["state"])
+
+    def test_final_recheck_catches_reclosure_and_edited_receipts(self):
+        for mode in ("manual", "receipt"):
+            with self.subTest(mode=mode):
+                self.api = a = Fake()
+
+                def change():
+                    if mode == "manual":
+                        a.events[35].extend([{"event": "reopened", "created_at": "06"},
+                                             {"event": "closed", "created_at": "07", "actor": {"id": 1}}])
+                    else:
+                        a.comments[35][0]["body"] = a.comments[35][0]["body"].splitlines()[0]
+
+                self.during_comment(41, change)
+                self.assertEqual("open", a.issues[42]["state"])
+                self.assertEqual(1, len(a.comments[42]))
+
 
     def test_retry_requires_unmodified_scope(self):
         with patch.dict(os.environ, GITHUB_RUN_ATTEMPT="2"):
