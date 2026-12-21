@@ -51,7 +51,9 @@ export class Feed {
             if (!data) {
                 this.#display = { loss: 'service', sample };
             } else if (connection === 'offline' || connection === 'reconnecting' || connection === 'error') {
-                this.#display = { loss: 'printer', connection, sample };
+                // A disconnected browser may have missed a target change under the same ID.
+                // Only a continuous subscription can tie a loss update to the last sample.
+                this.#display = { loss: 'printer', connection, sample: snapshot ? undefined : sample };
             } else if (connection === 'online' && this.#display.loss && !snapshot) {
                 // Recovery must start with a full sample, never a partial update.
                 return;

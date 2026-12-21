@@ -140,7 +140,6 @@ async function exercise(browser, origin) {
     await capture('mobile-stale');
     progress = 0.65;
     await witness.locator('faber-progress').getByText('65%').waitFor();
-    await witness.close();
     await list.getByText('30%').waitFor();
     assert.equal(await page.evaluate(() => localStorage.length), 1);
     frames.length = 0;
@@ -157,6 +156,25 @@ async function exercise(browser, origin) {
     await list.getByText('88%').waitFor();
     assert.ok(frames.some(frame => frame.type === 'snapshot' && frame.percent === 88));
     assert.equal(await list.getByRole('status').count(), 0);
+    // The disconnected browser misses the invalidation when a registration changes target.
+    const replacement = createServer((_, response) => response.destroy());
+    try {
+        const port = await listen(replacement);
+        await witness.locator('faber-progress').getByText('88%').waitFor();
+        await page.context().setOffline(true);
+        await list.getByText(/服务连接中断.*已失效/).waitFor();
+        run('printer', 'connection', 'set', '--printerName', 'Demo', '--via', 'lan', '--host', '127.0.0.1:' + port);
+        await witness.locator('faber-readings').getByText('重新连接中').waitFor();
+        frames.length = 0;
+        await page.context().setOffline(false);
+        await list.getByText('重新连接中').waitFor();
+        assert.equal(frames.find(frame => frame.type === 'snapshot')?.state, 'reconnecting');
+        assert.equal(await list.getByText('Demo.gcode').count(), 0);
+        assert.equal(await dial.getByText('88%').count(), 0);
+    } finally {
+        replacement.close();
+        await witness.close();
+    }
     await revoke();
     // No device ID or credential. The service can report this before any LAN I/O.
     run('printer', 'remove', '--printerName', 'Demo');

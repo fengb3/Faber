@@ -67,6 +67,20 @@ test('service loss preserves only the display, including on remount, until the n
     feed.watch(display => assert.deepEqual(display, {}));
 });
 
+test('a fresh disconnected snapshot cannot confirm the target, even with the same registration ID', t => {
+    const { client, socket, sent } = connect(t);
+    const feed = new Feed(client, 'desk', topics);
+    let display;
+    feed.watch(value => display = value);
+    const snapshot = data => socket.receive({ type: 'snapshot', subId: sent[0].subId, printerId: 'desk', data });
+    for (const state of ['reconnecting', 'offline', 'error']) {
+        snapshot(previous);
+        snapshot({ connection: { state }, job: null, progress: null });
+        assert.equal(display.loss, 'printer');
+        assert.equal(display.sample, undefined);
+    }
+});
+
 test('printer loss retains the last sample across retries, never across removal or configuration changes', t => {
     const { client, socket, sent } = connect(t);
     const feed = new Feed(client, 'desk', topics);
