@@ -1,4 +1,4 @@
-# Faber 0.3.0 第三方声明
+# Faber 0.3.6 第三方声明
 
 Faber 项目及其原创部分仅采用 GNU AGPL 第 3 版（`AGPL-3.0-only`）。历史 MIT 声明和对应源码说明见 [SOURCE.md](SOURCE.md)。以下组件和数据的权利归各自权利人所有。各渠道的原生程序旁均保留 `licenses/` 目录。工具索引包只负责选择平台，独立的 Faber.Sdk 包只提供驱动契约。
 
@@ -28,7 +28,7 @@ SuperCli 包内 README 标注 MIT。两个包的作者字段均为 SuperCli，�
 - `scripts/import_bambu_models.py` 从 [打印机配置](https://github.com/bambulab/BambuStudio/tree/58a36385bf78ae1583071c22d962dd5bc1c915c7/resources/printers) 提取机型标识、别名、序列号前缀、风扇映射和舱体能力等字段，归一化后生成 `src/Faber.Drivers.Bambu/BambuModels.g.cs`，随驱动编译。
 - 驱动嵌入 [printer.cer](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/resources/cert/printer.cer) 中的打印机 CA 证书集合，用于核验局域网设备证书。仓库文件与该版本按 LF 统一换行后内容一致。
 
-2026-12-15 对照上述提交，核对了 18 份机型 JSON、5 张证书组成的 PEM 文件及上游根目录的 [GNU AGPL v3 许可全文](licenses/BambuStudio-AGPL-3.0.txt)。机型表还包含 FDM 模式和调平能力。重新生成后与仓库内容一致。以下 SHA-256 均按 LF 换行计算。
+2026-12-21 从上述提交重新取得 18 份机型 JSON、5 张证书组成的 PEM 文件及上游根目录的 [GNU AGPL v3 许可全文](licenses/BambuStudio-AGPL-3.0.txt)。机型表还包含 FDM 模式和调平能力。重新生成后与仓库内容一致。机型表、转换脚本、证书集合和许可文件与[上一预览版](https://github.com/fengb3/Faber/tree/2e3ed5c7dfce89fac8055496129bdea394023bb1)相同。以下 SHA-256 均按 LF 换行计算。
 
 | 文件 | SHA-256 |
 | --- | --- |
@@ -36,9 +36,9 @@ SuperCli 包内 README 标注 MIT。两个包的作者字段均为 SuperCli，�
 | printer.cer | `36f2bcee347ec7adce719b5fd350099591a4d3d0ec4e039c7019890d78e152a0` |
 | Bambu Studio LICENSE | `57c8ff33c9c0cfc3ef00e650a1cc910d7ee479a8bc509f6c9209a7c2a11399d6` |
 
-该提交的 [README](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/README.md#license) 声明 Bambu Studio 采用 GNU AGPL 第 3 版，根目录 [LICENSE](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/LICENSE) 提供条款。在上游 `resources/`、`resources/printers/` 和[证书目录](https://github.com/bambulab/BambuStudio/tree/58a36385bf78ae1583071c22d962dd5bc1c915c7/resources/cert) 的直接文件中未找到这两类资源的单独许可或例外。Faber 采用同版许可不改变上游各项资源的权属及许可范围。
+该提交的 [README](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/README.md#license) 声明 Bambu Studio 采用 GNU AGPL 第 3 版，根目录 [LICENSE](https://github.com/bambulab/BambuStudio/blob/58a36385bf78ae1583071c22d962dd5bc1c915c7/LICENSE) 提供条款。README 另提到可选的网络插件依赖非自由库。Faber 未捆绑该插件。在上游 `resources/`、`resources/printers/` 和[证书目录](https://github.com/bambulab/BambuStudio/tree/58a36385bf78ae1583071c22d962dd5bc1c915c7/resources/cert) 的直接文件中未找到这两类资源的单独许可或例外。Faber 采用同版许可不改变上游各项资源的权属及许可范围。
 
 - 机型数据：18 份机型 JSON 未见独立许可声明。2026-12-14 生成的机型表经过字段筛选和转换。应确认所用字段的选择与编排及衍生表是否涵盖在上游授权内，保留适用声明、输入和转换脚本。若范围无法确认，可改用自行采集并留存依据的数据。
-- CA 证书：PEM 文件提供的是公钥证书。证书可用于验证设备身份，文件内容一致也只能证明来源。需核实签发者及集合编排的再分发条件，取得明确依据或改用有分发权的信任材料，并保留设备证书校验。
+- CA 证书：PEM 中包括 BBL CA、BBL CA2 RSA、BBL CA2 ECC 三个自颁发条目，以及 BBL CA 对后两者的交叉签发条目。证书可用于验证设备身份，文件内容一致也只能证明来源。需核实签发者及集合编排的再分发条件，取得明确依据或改用有分发权的信任材料，并保留设备证书校验。
 
 若涉及 AGPL 覆盖的作品，须据实核对第 4、5 节的声明、修改标记及整体授权范围，第 6 节的二进制与对应源码提供方式，以及修改版支持远程交互时第 13 节的源码提供要求。应立即复核现有公开源码，二进制发行前取得适用授权并落实相应义务，或改用有明确分发依据的资源。

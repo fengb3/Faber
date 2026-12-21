@@ -21,9 +21,9 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(main["name"], "@fengb3/faber")
         self.assertEqual(main["bin"], {"faber": "faber.cjs"})
         self.assertEqual(main["optionalDependencies"], {
-            "@fengb3/faber-win32-x64": "0.2.0-rc.1",
-            "@fengb3/faber-linux-x64": "0.2.0-rc.1",
-            "@fengb3/faber-darwin-arm64": "0.2.0-rc.1",
+            "@fengb3/faber-win32-x64": "0.3.6-rc.1",
+            "@fengb3/faber-linux-x64": "0.3.6-rc.1",
+            "@fengb3/faber-darwin-arm64": "0.3.6-rc.1",
         })
         for rid, (system, cpu, _) in rehearsal.PLATFORMS.items():
             package = preview.manifest(rid)
@@ -33,10 +33,10 @@ class PreviewTests(unittest.TestCase):
             self.assertIn(package["name"], main["optionalDependencies"])
             for data in (main, package):
                 self.assertEqual(data["license"], "AGPL-3.0-only")
-                self.assertEqual(data["version"], "0.2.0-rc.1")
+                self.assertEqual(data["version"], "0.3.6-rc.1")
                 self.assertEqual(data["publishConfig"], {"access": "public", "tag": "rc"})
                 self.assertNotIn("scripts", data)
-            self.assertTrue(rehearsal.npm_manifest(rid, "0.2.0-rc.1")["private"])
+            self.assertTrue(rehearsal.npm_manifest(rid, "0.3.6-rc.1")["private"])
 
     def test_python_preview_uses_canonical_version_everywhere(self):
         bundle = self.root / "bundle"
@@ -45,10 +45,10 @@ class PreviewTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"notice")
         wheel = rehearsal.write_wheel(bundle, preview.PY_VERSION, "win_amd64", self.root)
-        self.assertEqual(wheel.name, "faber_cli-0.2.0rc1-py3-none-win_amd64.whl")
+        self.assertEqual(wheel.name, "faber_cli-0.3.6rc1-py3-none-win_amd64.whl")
         with ZipFile(wheel) as archive:
-            lines = archive.read("faber_cli-0.2.0rc1.dist-info/METADATA").splitlines()
-            self.assertIn(b"Version: 0.2.0rc1", lines)
+            lines = archive.read("faber_cli-0.3.6rc1.dist-info/METADATA").splitlines()
+            self.assertIn(b"Version: 0.3.6rc1", lines)
             self.assertIn(b"License-Expression: AGPL-3.0-only", lines)
 
     def test_preview_requires_clean_source_and_native_host(self):
@@ -63,7 +63,7 @@ class PreviewTests(unittest.TestCase):
 
     def test_collect_selects_one_common_set_and_three_runtime_packages(self):
         for tag in ("win_amd64", "manylinux_2_34_x86_64", "macosx_15_0_arm64"):
-            (self.root / f"faber_cli-0.2.0rc1-py3-none-{tag}.whl").touch()
+            (self.root / f"faber_cli-0.3.6rc1-py3-none-{tag}.whl").touch()
         files = set()
         for rid in preview.native.SUPPORTED:
             local = preview.filenames(rid, self.root)
@@ -77,7 +77,7 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual([len(group) for group in groups], [4, 7, 4])
         self.assertEqual(set.union(*groups), files)
         self.assertIn(preview.tarball(), groups[1])
-        self.assertIn("packages/Faber.Sdk.0.2.0-rc.1.nupkg", groups[1])
+        self.assertIn("packages/Faber.Sdk.0.3.6-rc.1.nupkg", groups[1])
 
     def test_unexpected_native_file_must_not_be_distributed(self):
         (self.root / "local.log").touch()

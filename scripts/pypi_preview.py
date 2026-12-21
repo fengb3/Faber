@@ -15,7 +15,7 @@ JOBS = {"collect"} | {
     f"{job} ({platform})" for job in ("bundle", "verify")
     for platform in ("windows-2025, win-x64", "ubuntu-22.04, linux-x64", "macos-15, osx-arm64")
 }
-WHEELS = {f"faber_cli-0.2.0rc1-py3-none-{platform}.whl"
+WHEELS = {f"faber_cli-0.3.6rc1-py3-none-{platform}.whl"
           for platform in ("win_amd64", "manylinux_2_34_x86_64", "macosx_15_0_arm64")}
 PIN = Path(__file__).resolve().parents[1] / ".github" / "pypi-preview.json"
 
@@ -39,7 +39,7 @@ def require_wheels(hashes):
 
 
 def require_artifact(pin, artifact):
-    if (artifact["id"] != pin["artifact"] or artifact["name"] != "faber-0.2.0-rc.1"
+    if (artifact["id"] != pin["artifact"] or artifact["name"] != "faber-0.3.6-rc.1"
             or artifact["expired"] or artifact["digest"] != "sha256:" + pin["sha256"]
             or artifact["workflow_run"]["id"] != pin["run"]
             or artifact["workflow_run"]["head_sha"] != pin["revision"]

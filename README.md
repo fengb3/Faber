@@ -399,7 +399,7 @@ npm 候选包设为私有，平台后缀分别为 `win32-x64`、`linux-x64`、`d
 
 ### 单独准备未签名预览包
 
-以下记录仅适用于 0.2.0-rc.1 对应源码。0.3.6 开发分支保留旧版预览脚本的固定版本，验证本版请使用上节本地演练命令。
+以下命令仅在干净的 Git 工作树中构建和试装 **0.3.6-rc.1 未签名候选包**。候选包尚未发布。公开上传前须先核实[第三方资源再分发范围](THIRD-PARTY-NOTICES.md#bambu-studio)。
 
 在同一提交的干净工作区，按当前平台运行下列命令。将两处 `win-x64` 一起换成 `linux-x64` 或 `osx-arm64`。工具要求和上节相同。此路径只生成本地文件，覆盖本次构建的版本，不改项目的正式版本。
 
@@ -407,7 +407,7 @@ npm 候选包设为私有，平台后缀分别为 `win32-x64`、`linux-x64`、`d
 python -B -m scripts.preview_release build --rid win-x64 --output artifacts/preview/win-x64
 ```
 
-CLI、NuGet、GitHub 归档和 npm 使用 `0.2.0-rc.1`，Python 使用 `0.2.0rc1`。npm 主包 `@fengb3/faber` 依赖对应平台的同版本可选包，安装时须保留可选依赖。上节的私有演练包不能用于分发。所有者可以[通过 Actions 汇集和复验](docs/preview-release.md#通过-actions-汇集和复验)。单机检查和各渠道要求见[预览操作说明](docs/preview-release.md)。
+CLI、NuGet、GitHub 归档和 npm 使用 `0.3.6-rc.1`，Python 使用 `0.3.6rc1`。npm 主包 `@fengb3/faber` 依赖对应平台的同版本可选包，安装时须保留可选依赖。上节的私有演练包不能用于分发。所有者可以[通过 Actions 汇集和复验](docs/preview-release.md#通过-actions-汇集和复验)。单机检查和各渠道要求见[预览操作说明](docs/preview-release.md)。
 
 预览包未做 Windows 发行者签名或 macOS Developer ID 签名与公证。系统策略可能阻止启动或加载驱动。请保留系统保护，并核对可信来源的校验清单。SHA-256 可比对文件，不能证明发行者身份。
 
