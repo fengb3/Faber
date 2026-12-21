@@ -46,7 +46,10 @@ async function exercise(browser, origin) {
         activeSocket = socket;
         assert.equal(socket.url(), origin.replace('http:', 'ws:') + '/api/v1/events');
         socket.on('framesent', frame => commands.push(JSON.parse(frame.payload).op));
-        socket.on('framereceived', frame => frames.push(JSON.parse(frame.payload).type));
+        socket.on('framereceived', frame => {
+            const { type, data } = JSON.parse(frame.payload);
+            frames.push({ type, state: data?.connection?.state });
+        });
     });
     const capture = async name => {
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -87,7 +90,7 @@ async function exercise(browser, origin) {
     const list = page.locator('faber-readings');
     await dial.getByText('0%', { exact: true }).waitFor();
     await list.getByText('0%', { exact: true }).waitFor();
-    assert.ok(frames.includes('snapshot'));
+    assert.ok(frames.some(frame => frame.type === 'snapshot'));
     progress = 0.68;
     await dial.getByText('68%').waitFor();
     await list.getByText('68%').waitFor();
@@ -111,6 +114,13 @@ async function exercise(browser, origin) {
     assert.ok(commands.includes('unsubscribe'));
     await page.reload();
     await list.getByText('79%').waitFor();
+    await revoke();
+    // No device ID or credential. The service can report this before any LAN I/O.
+    run('printer', 'remove', '--printerName', 'Demo');
+    run('printer', 'register', 'bambu', '--printerName', 'Incomplete', '--host', '127.0.0.1');
+    await pair();
+    await list.getByText('未配置', { exact: true }).waitFor();
+    assert.ok(frames.some(frame => frame.type === 'snapshot' && frame.state === 'unconfigured'));
     await revoke();
     assert.deepEqual(failures, []);
     console.log(browser.version(), 'desktop and mobile viewport checks passed');

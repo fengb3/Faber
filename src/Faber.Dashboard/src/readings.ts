@@ -76,7 +76,8 @@ class ProgressDial extends ReadingElement {
 }
 
 const states: Record<string, string> = {
-    online: '在线', offline: '离线', unknown: '待确认', reconnecting: '重新连接中', error: '连接异常',
+    online: '在线', offline: '离线', unknown: '待确认', unconfigured: '未配置',
+    reconnecting: '重新连接中', error: '连接异常',
 };
 
 class PrinterReadings extends ReadingElement {
