@@ -159,6 +159,62 @@ class Acceptance(unittest.TestCase):
         self.run_accept()
         self.assertEqual("open", a.issues[35]["state"])
 
+    def check_sibling_exclusion(self, interrupt):
+        self.api = a = PullSnapshotFake()
+        original = a.rest
+        observed = []
+
+        def inject(path, data=None):
+            if path == "issues/35" and data:
+                observed.append(d.exclusions(a, 1))
+                a.nodes[-1].update(state="CLOSED")
+                if interrupt:
+                    raise RuntimeError("stop before close")
+            result = original(path, data)
+            if path == "issues/35/comments" and data:
+                a.nodes.append(pr("OPEN", number=93, body="Refs #36", mergedAt=None, mergedBy=None))
+            return result
+
+        with patch.object(a, "rest", side_effect=inject):
+            if interrupt:
+                self.assertRaisesRegex(RuntimeError, "stop before close", self.run_accept)
+            else:
+                self.run_accept()
+                self.assertEqual("closed", a.issues[41]["state"])
+        os.environ["GITHUB_RUN_ATTEMPT"] = "2"
+        self.run_accept()
+        self.assertEqual("open", a.issues[36]["state"])
+        self.assertEqual("open", a.issues[42]["state"])
+        self.assertEqual(("36", d.WAIT), a.cards[36])
+        self.assertEqual([], a.comments[36])
+        self.assertEqual([{36}], observed)
+        self.assertEqual({36}, d.exclusions(a, 1))
+        self.assertTrue(all(a.cards[n][1] == d.DONE for n in d.CHILDREN if n != 36))
+        self.reauthorize()
+        self.run_accept()
+        self.assertEqual("closed", a.issues[42]["state"])
+        a.writes.clear()
+        self.run_accept()
+        self.assertEqual([], a.writes)
+
+    def test_sibling_pr_seen_before_close_excludes_it_in_same_run(self):
+        self.check_sibling_exclusion(interrupt=False)
+
+    def test_sibling_pr_exclusion_survives_interrupted_close(self):
+        self.check_sibling_exclusion(interrupt=True)
+
+    def test_final_snapshot_records_all_ineligible_children_before_stopping(self):
+        self.api = a = PullSnapshotFake()
+
+        def change():
+            if a.comments[42][-1]["body"].startswith("<!-- faber-04:42:"):
+                a.nodes.append(pr("OPEN", number=93, mergedAt=None, mergedBy=None))
+                a.nodes[1].update(lastEditedAt="04", editor={"login": "fengb3"})
+
+        self.during_comment(42, change)
+        self.assertEqual({35, 36}, d.exclusions(a, 1))
+        self.assertEqual("open", a.issues[42]["state"])
+
     def test_changed_prs_after_receipt_permanently_exclude_child(self):
         for mode in ("open", "edit", "remove", "retry_remove"):
             with self.subTest(mode=mode):

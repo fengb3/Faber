@@ -278,6 +278,12 @@ def reason(issue, status, prs, stamp):
             return "关闭原因或看板状态异常"
     elif status != WAIT:
         return "当前不在待验收"
+    if blocked(issue):
+        return "尚有 Issue 依赖阻塞"
+    return pr_reason(prs, stamp)
+
+
+def pr_reason(prs, stamp):
     if any(p["state"] in ("OPEN", "UNKNOWN") for p in prs):
         return "仍有未合并 PR 或身份未核实"
     merged = [p for p in prs if p["state"] == "MERGED"]
@@ -285,8 +291,6 @@ def reason(issue, status, prs, stamp):
         return "没有可信的已合入 PR"
     if any(p["mergedAt"] > stamp or (p["lastEditedAt"] or "") > p["mergedAt"] for p in merged):
         return "合入晚于验收或合入后编辑了 PR"
-    if blocked(issue):
-        return "尚有 Issue 依赖阻塞"
     return None
 
 
@@ -360,9 +364,11 @@ def approved_scope(api, approval_id, issues, cards, pulls, stamp):
 
 
 def narrow_scope(api, approval_id, scope, issues, cards, pulls, stamp):
-    # A later snapshot can lose transient blockers on a different child.
+    # Pre-close reads refresh only one issue, but the PR response covers all children.
     for n in sorted(scope):
-        if skip := reason(issues[n], cards[n][1], pulls[n], stamp):
+        skip = (reason(issues[n], cards[n][1], pulls[n], stamp) if n in issues
+                else pr_reason(pulls[n], stamp))
+        if skip:
             exclude(api, approval_id, n, skip)
             scope.remove(n)
 
@@ -408,24 +414,22 @@ def automated_close(api, n, evidence, events, records):
             and valid_receipt(comments, n, approval_id, evidence, record[0]))
 
 
-def verify_children(api, event, approval_id, stamp):
+def verify_children(api, event, approval_id, stamp, scope):
     issues, cards, pulls = api.snapshot()
     require(approval(api, event, issues[PARENT]) == (approval_id, stamp), "父项授权已变化")
+    narrow_scope(api, approval_id, scope, issues, cards, pulls, stamp)
+    require(scope == set(CHILDREN) and not exclusions(api, approval_id), "子项资格变化，保留父项")
     records = list(api.pages("issues/42/comments"))
-    require(not exclusions(api, approval_id), "存在退出记录，保留父项")
     for n in CHILDREN:
         events = list(api.pages(f"issues/{n}/events"))
-        skip = reason(issues[n], cards[n][1], pulls[n], stamp)
-        if skip:
-            exclude(api, approval_id, n, skip)
-        require(not skip and cards[n][1] == DONE and issues[n]["state"] == "closed"
+        require(cards[n][1] == DONE and issues[n]["state"] == "closed"
                 and not invalidated(events, stamp)
                 and automated_close(api, n, evidence_for(pulls[n]), events, records),
                 f"#{n} 状态、关闭人或回执变化，保留父项")
     return issues[PARENT], cards[PARENT]
 
 
-def complete(api, issue, card, approval_id, evidence, event, stamp):
+def complete(api, issue, card, approval_id, evidence, event, stamp, scope):
     n = issue["number"]
     if issue["state"] == "open":
         run = os.environ["GITHUB_RUN_ID"]
@@ -433,7 +437,7 @@ def complete(api, issue, card, approval_id, evidence, event, stamp):
         if not receipt_candidates(comments, n, approval_id, run):
             api.rest(f"issues/{n}/comments", {"body": receipt(n, approval_id, evidence, run)})
         if n == PARENT:
-            verify_children(api, event, approval_id, stamp)
+            verify_children(api, event, approval_id, stamp, scope)
         else:
             parent = api.rest("issues/42")
             require(approval(api, event, parent) == (approval_id, stamp) and parent["state"] == "open",
@@ -453,11 +457,13 @@ def complete(api, issue, card, approval_id, evidence, event, stamp):
         else:
             # PR edits and new PRs do not appear in the child's issue event stream.
             cards = api.board({n: current, PARENT: parent})
-            prs = api.pulls()[n]
-            skip = reason(current, cards[n][1], prs, stamp)
-            latest = evidence_for(prs)
-            if skip or cards[n] != card or cards[PARENT][1] != WAIT:
-                exclude(api, approval_id, n, skip or "关单前看板状态变化")
+            pulls = api.pulls()
+            narrow_scope(api, approval_id, scope, {n: current}, cards, pulls, stamp)
+            if n not in scope:
+                return False
+            latest = evidence_for(pulls[n])
+            if cards[n] != card or cards[PARENT][1] != WAIT:
+                exclude(api, approval_id, n, "关单前看板状态变化")
                 return False
             comments = api.pages(f"issues/{n}/comments")
             if latest != evidence or not valid_receipt(comments, n, approval_id, latest, run):
@@ -502,14 +508,15 @@ def accept(api, event):
         narrow_scope(api, approval_id, scope, issues, cards, pulls, stamp)
         if n not in scope:
             continue
-        if complete(api, issues[n], cards[n], approval_id, evidence_for(pulls[n]), event, stamp):
+        if complete(api, issues[n], cards[n], approval_id, evidence_for(pulls[n]), event, stamp, scope):
             passed.add(n)
+    passed.intersection_update(scope)
     if passed != set(CHILDREN):
         report(f"#42 保留，已通过 {len(passed)}/7。补测后请重新加标签")
         return
-    current, card = verify_children(api, event, approval_id, stamp)
+    current, card = verify_children(api, event, approval_id, stamp, scope)
     require(card[1] == WAIT or current["state"] == "closed", "父卡状态变化")
-    require(complete(api, current, card, approval_id, "#35–#41 全部完成。", event, stamp),
+    require(complete(api, current, card, approval_id, "#35–#41 全部完成。", event, stamp, scope),
             "父项关闭或回执核验失败")
 
 
