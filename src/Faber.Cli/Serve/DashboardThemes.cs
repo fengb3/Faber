@@ -7,7 +7,7 @@ using Microsoft.AspNetCore.Http;
 namespace Faber.Serve;
 
 internal sealed record ThemeManifest(string? Id, string? Name, string? Version, int InterfaceVersion, string[]? Assets);
-internal sealed record ThemeOption(string Id, string Name, string? Version);
+internal sealed record ThemeOption(string Id, string Name, string? Version, string[] Assets);
 internal sealed record ThemeCatalog(ThemeOption[] Themes, string[] Unavailable, string Custom);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, AllowDuplicateProperties = false,
@@ -26,7 +26,7 @@ internal sealed partial class DashboardThemes(string home)
     private readonly string directory = Path.Combine(home, "themes");
     private readonly string custom = Path.Combine(home, "custom.css");
 
-    private sealed record Theme(ThemeOption Option, byte[] Css, string[] Assets);
+    private sealed record Theme(ThemeOption Option, byte[] Css);
 
     internal static string AssetSource(HttpRequest request)
     {
@@ -251,7 +251,7 @@ internal sealed partial class DashboardThemes(string home)
         try
         {
             if (name == id + ".css" && ReadCss(path) is { } single)
-                return new(new(id, id, null), single, []);
+                return new(new(id, id, null, []), single);
             if (name != id || !IsSafe(path, true) || ReadFile(Path.Combine(path, "theme.json"), 16 * 1024) is not { } manifest)
                 return null;
             var info = JsonSerializer.Deserialize(manifest, ThemeJson.Default.ThemeManifest);
@@ -264,7 +264,7 @@ internal sealed partial class DashboardThemes(string home)
                 || assets.Any(asset => asset is null || !IsAsset(asset) || AssetPath(path, asset) is null)
                 || ReadCss(Path.Combine(path, "theme.css"), assets) is not { } css)
                 return null;
-            return new(new(id, info.Name, info.Version), css, assets);
+            return new(new(id, info.Name, info.Version, assets), css);
         }
         catch (Exception error) when (IsFileError(error) || error is JsonException)
         {
@@ -279,8 +279,16 @@ internal sealed partial class DashboardThemes(string home)
         string id = path[1..separator];
         if (!IsId(id) || !ReadCatalog(id).TryGetValue(id, out var theme) || theme is null) return (null, null);
         string resource = path[(separator + 1)..];
+        // A fresh base URL also changes relative CSS resource URLs in the browser cache.
+        if (resource.StartsWith("rev-", StringComparison.Ordinal))
+        {
+            int versionEnd = resource.IndexOf('/');
+            if (versionEnd < 0 || !IsId(resource[..versionEnd])) return (null, null);
+            resource = resource[(versionEnd + 1)..];
+        }
+
         if (resource == "theme.css") return (theme.Css, CssType);
-        if (!theme.Assets.Contains(resource, StringComparer.Ordinal)) return (null, null);
+        if (!theme.Option.Assets.Contains(resource, StringComparer.Ordinal)) return (null, null);
         try
         {
             string? asset = AssetPath(Path.Combine(directory, id), resource);

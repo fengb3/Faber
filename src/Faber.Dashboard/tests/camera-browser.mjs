@@ -61,17 +61,26 @@ const server = createServer((request, response) => {
     if (asset) {
         assert.ok(!request.headers.authorization);
         response.setHeader('Content-Type', asset.type);
+        const themeSource = 'http://faber.test:' + server.address().port + '/dashboard-themes/';
         response.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; "
-            + "connect-src 'self'; img-src data:; media-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+            + `connect-src 'self'; img-src data: ${themeSource}; font-src ${themeSource}; `
+            + "media-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
         return response.end(asset.data);
     }
     if (url.pathname === '/dashboard-themes/catalog') {
         assert.ok(!request.headers.authorization);
-        return json(response, { themes: [{ id: 'replay', name: '回放主题', version: null }], unavailable: [], custom: 'absent' });
+        return json(response, { themes: [
+            { id: 'replay', name: '回放主题', version: null, assets: [] },
+            { id: 'damaged', name: '损坏主题', version: null, assets: ['assets/paper.png'] },
+        ], unavailable: [], custom: 'absent' });
     }
-    if (url.pathname === '/dashboard-themes/replay/theme.css') {
+    if (/^\/dashboard-themes\/replay\/rev-[a-z0-9-]+\/theme\.css$/.test(url.pathname)) {
         assert.ok(!request.headers.authorization);
         return response.writeHead(200, { 'Content-Type': 'text/css' }).end(':root { --faber-radius: 14px }');
+    }
+    if (/^\/dashboard-themes\/damaged\/rev-[a-z0-9-]+\/assets\/paper\.png$/.test(url.pathname)) {
+        assert.ok(!request.headers.authorization);
+        return response.writeHead(200, { 'Content-Type': 'image/png' }).end(Buffer.from('89504e470d0a1a0a', 'hex'));
     }
     assert.equal(request.headers.authorization, 'Bearer ' + token);
     response.setHeader('Cache-Control', 'no-store');
@@ -289,6 +298,12 @@ async function exercise(browser, origin, mobile) {
     await warning.getByText('hms · 123').waitFor();
     assert.equal(await warning.evaluate(element => getComputedStyle(element).color), 'rgb(255, 212, 150)');
     assert.equal(await warning.evaluate(element => getComputedStyle(element).backgroundColor), 'rgb(66, 42, 24)');
+    const timeBeforeFallback = await player.evaluate(video => video.currentTime);
+    await page.locator('#appearance-theme').selectOption('damaged');
+    await page.getByText(/所选主题不可用/).waitFor();
+    await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--faber-radius').trim() === '22px');
+    await page.waitForFunction(({ video, position }) => video.isConnected && video.currentTime > position,
+        { video: player, position: timeBeforeFallback });
     await page.getByRole('button', { name: '恢复默认' }).click();
     await page.locator('#appearance summary').click();
     assert.equal(await swatch.evaluate(rect => getComputedStyle(rect).fill), originalColor);

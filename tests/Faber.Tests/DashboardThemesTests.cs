@@ -30,6 +30,7 @@ public sealed class DashboardThemesTests : IDisposable
         Assert.Equal(["quiet", "studio"], catalog.Themes.Select(theme => theme.Id), StringComparer.Ordinal);
         Assert.Empty(catalog.Unavailable);
         Assert.Equal("available", catalog.Custom);
+        Assert.Equal("assets/nested/paper.png", Assert.Single(catalog.Themes[1].Assets));
 
         var stylesheet = await RequestAsync("/quiet/theme.css");
         Assert.Equal(Css, stylesheet.Text);
@@ -38,6 +39,8 @@ public sealed class DashboardThemesTests : IDisposable
         var asset = await RequestAsync("/studio/assets/nested/paper.png");
         Assert.Equal("image/png", asset.Type);
         Assert.Equal("test-image", asset.Text);
+        Assert.Equal(asset, await RequestAsync("/studio/rev-browser-1/assets/nested/paper.png"));
+        Assert.Equal(Css, (await RequestAsync("/studio/rev-browser-1/theme.css")).Text);
         var head = await RequestAsync("/studio/assets/nested/paper.png", "HEAD");
         Assert.Equal(asset.Length, head.Length);
         Assert.Empty(head.Text);

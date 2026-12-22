@@ -2,7 +2,7 @@
 import { strict as assert } from 'node:assert';
 import { execFileSync } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -198,19 +198,31 @@ async function exercise(browser, origin) {
     console.log(browser.version(), 'desktop and mobile viewport checks passed');
 }
 
-async function exerciseThemes(browser, origin) {
+async function exerciseThemes(browser, origin, width) {
     const single = join(home, 'themes', 'mist.css');
     const pack = join(home, 'themes', 'studio');
     mkdirSync(join(pack, 'assets'), { recursive: true });
     writeFileSync(single, ':root { --faber-radius: 15px }');
     writeFileSync(join(pack, 'theme.json'), JSON.stringify({
-        id: 'studio', name: '回放主题包', version: '1.0', interfaceVersion: 1, assets: ['assets/paper.png'],
+        id: 'studio', name: '回放主题包', version: '1.0', interfaceVersion: 1, assets: ['assets/paper.png', 'assets/probe.woff'],
     }));
-    writeFileSync(join(pack, 'assets', 'paper.png'), Buffer.from(
-        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lJ0AAAAASUVORK5CYII=', 'base64'));
-    writeFileSync(join(pack, 'theme.css'), ':root { --faber-radius: 30px } header { background-image:url("assets/paper.png") }');
+    const png = join(pack, 'assets', 'paper.png');
+    const imageBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lJ0AAAAASUVORK5CYII=', 'base64');
+    const woff = join(pack, 'assets', 'probe.woff');
+    const fontBytes = readFileSync(new URL('./fixtures/probe.woff', import.meta.url));
+    writeFileSync(png, imageBytes);
+    writeFileSync(woff, fontBytes);
+    const packageCss = radius => `
+        @font-face { font-family: "Probe"; src: url(assets/probe.woff) format("woff") }
+        :root { --faber-radius: ${radius}px }
+        header { background-image: url(assets/paper.png); font-family: "Probe", sans-serif }
+    `;
+    writeFileSync(join(pack, 'theme.css'), packageCss(30));
     writeFileSync(join(home, 'custom.css'), ':root { --faber-font: monospace }');
-    const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme: 'light' });
+    const page = await browser.newPage({
+        viewport: { width, height: width === 375 ? 812 : 800 }, colorScheme: 'light',
+        hasTouch: width === 375, isMobile: width === 375,
+    });
     const failures = [];
     await page.route('**/*', route => {
         if (new URL(route.request().url()).origin === origin) return route.continue();
@@ -243,30 +255,92 @@ async function exerciseThemes(browser, origin) {
         await button('取消预览').click();
         await style('background-color', 'rgb(16, 24, 25)');
         await style('--faber-radius', '22px');
-        const resource = page.waitForResponse(response => response.url().endsWith('/studio/assets/paper.png'));
+        await selectTheme('mist');
+        await button('保留外观').click();
+        const releaseCatalog = Promise.withResolvers();
+        await page.route('**/dashboard-themes/catalog', async route => {
+            await releaseCatalog.promise;
+            await route.continue();
+        }, { times: 1 });
+        await page.reload();
+        await summary.click();
+        assert.equal(await page.locator('#appearance-theme').isDisabled(), true);
+        await selectMode('dark');
+        if (width === 1280) await button('保留外观').click();
+        releaseCatalog.resolve();
+        await style('--faber-radius', '15px');
+        if (width === 375) await button('保留外观').click();
+        await page.reload();
+        await style('--faber-radius', '15px');
+        await page.emulateMedia({ colorScheme: 'light' });
+        await style('background-color', 'rgb(16, 24, 25)');
+        await summary.click();
+
+        const assetUrl = (response, path) => response.url().includes('/studio/rev-') && response.url().endsWith('/assets/' + path);
+        const resource = page.waitForResponse(response => assetUrl(response, 'paper.png'));
+        const font = page.waitForResponse(response => assetUrl(response, 'probe.woff'));
         await selectTheme('studio');
         assert.equal((await resource).status(), 200);
+        assert.equal((await font).status(), 200);
+        await style('--faber-radius', '30px');
         assert.equal(await page.locator('header').evaluate(async element => {
             const image = new Image();
             image.src = getComputedStyle(element).backgroundImage.slice(5, -2);
             await image.decode();
             return image.naturalWidth;
         }), 1);
-        await style('--faber-radius', '30px');
-        await selectMode('dark');
         await button('保留外观').click();
         await page.reload();
         await style('--faber-radius', '30px');
         await page.emulateMedia({ colorScheme: 'light' });
         await style('background-color', 'rgb(16, 24, 25)');
 
-        await page.setViewportSize({ width: 375, height: 812 });
         await summary.click();
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-        writeFileSync(join(pack, 'theme.css'), ':root { --faber-radius: 31px } header { background-image:url(assets/paper.png) }');
+        writeFileSync(join(pack, 'theme.css'), packageCss(31));
+        const goodPath = page.waitForResponse(response => assetUrl(response, 'paper.png'));
         await button('刷新主题列表').click();
         await style('--faber-radius', '31px');
-        rmSync(join(pack, 'assets', 'paper.png'));
+
+        const previousImage = (await goodPath).url();
+        const broken = page.waitForResponse(response => assetUrl(response, 'paper.png') && response.url() !== previousImage);
+        writeFileSync(png, imageBytes.subarray(0, 8));
+        await button('刷新主题列表').click();
+        assert.equal((await broken).status(), 200);
+        await page.getByText(/内置主题.*图片和字体/).waitFor();
+        await style('--faber-radius', '22px');
+        writeFileSync(png, imageBytes);
+        await button('刷新主题列表').click();
+        await style('--faber-radius', '31px');
+
+        writeFileSync(woff, fontBytes.subarray(0, 4));
+        await button('刷新主题列表').click();
+        await page.getByText(/内置主题.*图片和字体/).waitFor();
+        await style('--faber-radius', '22px');
+        writeFileSync(woff, fontBytes);
+        await button('刷新主题列表').click();
+        await style('--faber-radius', '31px');
+
+        const olderPng = Promise.withResolvers();
+        const releasePng = Promise.withResolvers();
+        await page.route('**/studio/rev-*/assets/paper.png', async route => {
+            olderPng.resolve(route.request().url());
+            await releasePng.promise;
+            await route.continue();
+        }, { times: 1 });
+        await button('刷新主题列表').click();
+        const previousRequest = await olderPng.promise;
+        await selectTheme('mist');
+        await style('--faber-radius', '15px');
+        const lateImage = page.waitForResponse(response => response.url() === previousRequest);
+        releasePng.resolve();
+        assert.equal(await (await lateImage).finished(), null);
+        await style('--faber-radius', '15px');
+        assert.equal(await page.locator('#appearance-theme').inputValue(), 'mist');
+        await button('取消预览').click();
+        await style('--faber-radius', '31px');
+
+        rmSync(png);
         await button('刷新主题列表').click();
         await page.getByText(/所选主题不可用/).waitFor();
         await style('--faber-radius', '22px');
@@ -289,16 +363,18 @@ async function exerciseThemes(browser, origin) {
             theme: 'hidden', mode: 'dark', custom: true,
         })));
         await page.reload();
-        await page.locator('link[href*="/hidden/theme.css"][media=all]').waitFor({ state: 'attached' });
+        await page.locator('link[href*="/hidden/rev-"][media=all]').waitFor({ state: 'attached' });
         await page.goto(origin + '/?theme=default');
         await summary.waitFor();
         await style('background-color', 'rgb(244, 247, 247)');
-        assert.equal(await page.locator('link[href*="/hidden/theme.css"]').count(), 0);
+        assert.equal(await page.locator('link[href*="/hidden/rev-"]').count(), 0);
         assert.deepEqual(failures, []);
     } finally {
         await page.close();
+        rmSync(join(home, 'themes'), { recursive: true, force: true });
+        rmSync(join(home, 'custom.css'), { force: true });
     }
-    console.log('Offline themes passed with a local package image, preview, persistence, refresh and recovery.');
+    console.log(`Offline themes passed at ${width}px with delayed discovery, damaged PNG and WOFF recovery, and a late old resource.`);
 }
 
 // Replay the 0.3.5 service frames while retaining actual static asset hosting and CSP.
@@ -556,7 +632,8 @@ try {
     running = true;
     browser = await chromium.launch({ headless: !!process.env.CI });
     await exercise(browser, 'http://127.0.0.1:' + port);
-    await exerciseThemes(browser, 'http://127.0.0.1:' + port);
+    await exerciseThemes(browser, 'http://127.0.0.1:' + port, 1280);
+    await exerciseThemes(browser, 'http://127.0.0.1:' + port, 375);
 } finally {
     await browser?.close();
     if (running) run('serve', 'stop');
