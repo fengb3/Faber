@@ -45,6 +45,7 @@ export class CameraPanel extends LitElement {
     #identity?: string;
     #run?: AbortController;
     #timer?: number;
+    #resumeMedia = false;
     #player?: CameraPlayer;
     #picture?: string;
     #backup?: string;
@@ -68,7 +69,7 @@ export class CameraPanel extends LitElement {
     override connectedCallback() {
         super.connectedCallback();
         const lifetime = this.#lifetime = new AbortController();
-        document.addEventListener('visibilitychange', () => this.#syncWake(), { signal: lifetime.signal });
+        document.addEventListener('visibilitychange', () => this.#visibilityChanged(), { signal: lifetime.signal });
         document.addEventListener('fullscreenchange', () => {
             if (this.#nativeTarget && document.fullscreenElement !== this.#nativeTarget) this.#leaveFullscreen();
         }, { signal: lifetime.signal });
@@ -150,6 +151,7 @@ export class CameraPanel extends LitElement {
 
     #stopMedia(clear: boolean) {
         window.clearTimeout(this.#timer);
+        this.#timer = undefined;
         const video = this.querySelector('video');
         const canvas = this.querySelector('canvas');
         if (!clear && this.#live && video && canvas) this.#savePicture(video, canvas);
@@ -159,6 +161,7 @@ export class CameraPanel extends LitElement {
         this.#run = undefined;
         this.#live = false;
         if (clear) {
+            this.#resumeMedia = false;
             this.#picture = undefined;
             this.#backup = undefined;
             if (canvas) canvas.width = 1;
@@ -172,9 +175,14 @@ export class CameraPanel extends LitElement {
 
     #start(printer: string, mode: Mode, lens?: string, delay = 1000) {
         this.#stopMedia(false);
+        this.#resumeMedia = false;
         if (!lens || !this.client) {
             this.#notice = mode === 'snapshot' ? '当前镜头未提供截图' : '当前镜头未提供实况';
             this.requestUpdate();
+            return;
+        }
+        if (document.visibilityState !== 'visible') {
+            this.#pauseForVisibility();
             return;
         }
         const canvas = this.querySelector('canvas')!;
@@ -203,7 +211,7 @@ export class CameraPanel extends LitElement {
                     this.#picture = frame.observedAt;
                     this.#backup = frame.observedAt;
                     this.#notice = '截图';
-                    if (!this.#override && this.#policy === 'refresh')
+                    if (this.#policy === 'refresh')
                         this.#timer = window.setTimeout(() => this.#start(printer, mode, lens), 15000);
                 } else {
                     for await (const frame of liveFrames(response)) {
@@ -257,21 +265,41 @@ export class CameraPanel extends LitElement {
                     this.#timer = window.setTimeout(() => this.#start(printer, mode, lens, Math.min(delay * 2, 15000)), delay);
                 } else {
                     this.#notice = '截图获取失败';
-                    if (!this.#override && this.#policy === 'refresh')
+                    if (this.#policy === 'refresh')
                         this.#timer = window.setTimeout(() => this.#start(printer, mode, lens), 15000);
                 }
             } finally {
                 window.clearTimeout(deadline);
+                if (this.#run === run && mode === 'snapshot') this.#run = undefined;
                 this.requestUpdate();
             }
         })();
     }
 
     #selectMode(mode: Mode) {
-        this.#override = mode;
+        if (mode !== this.#mode) this.#override = mode;
         const printer = this.feed?.printerId ?? '';
         this.#mode = mode;
         this.#start(printer, mode, this.#lens && lensPath(this.#lens, printer, mode));
+    }
+
+    #pauseForVisibility() {
+        this.#stopMedia(false);
+        this.#resumeMedia = true;
+        this.#notice = '页面在后台，已暂停取帧';
+        this.requestUpdate();
+    }
+
+    #visibilityChanged() {
+        this.#syncWake();
+        if (document.visibilityState !== 'visible') {
+            if (this.#run || this.#timer !== undefined) this.#pauseForVisibility();
+            return;
+        }
+        if (this.#resumeMedia && this.#mode && this.#lens && this.feed) {
+            const printer = this.feed.printerId;
+            this.#start(printer, this.#mode, lensPath(this.#lens, printer, this.#mode));
+        }
     }
 
     #selectPolicy(event: Event) {

@@ -21,6 +21,7 @@ const assets = Object.fromEntries([['/', 'index.html', 'text/html'], ['/dashboar
     [url, { type, data: readFileSync(new URL('../dist/' + name, import.meta.url)) }]));
 const calls = [];
 const active = new Set();
+const pendingSnapshots = new Set();
 const errors = [];
 let statusSocket;
 let statusSub;
@@ -80,7 +81,11 @@ const server = createServer((request, response) => {
         const send = () => response.writeHead(200, { 'Content-Type': 'video/h264', 'Content-Length': frame.length,
             'X-Observed-At': new Date().toISOString() }).end(frame);
         const timer = setTimeout(send, snapshotDelay);
-        response.on('close', () => clearTimeout(timer));
+        pendingSnapshots.add(timer);
+        response.on('close', () => {
+            clearTimeout(timer);
+            pendingSnapshots.delete(timer);
+        });
         return;
     }
     assert.equal(operation, 'live');
@@ -159,6 +164,12 @@ async function exercise(browser, origin, mobile) {
     });
     await page.addInitScript(({ token, mobile }) => {
         localStorage.setItem('faber.accessToken', token);
+        let visibility = document.visibilityState;
+        Object.defineProperty(document, 'visibilityState', { get: () => visibility });
+        window.setReplayVisibility = value => {
+            visibility = value;
+            document.dispatchEvent(new Event('visibilitychange'));
+        };
         if (mobile) {
             Object.defineProperty(navigator, 'wakeLock', { value: undefined });
             Object.defineProperty(Element.prototype, 'requestFullscreen', { value: undefined });
@@ -214,6 +225,22 @@ async function exercise(browser, origin, mobile) {
     assert.equal(subscriptions, 1);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     assert.ok(!(await page.content()).includes(token));
+    const visibility = value => page.evaluate(state => window.setReplayVisibility(state), value);
+    await visibility('hidden');
+    await visibility('visible');
+    assert.equal(calls.length, 1);
+    if (!mobile) {
+        snapshotDelay = 2000;
+        await page.getByRole('button', { name: '刷新截图' }).click();
+        await eventually(() => pendingSnapshots.size, 1);
+        await visibility('hidden');
+        await eventually(() => pendingSnapshots.size, 0);
+        assert.equal(calls.length, 2);
+        snapshotDelay = 0;
+        await visibility('visible');
+        await page.getByText('截图', { exact: true }).waitFor();
+        assert.equal(calls.length, 3);
+    }
     await page.getByRole('button', { name: '播放实况' }).click();
     await page.getByText('实况', { exact: true }).waitFor();
     await eventually(() => picture(page), 'red');
@@ -229,6 +256,21 @@ async function exercise(browser, origin, mobile) {
             assert.equal(active.size, 1);
         }
     }
+
+    const liveBeforeHidden = calls.length;
+    await visibility('hidden');
+    await eventually(() => active.size, 0);
+    assert.equal(await page.locator('video[src]').count(), 0);
+    progress = 40;
+    sample(ids[0]);
+    await page.locator('faber-progress').getByText('40%').waitFor();
+    assert.equal(calls.length, liveBeforeHidden);
+    progress = 32;
+    sample(ids[0]);
+    await visibility('visible');
+    await page.getByText('实况', { exact: true }).waitFor();
+    assert.equal(calls.length, liveBeforeHidden + 1);
+    assert.equal(active.size, 1);
 
     await page.getByRole('button', { name: '相机全屏' }).click();
     await page.locator('.camera-overlay').getByText('进度 32% · 剩余 12 分钟').waitFor();
@@ -254,7 +296,12 @@ async function exercise(browser, origin, mobile) {
     stream.drop();
     await page.getByText('实况中断，正在重试…').waitFor();
     await eventually(() => active.size, 0);
+    await visibility('hidden');
+    const requestsWhileHidden = calls.length;
+    await new Promise(resolve => setTimeout(resolve, 1100));
+    assert.equal(calls.length, requestsWhileHidden);
     refusedLive = false;
+    await visibility('visible');
     await page.getByText('实况', { exact: true }).waitFor();
     await eventually(() => picture(page), 'blue');
 
@@ -264,13 +311,26 @@ async function exercise(browser, origin, mobile) {
         await page.getByRole('button', { name: '退出全屏' }).click();
     }
     snapshotDelay = 300;
+    const releasesBeforeSwitch = mobile ? 0 : await page.evaluate(() => window.wakeReleases);
+    if (mobile) {
+        await visibility('hidden');
+        await eventually(() => active.size, 0);
+    }
+    const beforeSwitch = calls.length;
     await page.getByLabel('打印机').selectOption(ids[1]);
     await page.getByRole('heading', { name: names[1] }).waitFor();
     assert.equal(await picture(page), 'empty');
     await eventually(() => active.size, 0);
+    if (mobile) {
+        await page.getByLabel('加载策略').selectOption('live');
+        await page.getByLabel('加载策略').selectOption('snapshot');
+        assert.equal(calls.length, beforeSwitch);
+        await visibility('visible');
+    }
     await page.getByText('截图', { exact: true }).waitFor();
     await eventually(() => picture(page), 'blue');
-    if (!mobile) await eventually(() => page.evaluate(() => window.wakeReleases), 1);
+    assert.deepEqual(calls.slice(beforeSwitch), [{ printer: ids[1], operation: 'snapshot' }]);
+    if (!mobile) await eventually(() => page.evaluate(() => window.wakeReleases), releasesBeforeSwitch + 1);
     assert.equal(subscriptions, 2);
     assert.equal(unsubscriptions, 1);
     invalidUrl = true;
@@ -293,14 +353,28 @@ async function exercise(browser, origin, mobile) {
     await page.getByText('截图获取失败').waitFor();
     await page.getByText('历史画面', { exact: false }).waitFor();
     snapshotFails = false;
-    const beforeRefresh = calls.length;
     await page.getByLabel('加载策略').selectOption('refresh');
     await page.getByText('截图', { exact: true }).waitFor();
-    await eventually(() => calls.length >= beforeRefresh + 2, true, 18000);
+    const beforeRefresh = calls.length;
+    await page.getByRole('button', { name: '刷新截图' }).click();
+    await eventually(() => calls.length, beforeRefresh + 1);
+    await page.getByText('截图', { exact: true }).waitFor();
+    await eventually(() => calls.length, beforeRefresh + 2, 18000);
+    if (!mobile) {
+        snapshotFails = true;
+        await page.getByRole('button', { name: '刷新截图' }).click();
+        await page.getByText('截图获取失败').waitFor();
+        assert.equal(calls.length, beforeRefresh + 3);
+        snapshotFails = false;
+        await eventually(() => calls.length, beforeRefresh + 4, 18000);
+        await page.getByText('截图', { exact: true }).waitFor();
+    }
     await page.getByLabel('加载策略').selectOption('live');
     await page.getByText('实况', { exact: true }).waitFor();
     if (mobile) {
         // A revoked grant also closes the real server's authenticated socket.
+        await visibility('hidden');
+        await eventually(() => active.size, 0);
         revoked = true;
         statusSocket.close();
     } else {
@@ -308,8 +382,11 @@ async function exercise(browser, origin, mobile) {
         [...active][0].drop();
     }
     await page.getByText('授权已失效', { exact: false }).waitFor();
+    const beforeVisible = calls.length;
+    if (mobile) await visibility('visible');
     await eventually(() => active.size, 0);
     await eventually(() => closed, true);
+    assert.equal(calls.length, beforeVisible);
     assert.equal(await page.locator('faber-camera, faber-readings, video, canvas').count(), 0);
     assert.equal(await page.evaluate(() => localStorage.getItem('faber.accessToken')), null);
     assert.equal(await page.evaluate(() => localStorage.getItem('faber.cameraPolicy')), 'live');
