@@ -7,6 +7,22 @@ import { liveFrames, snapshotFrame } from './camera-stream';
 import { CameraPlayer, copyPicture, showSnapshot, supportsLive, UnsupportedLive } from './camera-player';
 import { alertStatus } from './alerts';
 
+const icons = {
+    refresh: 'M20 11a8 8 0 1 0-2 7 M20 4v7h-7',
+    play: 'M6 4v16l14-8z',
+    camera: 'M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5',
+    page: 'M4 4h16v16H4zM4 9h16',
+    theater: 'M3 5h18v14H3zM7 9h10v6H7z',
+    policy: 'M5 3v7m0 4v7m7-18v2m0 4v12m7-18v11m0 4v3M2 10h6v4H2zM9 5h6v4H9zM16 14h6v4h-6z',
+    awake: 'M3 4h18v13H3zM12 17v4m-5 0h10',
+};
+
+function icon(key: keyof typeof icons) {
+    return html`<svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18"
+        stroke="currentColor" stroke-width="1.8" fill=${key === 'play' ? 'currentColor' : 'none'}
+        stroke-linecap="round" stroke-linejoin="round"><path d=${icons[key]}/></svg>`;
+}
+
 const policies = {
     snapshot: '进入时获取一帧',
     refresh: '每 15 秒刷新截图',
@@ -459,20 +475,20 @@ export class CameraPanel extends LitElement {
                     }}>显示控件</button>` : nothing}
                 <div class="camera-controls" ?hidden=${this.#hidden}>
                     ${this.#full ? html`<button class="camera-exit" @click=${this.#leaveFullscreen}>退出全屏</button>` : nothing}
-                    ${snapshot ? html`<button @click=${() => this.#selectMode('snapshot')}>${this.#mode === 'live' ? '返回截图' : '刷新截图'}</button>` : nothing}
+                    ${snapshot ? html`<button class="still" @click=${() => this.#selectMode('snapshot')}>${icon('refresh')}${this.#mode === 'live' ? '返回截图' : '刷新截图'}</button>` : nothing}
                     ${live && this.#mode !== 'live' && supportsLive && !this.#unsupported
-                        ? html`<button @click=${() => this.#selectMode('live')}>播放实况</button>` : nothing}
+                        ? html`<button class="play" @click=${() => this.#selectMode('live')}>${icon('play')}播放实况</button>` : nothing}
                     ${!this.#full && (snapshot || live) ? html`
-                        <button @click=${() => this.#fullscreen('camera')}>相机全屏</button>
+                        <button class="tool" title="相机全屏" aria-label="相机全屏" @click=${() => this.#fullscreen('camera')}>${icon('camera')}</button>
                         ${this.widget ? nothing : html`
-                            <button @click=${() => this.#fullscreen('page')}>页面全屏</button>
-                            <button @click=${() => this.#fullscreen('theater')}>沉浸模式</button>`}` : nothing}
-                    ${snapshot || live ? html`<label>加载策略 <select .value=${this.#policy} @change=${this.#selectPolicy}>
+                            <button class="tool" title="页面全屏" aria-label="页面全屏" @click=${() => this.#fullscreen('page')}>${icon('page')}</button>
+                            <button class="tool" title="沉浸模式" aria-label="沉浸模式" @click=${() => this.#fullscreen('theater')}>${icon('theater')}</button>`}` : nothing}
+                    ${snapshot || live ? html`<label class="policy" title="加载策略">${icon('policy')}<span>加载策略</span><select aria-label="加载策略" .value=${this.#policy} @change=${this.#selectPolicy}>
                         ${Object.entries(policies).map(([value, label]) => html`<option value=${value} ?selected=${value === this.#policy}>${label}</option>`)}
                     </select></label>` : nothing}
                     ${this.#full ? html`<label><input type="checkbox" .checked=${this.#overlay}
                         @change=${(event: Event) => { this.#overlay = (event.target as HTMLInputElement).checked; this.requestUpdate(); }}> 信息叠加</label>` : nothing}
-                    ${snapshot || live ? html`<button aria-pressed=${this.#keepAwake} @click=${this.#toggleWake}>屏幕常亮</button>` : nothing}
+                    ${snapshot || live ? html`<button class="tool" title="屏幕常亮" aria-label="屏幕常亮" aria-pressed=${this.#keepAwake} @click=${this.#toggleWake}>${icon('awake')}</button>` : nothing}
                     ${live && (!supportsLive || this.#unsupported) ? html`<span>此浏览器无法播放该实况，可查看可用截图</span>` : nothing}
                     ${this.#wakeText ? html`<span role="status">${this.#wakeText}</span>` : nothing}
                 </div>

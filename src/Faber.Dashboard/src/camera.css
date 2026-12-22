@@ -12,9 +12,32 @@
 .camera-controls :is(button, label, select, input), .camera-reveal {
     width:auto; margin:0; min-width:0; font:inherit; border-radius:8px }
 .camera-controls button, .camera-reveal { padding:.45rem .75rem; font-weight:600 }
+.camera-controls button { display:inline-flex; align-items:center; justify-content:center; gap:.3rem }
+.camera-controls .tool, .camera-controls .still {
+    background:var(--faber-surface); color:var(--ink); border:1px solid var(--faber-control-border)
+}
+.camera-controls .tool { padding:.55rem; border-color:transparent }
+.camera-controls .tool[aria-pressed=true] { color:var(--accent); border-color:currentColor }
+.camera-controls .tool:hover:not(:disabled), .camera-controls .still:hover:not(:disabled) {
+    background:var(--faber-surface-muted); color:var(--accent)
+}
 .camera-controls label { display:flex; align-items:center; gap:.5rem; font-size:.92rem }
 .camera-controls select { padding:.4rem; color:var(--ink); background:var(--faber-surface); border:1px solid var(--line) }
 .camera-controls span { font-size:.9rem }
+.camera-controls .policy svg { display:none }
+.monitor .camera-controls { padding:.55rem; gap:.3rem; font-size:.9rem }
+.monitor .camera-controls label { margin-left:auto; font-size:.82rem; min-width:0; flex-wrap:wrap }
+.monitor .camera-controls select { max-width:100% }
+@media (max-width:760px) {
+    .monitor .camera-controls { padding:.3rem; gap:.15rem; font-size:.8rem }
+    .monitor .camera-controls button { padding:.55rem .35rem; min-height:2.2rem }
+    .monitor .camera-controls .tool { min-width:2rem }
+    .monitor .camera-controls .policy { position:relative; justify-content:center; width:2rem; height:2.25rem }
+    .monitor .policy svg { display:block }
+    .monitor .policy span { display:none }
+    .monitor .policy select { position:absolute; inset:0; opacity:0; width:100%; cursor:pointer }
+    .monitor .policy:focus-within { outline:2px solid var(--faber-focus) }
+}
 .camera-panel[data-empty] .camera-stage { aspect-ratio:auto; background:transparent }
 .camera-panel[data-empty] .camera-info { position:static; background:transparent; color:var(--muted) }
 .camera-panel[data-empty] .camera-controls { display:none }
