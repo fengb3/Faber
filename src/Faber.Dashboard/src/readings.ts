@@ -83,12 +83,12 @@ class ProgressDial extends TaskReading {
     }
 }
 
-const states: Record<string, string> = {
+export const states: Record<string, string> = {
     online: '在线', offline: '离线', unknown: '待确认', unconfigured: '未配置',
     reconnecting: '重新连接中', error: '连接异常',
 };
 
-const phases: Record<string, string> = {
+export const phases: Record<string, string> = {
     idle: '空闲', preparing: '准备中', running: '打印中', paused: '已暂停', ended: '已结束',
 };
 

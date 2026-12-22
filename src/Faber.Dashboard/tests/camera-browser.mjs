@@ -8,6 +8,7 @@ import { chromium } from 'playwright';
 const ids = ['10000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000002'];
 const token = 'local-camera-check';
 const names = ['回放甲', '回放乙'];
+let registry = ids.map((id, index) => ({ id, name: names[index], driver: 'bambu', via: 'lan' }));
 const topics = ['printer.alert', 'printer.cameras', 'printer.connection', 'printer.job', 'printer.progress'];
 const toFrames = name => {
     const data = readFileSync(new URL(`./fixtures/${name}.h264`, import.meta.url));
@@ -34,6 +35,7 @@ let snapshotFails;
 let snapshotDelay;
 let refusedLive;
 let invalidUrl;
+let deviceDenied;
 
 function json(response, body) {
     response.setHeader('Content-Type', 'application/json');
@@ -65,16 +67,16 @@ const server = createServer((request, response) => {
     assert.equal(request.headers.authorization, 'Bearer ' + token);
     response.setHeader('Cache-Control', 'no-store');
     if (revoked) return response.writeHead(401).end();
-    if (url.pathname === '/api/v1/printers') return json(response, { items: ids.map((id, index) =>
-        ({ id, name: names[index], driver: 'bambu', via: 'lan' })) });
+    if (url.pathname === '/api/v1/printers') return json(response, { items: registry });
     if (url.pathname === '/api/v1/topics') return json(response, { items: topics.map(topic => ({ topic })) });
     const [, , , , printer, , lens, operation] = url.pathname.split('/');
-    const device = ids.indexOf(printer);
+    const device = registry.findIndex(item => item.id === printer);
     assert.ok(device >= 0);
     assert.equal(lens, 'default');
     assert.equal(url.search, '');
     calls.push({ printer, operation });
     if (cameraDenied) return response.writeHead(401).end();
+    if (printer === deviceDenied) return response.writeHead(403).end();
     if (operation === 'snapshot') {
         if (snapshotFails) return response.writeHead(503).end();
         const frame = frames[device || color][0];
@@ -110,18 +112,22 @@ const server = createServer((request, response) => {
     });
 });
 
-function sample(printer, type = 'update') {
+function statusData(printer, code = 123) {
     const base = '/api/v1/printers/' + printer + '/cameras/default/';
     const observedAt = new Date().toISOString();
-    statusSocket.send(JSON.stringify({ type, subId: statusSub, printerId: printer, data: {
+    return {
         connection: { state: 'online' }, job: { observedAt, phase },
         progress: { observedAt, percent: progress, remainingMinutes: 12 },
         alert: { sources: [{ source: 'hms', coverage: 'complete',
-            active: [{ alertId: 'test', code: 123, confirmed: true }] }] },
+            active: code == null ? [] : [{ alertId: String(code), code, confirmed: true, observedAt }] }] },
         cameras: { observedAt, coverage: 'complete', items: [{ id: 'cameras/default', type: 'faber.camera',
             values: { current: true, available: true, snapshotUrl: base + 'snapshot',
                 liveUrl: invalidUrl ? 'https://invalid.example/replay?' + token : base + 'live' } }] },
-    } }));
+    };
+}
+
+function sample(printer, type = 'update', data = statusData(printer)) {
+    statusSocket.send(JSON.stringify({ type, subId: statusSub, printerId: printer, data }));
 }
 
 async function eventually(read, expected, timeout = 10000) {
@@ -164,6 +170,7 @@ async function exercise(browser, origin, mobile) {
     });
     await page.addInitScript(({ token, mobile }) => {
         localStorage.setItem('faber.accessToken', token);
+        localStorage.setItem('faber.lastPage', '10000000-0000-0000-0000-000000000001');
         let visibility = document.visibilityState;
         Object.defineProperty(document, 'visibilityState', { get: () => visibility });
         window.setReplayVisibility = value => {
@@ -274,7 +281,22 @@ async function exercise(browser, origin, mobile) {
 
     await page.getByRole('button', { name: '相机全屏' }).click();
     await page.locator('.camera-overlay').getByText('进度 32% · 剩余 12 分钟').waitFor();
-    await page.getByText('告警 hms · 123').waitFor();
+    await page.getByText('告警 hms · 123', { exact: true }).waitFor();
+    const beforeAlertChanges = calls.length;
+    const list = page.locator('faber-alerts');
+    sample(ids[0], 'update', { alert: statusData(ids[0], 321).alert });
+    await page.getByText('告警 hms · 321', { exact: true }).waitFor();
+    await eventually(() => page.title(), '⚠ 1 条告警 · 回放甲 · Faber');
+    const warningIcon = await page.locator('link[rel=icon]').getAttribute('href');
+    sample(ids[0], 'update', { alert: statusData(ids[0], 321).alert });
+    await eventually(() => list.locator('li').count(), 1);
+    sample(ids[0], 'update', { alert: statusData(ids[0], null).alert });
+    await page.getByText('无当前告警').waitFor({ state: 'attached' });
+    await eventually(() => page.title(), '回放甲 · Faber');
+    assert.notEqual(await page.locator('link[rel=icon]').getAttribute('href'), warningIcon);
+    assert.equal(await page.getByText('告警 hms · 321', { exact: true }).count(), 0);
+    assert.equal(calls.length, beforeAlertChanges);
+    assert.equal(active.size, 1);
     await page.getByRole('button', { name: '屏幕常亮' }).click();
     await page.getByText(mobile ? '浏览器或当前地址不支持常亮' : '屏幕常亮已启用', { exact: !mobile }).waitFor();
     await page.locator('.camera-stage').click({ position: { x: 20, y: 150 } });
@@ -394,6 +416,115 @@ async function exercise(browser, origin, mobile) {
     assert.deepEqual(errors, []);
 }
 
+async function exerciseOverview(browser, origin) {
+    calls.length = 0;
+    revoked = cameraDenied = snapshotFails = invalidUrl = false;
+    snapshotDelay = 0;
+    phase = 'running';
+    progress = 32;
+    deviceDenied = ids[0];
+    const newId = '10000000-0000-0000-0000-000000000003';
+    const byId = new Map(ids.map((id, index) => [id, statusData(id, 400 + index)]));
+    const sessions = [];
+
+    for (const [width, height] of [[1280, 800], [375, 812]]) {
+        const context = await browser.newContext({
+            viewport: { width, height }, hasTouch: width < 400, isMobile: width < 400,
+            storageState: { cookies: [], origins: [{ origin, localStorage: [
+                { name: 'faber.accessToken', value: token }, { name: 'faber.cameraPolicy', value: 'live' },
+            ] }] },
+        });
+        const page = await context.newPage();
+        page.on('pageerror', error => errors.push(error.message));
+        page.on('console', message => {
+            if (/Content Security Policy/i.test(message.text())) errors.push(message.text());
+        });
+        const session = { context, page, filters: [], denied: false };
+        sessions.push(session);
+        await page.route('**/*', route => {
+            const url = new URL(route.request().url());
+            assert.equal(url.origin, origin);
+            if (session.denied && url.pathname.startsWith('/api/')) return route.fulfill({ status: 401 });
+            return route.continue();
+        });
+        await page.routeWebSocket('**/api/v1/events', socket => {
+            socket.onMessage(message => {
+                const { op, subId, printerIds, requestId } = JSON.parse(message);
+                if (op === 'auth') socket.send(JSON.stringify({ type: 'ready', requestId }));
+                if (op !== 'subscribe') return;
+                const send = (printerId, data, type = 'update') =>
+                    socket.send(JSON.stringify({ type, printerId, subId, data }));
+                session.filters.push({ printerIds, send, socket });
+                for (const id of printerIds) send(id, byId.get(id), 'snapshot');
+            });
+        });
+        await page.goto(origin);
+        await page.getByRole('heading', { name: '多机概览' }).waitFor();
+        await page.getByText('截图暂不可用').waitFor();
+        await page.locator('faber-overview-card canvas:visible').waitFor();
+        await eventually(() => page.title(), '⚠ 2 条告警 · 多机概览 · Faber');
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+        assert.deepEqual(session.filters.at(-1).printerIds, ids);
+        assert.ok(!(await page.content()).includes(token));
+        if (process.env.FABER_SCREENSHOTS) await page.screenshot({
+            path: process.env.FABER_SCREENSHOTS + '/overview-' + width + '.png', fullPage: true,
+        });
+    }
+    assert.ok(calls.length >= 4 && calls.every(call => call.operation === 'snapshot'));
+    const [desktop, phone] = sessions;
+    const offline = { connection: { state: 'offline' }, alert: null, cameras: null, progress: null };
+    byId.set(ids[0], offline);
+    for (const session of sessions) {
+        const { send } = session.filters.at(-1);
+        send(ids[0], offline);
+        send(ids[1], { progress: { percent: 67, remainingMinutes: 5 } });
+        await session.page.getByText('离线', { exact: true }).waitFor();
+        await session.page.getByText(/67%/).waitFor();
+        await eventually(() => session.page.title(), '⚠ 1 条告警 · 多机概览 · Faber');
+    }
+    const restored = statusData(ids[0], 710);
+    byId.set(ids[0], restored);
+    desktop.filters.at(-1).send(ids[0], restored, 'snapshot');
+    await eventually(() => desktop.page.title(), '⚠ 2 条告警 · 多机概览 · Faber');
+    await desktop.page.getByRole('button', { name: '查看 ' + names[0] }).click();
+    await desktop.page.getByRole('heading', { name: names[0] }).waitFor();
+    const disconnected = desktop.filters.at(-1);
+    byId.set(ids[0], statusData(ids[0], 711));
+    await disconnected.socket.close();
+    await desktop.page.locator('faber-alerts').getByText('hms · 711').waitFor();
+    assert.equal(await desktop.page.locator('faber-alerts').getByText('hms · 710').count(), 0);
+
+    await desktop.page.reload();
+    await desktop.page.getByRole('heading', { name: names[0] }).waitFor();
+    await phone.page.reload();
+    await phone.page.getByRole('heading', { name: '多机概览' }).waitFor();
+    registry[0].name = '回放甲改名';
+    await desktop.page.getByRole('heading', { name: '回放甲改名' }).waitFor({ timeout: 14000 });
+    assert.equal(await desktop.page.evaluate(() => localStorage.getItem('faber.lastPage')), ids[0]);
+    registry[0] = { ...registry[0], id: newId };
+    byId.set(newId, statusData(newId, null));
+    const old = desktop.filters.at(-1);
+    old.send(ids[0], {}, 'snapshot');
+    old.send(ids[0], statusData(ids[0], 999));
+    await desktop.page.getByRole('heading', { name: '多机概览' }).waitFor();
+    await desktop.page.getByRole('button', { name: '查看 回放甲改名' }).click();
+    await desktop.page.getByText('无当前告警').waitFor();
+    assert.equal(await desktop.page.evaluate(() => localStorage.getItem('faber.lastPage')), newId);
+    assert.equal(await desktop.page.locator('faber-alerts li').count(), 0);
+    await desktop.page.getByLabel('打印机').selectOption(ids[1]);
+    await desktop.page.locator('faber-alerts').getByText('hms · 401').waitFor();
+
+    phone.denied = true;
+    await phone.filters.at(-1).socket.close();
+    await phone.page.getByText('授权已失效', { exact: false }).waitFor();
+    assert.equal(await phone.page.locator('faber-overview-card').count(), 0);
+    assert.equal(await phone.page.evaluate(() => localStorage.getItem('faber.accessToken')), null);
+    desktop.filters.at(-1).send(ids[1], { alert: statusData(ids[1], 812).alert });
+    await desktop.page.locator('faber-alerts').getByText('hms · 812').waitFor();
+    for (const session of sessions) await session.context.close();
+    assert.deepEqual(errors, []);
+}
+
 server.listen(0, '127.0.0.1');
 await once(server, 'listening');
 const origin = 'http://faber.test:' + server.address().port;
@@ -404,7 +535,8 @@ const browser = await chromium.launch({
 try {
     await exercise(browser, origin, false);
     await exercise(browser, origin, true);
-    console.log(`Chrome ${browser.version()} camera replay passed at 1280×800 and 375×812.`);
+    await exerciseOverview(browser, origin);
+    console.log(`Chrome ${browser.version()} camera, alerts and overview replay passed at 1280×800 and 375×812.`);
 } finally {
     await browser.close();
     server.closeAllConnections();

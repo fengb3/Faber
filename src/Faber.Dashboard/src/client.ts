@@ -20,10 +20,17 @@ export interface PartGroup {
     items: PartItem[];
 }
 
+export interface AlertItem {
+    alertId: string;
+    code: number;
+    confirmed: boolean;
+    observedAt?: string;
+}
+
 export interface Readings extends Partial<Record<PartKind, PartGroup | null>> {
     cameras?: PartGroup | null;
-    alert?: { sources: { source: string; coverage: string;
-        active: { alertId: string; code: number; confirmed: boolean }[] }[] } | null;
+    alert?: { sources: { source: string; coverage: string; observedAt?: string;
+        active: AlertItem[] }[] } | null;
     progress?: {
         observedAt: string;
         percent?: number | null;
@@ -47,12 +54,12 @@ export interface Readings extends Partial<Record<PartKind, PartGroup | null>> {
     connection?: { state: string } | null;
 }
 
-type Listener = (data: Readings | undefined, snapshot: boolean) => void;
+type Listener = (data: Readings | undefined, snapshot: boolean, printerId: string) => void;
 type Subscription = {
-    printerId: string;
+    printerIds: string[];
     topics: string[];
     listeners: Set<Listener>;
-    data?: Readings;
+    readings: Map<string, Readings>;
 };
 
 interface Frame {
@@ -108,8 +115,8 @@ export class FaberClient {
         return this.#items<Printer>('printers');
     }
 
-    async topics(printerId: string) {
-        const items = await this.#items<{ topic: string }>('topics?printerId=' + encodeURIComponent(printerId));
+    async topics(printerId?: string) {
+        const items = await this.#items<{ topic: string }>(printerId ? 'topics?printerId=' + encodeURIComponent(printerId) : 'topics');
         return items.map(item => item.topic);
     }
 
@@ -160,29 +167,34 @@ export class FaberClient {
         };
     }
 
-    subscribe(printerId: string, topics: string[], listener: Listener): () => void {
+    subscribe(printerId: string, topics: string[], listener: Listener, group = [printerId]): () => void {
         if (!this.#ready || !topics.length) throw new Error();
         const sorted = [...new Set(topics)].sort();
+        const printerIds = [...new Set(group)].sort();
         let existing = [...this.#subscriptions].find(([, sub]) =>
-            sub.printerId === printerId && sub.topics.length === sorted.length &&
+            sub.printerIds.length === printerIds.length && printerIds.every((id, i) => sub.printerIds[i] === id) &&
+            sub.topics.length === sorted.length &&
             sorted.every((t, index) => sub.topics[index] === t));
         if (!existing) {
             const subId = String(++this.#sequence);
-            const sub: Subscription = { printerId, topics: sorted, listeners: new Set() };
+            const sub: Subscription = { printerIds, topics: sorted, listeners: new Set(), readings: new Map() };
             this.#socket!.send(JSON.stringify({
-                op: 'subscribe', requestId: subId, subId, topics: sorted, printerIds: [printerId],
+                op: 'subscribe', requestId: subId, subId, topics: sorted, printerIds,
             }));
             this.#subscriptions.set(subId, sub);
             existing = [subId, sub];
         }
         const [id, sub] = existing;
-        const notify: Listener = (data, snapshot) => listener(data, snapshot);
+        const notify: Listener = (data, snapshot, source) => {
+            if (source === printerId) listener(data, snapshot, source);
+        };
         sub.listeners.add(notify);
-        if (sub.data) notify(sub.data, true);
+        const cached = sub.readings.get(printerId);
+        if (cached) notify(cached, true, printerId);
         return () => {
             if (!sub.listeners.delete(notify) || sub.listeners.size) return;
             this.#subscriptions.delete(id);
-            sub.data = undefined;
+            sub.readings.clear();
             this.#socket?.send(JSON.stringify({
                 op: 'unsubscribe', requestId: String(++this.#sequence), subId: id,
             }));
@@ -191,11 +203,17 @@ export class FaberClient {
 
     #receive(frame: Frame) {
         const sub = frame.subId && this.#subscriptions.get(frame.subId);
-        if (!sub || frame.printerId !== sub.printerId || !frame.data) return;
-        if (frame.type === 'snapshot') sub.data = frame.data;
-        else if (frame.type === 'update' && sub.data) sub.data = { ...sub.data, ...frame.data };
+        const printerId = frame.printerId;
+        if (!sub || !printerId || !sub.printerIds.includes(printerId) || !frame.data) return;
+        const previous = sub.readings.get(printerId);
+        let data: Readings;
+        if (frame.type === 'snapshot') data = frame.data;
+        else if (frame.type === 'update' && previous) data = { ...previous, ...frame.data };
         else return;
-        for (const notify of sub.listeners) notify(sub.data, frame.type === 'snapshot');
+        // An empty snapshot is the registry removal marker. Ignore later deltas for that registration.
+        if (Object.keys(data).length) sub.readings.set(printerId, data);
+        else sub.readings.delete(printerId);
+        for (const notify of sub.listeners) notify(data, frame.type === 'snapshot', printerId);
     }
 
     close() {
@@ -206,8 +224,9 @@ export class FaberClient {
         this.#token = '';
         socket?.close();
         for (const sub of this.#subscriptions.values()) {
-            sub.data = undefined;
-            for (const notify of sub.listeners) notify(undefined, false);
+            sub.readings.clear();
+            for (const printerId of sub.printerIds)
+                for (const notify of sub.listeners) notify(undefined, false, printerId);
             sub.listeners.clear();
         }
         this.#subscriptions.clear();

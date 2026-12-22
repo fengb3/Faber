@@ -246,6 +246,7 @@ async function replayParts(browser, paired, origin, localOnly) {
         send = data;
     }
 
+    await page.addInitScript(() => localStorage.setItem('faber.lastPage', 'first'));
     const panel = page.locator('faber-parts');
     const independent = page.locator('faber-part');
     const card = id => panel.locator(`[data-part-id="${id}"]`);
