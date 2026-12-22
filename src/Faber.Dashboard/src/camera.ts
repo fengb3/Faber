@@ -4,6 +4,7 @@ import type { FaberClient, PartItem } from './client';
 import type { Display, Feed } from './feed';
 import { liveFrames, snapshotFrame } from './camera-stream';
 import { CameraPlayer, copyPicture, showSnapshot, supportsLive, UnsupportedLive } from './camera-player';
+import { alertStatus } from './alerts';
 
 const policies = {
     snapshot: '进入时获取一帧',
@@ -25,9 +26,17 @@ function savedPolicy(): Policy {
     return 'snapshot';
 }
 
-function lensPath(item: PartItem, printer: string, mode: Mode) {
+export function lensPath(item: PartItem, printer: string, mode: Mode) {
     const lens = /^cameras\/([\w.-]{1,128})$/.exec(item.id)?.[1];
     return lens && item.values[mode + 'Url'] === `/api/v1/printers/${printer}/cameras/${lens}/${mode}` ? lens : undefined;
+}
+
+export function currentCamera(display?: Display) {
+    const cameras = display?.loss ? undefined : display?.sample?.cameras?.items.filter(item => item.type === 'faber.camera');
+    const camera = cameras?.find(item => item.values.current === true)
+        ?? cameras?.find(item => item.values.current !== false && item.values.available !== false
+            && (item.values.snapshotUrl || item.values.liveUrl));
+    return camera?.values.available === false ? undefined : camera;
 }
 
 export class CameraPanel extends LitElement {
@@ -111,11 +120,7 @@ export class CameraPanel extends LitElement {
 
     #reconcile() {
         const group = this.#display?.sample?.cameras;
-        const cameras = group?.items.filter(item => item.type === 'faber.camera');
-        const camera = cameras?.find(item => item.values.current === true)
-            ?? cameras?.find(item => item.values.current !== false && item.values.available !== false
-                && (item.values.snapshotUrl || item.values.liveUrl));
-        this.#lens = this.#display?.loss || !this.client?.ready || camera?.values.available === false ? undefined : camera;
+        this.#lens = this.client?.ready ? currentCamera(this.#display) : undefined;
         const printer = this.feed?.printerId ?? '';
         const snapshot = this.#lens && lensPath(this.#lens, printer, 'snapshot');
         const live = this.#lens && lensPath(this.#lens, printer, 'live');
@@ -406,7 +411,7 @@ export class CameraPanel extends LitElement {
         if (!this.feed?.topics.includes('printer.cameras')) return nothing;
         const sample = this.#display?.loss ? undefined : this.#display?.sample;
         const progress = sample?.job?.phase === 'idle' ? null : sample?.progress;
-        const alerts = (sample?.alert?.sources ?? []).flatMap(source => source.active.map(item => ({ ...item, source: source.source })));
+        const { active: alerts, partial } = alertStatus(this.#display);
         const printer = this.feed.printerId;
         const snapshot = this.#lens && lensPath(this.#lens, printer, 'snapshot');
         const live = this.#lens && lensPath(this.#lens, printer, 'live');
@@ -428,6 +433,7 @@ export class CameraPanel extends LitElement {
                         ${progress?.remainingMinutes == null ? nothing : ' · 剩余 ' + progress.remainingMinutes + ' 分钟'}
                         ${alerts.slice(0, 3).map(item => html`<div>告警 ${item.source} · ${item.code}${item.confirmed ? '' : ' · 待核实'}</div>`)}
                         ${alerts.length > 3 ? html`<div>另有 ${alerts.length - 3} 条告警</div>` : nothing}
+                        ${partial ? html`<div>告警清单待核实</div>` : nothing}
                     </div>` : nothing}
                 </div>
                 ${this.#full ? html`<button class="camera-reveal" ?hidden=${!this.#hidden}

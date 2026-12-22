@@ -122,7 +122,7 @@ test('printer loss retains the last sample across retries, never across removal 
     assert.deepEqual(current.sample, { connection: online, job: null, progress: null });
     send('snapshot', previous);
     send('snapshot', {});
-    assert.deepEqual(current.sample, {});
+    assert.deepEqual(current, { removed: true });
 });
 
 test('one subscription, late replay, independent release and fresh subId after teardown', t => {
@@ -181,4 +181,42 @@ test('server abort invalidates every consumer and ignores late frames', t => {
     assert.deepEqual(events, ['ready', 'disconnected']);
     assert.ok(socket.closed);
     assert.equal(sent.length, 1);
+});
+
+test('overview keeps one subscription across registration changes and isolates each first snapshot', t => {
+    const { client, socket, sent } = connect(t);
+    const ids = ['desk', 'bench'];
+    const [desk, bench] = ids.map(id => new Feed(client, id, topics, true));
+    let a, b;
+    desk.watch(value => a = value);
+    bench.watch(value => b = value);
+    assert.deepEqual(sent.map(command => command.printerIds), [undefined]);
+    const send = (printerId, data, type = 'snapshot') =>
+        socket.receive({ subId: sent[0].subId, printerId, type, data });
+    send('desk', previous);
+    send('bench', { connection: online, progress: { percent: 25 } }, 'update');
+    assert.deepEqual(b, {});
+    send('bench', { connection: online, progress: { percent: 33 } });
+    send('desk', { connection: { state: 'offline' }, progress: null }, 'update');
+    send('bench', { progress: { percent: 45 } }, 'update');
+    assert.equal(a.loss, 'printer');
+    assert.equal(b.sample.progress.percent, 45);
+    send('desk', {});
+    send('desk', previous, 'update');
+    send('desk', previous);
+    assert.deepEqual(a, { removed: true });
+    desk.retire();
+    assert.equal(sent.length, 1);
+    const replacement = new Feed(client, 'new-desk', topics, true);
+    let c;
+    replacement.watch(value => c = value);
+    send('new-desk', previous, 'update');
+    assert.deepEqual(c, {});
+    send('bench', { progress: { percent: 63 } }, 'update');
+    assert.equal(b.sample.progress.percent, 63);
+    send('new-desk', { connection: online });
+    assert.deepEqual(c.sample, { connection: online });
+    replacement.retire();
+    bench.retire();
+    assert.equal(sent.at(-1).op, 'unsubscribe');
 });

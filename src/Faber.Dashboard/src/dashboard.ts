@@ -1,20 +1,78 @@
 import { html, render } from 'lit';
+import { repeat } from 'lit/directives/repeat.js';
 import { FaberClient, pair, Unauthorized } from './client';
+import type { Printer } from './client';
+import { alertStatus } from './alerts';
 import { Feed } from './feed';
 import './readings';
 import './parts';
 import './camera';
+import './overview';
 import { partKinds } from './parts-model';
 import { printer } from './printer';
 
 const storageKey = 'faber.accessToken';
+const pageKey = 'faber.lastPage';
+const homeTitle = 'Faber · 打印监看';
+const icon = document.querySelector<HTMLLinkElement>('link[rel=icon]')!;
+const normalIcon = 'data:image/svg+xml,' + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#007964"/><path fill="white" d="M8 8h16v4H12v3h8v4h-8v5H8z"/></svg>');
+const alertIcon = 'data:image/svg+xml,' + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path fill="#ac3e0d" d="M16 2 31 29H1z"/><path stroke="white" stroke-width="3" d="M16 11v8m0 3v3"/></svg>');
+const overviewTopics = ['printer.connection', 'printer.progress', 'printer.job', 'printer.alert', 'printer.cameras'];
 const root = document.querySelector<HTMLElement>('faber-dashboard')!;
 let token = savedToken();
 let client: FaberClient | undefined;
 let feed: Feed | undefined;
 let request: AbortController | undefined;
 let retry: number | undefined;
-let selectedId: string | undefined;
+let selection = savedPage();
+let roster: Printer[] = [];
+let registryTimer: number | undefined;
+let refreshPending: FaberClient | undefined;
+const overview = new Map<string, Feed>();
+let cardTopics: string[] | undefined;
+const titles = new Map<string, ReturnType<typeof alertStatus>>();
+
+function savedPage() {
+    try {
+        return localStorage.getItem(pageKey) ?? undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+function rememberPage(page: string) {
+    selection = page;
+    try {
+        localStorage.setItem(pageKey, page);
+    } catch {
+        // Navigation remains available to the current tab.
+    }
+}
+
+function tab(title = homeTitle, count = 0, partial = false) {
+    const text = count ? '⚠ ' + count + ' 条告警 · ' + title : partial ? '⚠ 告警待核实 · ' + title : title;
+    if (document.title !== text) document.title = text;
+    const favicon = count || partial ? alertIcon : normalIcon;
+    if (icon.getAttribute('href') !== favicon) icon.setAttribute('href', favicon);
+}
+
+function updateTab() {
+    const values = [...titles.values()];
+    const count = values.reduce((total, value) => total + value.active.length, 0);
+    const device = roster.find(item => item.id === selection);
+    const label = device?.name ?? (overview.size ? '多机概览' : '');
+    tab(label ? label + ' · Faber' : homeTitle, count, values.some(value => value.partial));
+}
+
+function watchTitle(next: Feed) {
+    next.watch(display => {
+        titles.set(next.printerId, alertStatus(display));
+        updateTab();
+        if (display.removed && client?.ready) void refreshRegistry(client);
+    });
+}
 
 function savedToken() {
     try {
@@ -35,6 +93,7 @@ function remember(value: string | null) {
 }
 
 function stop(preserve = false) {
+    window.clearInterval(registryTimer);
     window.clearTimeout(retry);
     retry = undefined;
     request?.abort();
@@ -42,6 +101,10 @@ function stop(preserve = false) {
     if (!preserve) {
         feed?.retire();
         feed = undefined;
+        clearOverview();
+        titles.clear();
+        roster = [];
+        tab();
         render(null, root);
     }
     client?.close();
@@ -100,17 +163,110 @@ function notice(title: string, content: unknown) {
 
 function disconnected(current: FaberClient, delay: number) {
     if (current !== client) return;
-    stop(!!feed?.topics.length);
-    if (!feed) notice('服务连接中断', html`<p>正在尝试重新连接，请检查网络和 Faber 服务。</p>`);
+    stop(!!feed || !!overview.size);
+    if (!feed && !overview.size) notice('服务连接中断', html`<p>正在尝试重新连接，请检查网络和 Faber 服务。</p>`);
     retry = window.setTimeout(() => start(Math.min(delay * 2, 15000)), delay);
 }
 
 function revoked(current: FaberClient) {
     if (current !== client) return;
     stop();
-    selectedId = undefined;
     remember(null);
     pairing('授权已失效，请重新配对。');
+}
+
+function navigate(page: string) {
+    rememberPage(page);
+    start();
+}
+
+function clearOverview() {
+    for (const [id, card] of overview) {
+        card.retire();
+        titles.delete(id);
+    }
+    overview.clear();
+    cardTopics = undefined;
+}
+
+function syncOverview(current: FaberClient, topics: string[], reconnect = false) {
+    const ids = new Set(roster.map(item => item.id));
+    for (const id of ids) {
+        const card = overview.get(id);
+        if (card) {
+            if (reconnect) card.reconnect(current);
+        } else {
+            const next = new Feed(current, id, topics, true);
+            overview.set(id, next);
+            watchTitle(next);
+        }
+    }
+    for (const [id, card] of overview) {
+        if (ids.has(id)) continue;
+        card.retire();
+        overview.delete(id);
+        titles.delete(id);
+    }
+}
+
+function renderPage(current: FaberClient) {
+    const device = roster.find(item => item.id === selection);
+    updateTab();
+    if (!roster.length) {
+        notice('尚未登记打印机', html`<p>在运行服务的电脑上查看登记命令，完成登记后重新加载。</p>
+            <code>faber printer register --help</code>`);
+    } else if (!device) {
+        // Keep surviving cards in their DOM order when the registry's name order changes.
+        const byId = new Map(roster.map(item => [item.id, item]));
+        const cards = [...overview.keys()].map(id => byId.get(id)!);
+        render(html`<section aria-label="多机概览">
+            <h1>多机概览</h1>
+            <div class="overview-grid">${repeat(cards, item => item.id, item => html`
+                <faber-overview-card .printerName=${item.name} .feed=${overview.get(item.id)} .client=${current}
+                    .onOpen=${() => navigate(item.id)} .onUnauthorized=${() => revoked(current)}></faber-overview-card>`)}</div>
+        </section>`, root);
+    } else {
+        render(html`${roster.length > 1 ? html`<nav class="printer-nav" aria-label="设备导航">
+            <button @click=${() => navigate('overview')}>多机概览</button>
+            <label class="printer-select">打印机
+                <select aria-label="打印机" @change=${(event: Event) => navigate((event.currentTarget as HTMLSelectElement).value)}>
+                    ${roster.map(item => html`<option value=${item.id} .selected=${item.id === device.id}>${item.name}</option>`)}
+                </select>
+            </label>
+        </nav>` : null}
+        <faber-alerts .feed=${feed}></faber-alerts>
+        <section class="panel detail">
+            <div class="canvas"><faber-progress .feed=${feed}></faber-progress></div>
+            <article>
+                <div class="badge">${device.driver} · ${device.via}</div>
+                <h1>${device.name}</h1>
+                <faber-readings .feed=${feed}></faber-readings>
+            </article>
+        </section>
+        <faber-parts class="parts-panel" .feed=${feed}></faber-parts>
+        ${feed?.topics.includes('printer.cameras') ? html`<faber-camera .feed=${feed} .client=${current}
+            .onUnauthorized=${() => revoked(current)}></faber-camera>` : null}`, root);
+    }
+}
+
+async function refreshRegistry(current: FaberClient) {
+    if (current === refreshPending) return;
+    refreshPending = current;
+    try {
+        const printers = await current.printers();
+        if (current !== client) return;
+        if (feed ? !printers.some(item => item.id === selection) : !cardTopics && printers.length > 0) {
+            start();
+        } else {
+            roster = printers;
+            if (cardTopics) syncOverview(current, cardTopics);
+            renderPage(current);
+        }
+    } catch (error) {
+        if (error instanceof Unauthorized) revoked(current);
+    } finally {
+        if (refreshPending === current) refreshPending = undefined;
+    }
 }
 
 async function start(retryDelay?: number) {
@@ -118,61 +274,40 @@ async function start(retryDelay?: number) {
     const delay = retryDelay ?? 500;
     if (!token) return pairing();
     const current = client = new FaberClient(token);
-    if (!feed) render(html`<p role="status">正在连接 Faber…</p>`, root);
+    if (!feed && !overview.size) render(html`<p role="status">正在连接 Faber…</p>`, root);
     try {
         const printers = await current.printers();
-        const device = printers.find(item => item.id === selectedId) ?? printers[0];
-        const supported = device ? await current.topics(device.id) : [];
-        const topics = ['printer.progress', 'printer.connection', 'printer.job',
-            ...partKinds.map(kind => 'printer.' + kind)].filter(t => supported.includes(t));
-        if (supported.includes('printer.cameras')) {
-            topics.push('printer.cameras');
-            if (supported.includes('printer.alert')) topics.push('printer.alert');
-        }
+        const device = printers.find(item => item.id === selection) ?? (printers.length === 1 ? printers[0] : undefined);
+        const supported = printers.length ? await current.topics(device?.id) : [];
+        const topics = (device ? [...overviewTopics, ...partKinds.map(kind => 'printer.' + kind)] : overviewTopics)
+            .filter(topic => supported.includes(topic));
         if (current !== client) return;
         current.connect(() => {
-            if (!device) {
+            roster = printers;
+            if (printers.length) rememberPage(device?.id ?? 'overview');
+            if (!device || feed?.printerId !== device.id || feed.topics.join() !== topics.join()) {
                 feed?.retire();
+                if (feed) titles.delete(feed.printerId);
                 feed = undefined;
-                selectedId = undefined;
-                notice('尚未登记打印机', html`<p>在运行服务的电脑上查看登记命令，完成登记后重新加载。</p>
-                    <code>faber printer register --help</code>`);
-                return;
             }
-            selectedId = device.id;
-            if (feed?.printerId === device.id && feed.topics.join() === topics.join()) {
-                feed.reconnect(current);
-            } else {
-                feed?.retire();
-                feed = new Feed(current, device.id, topics);
+            if (device || cardTopics?.join() !== topics.join()) clearOverview();
+            if (device) {
+                if (feed) feed.reconnect(current);
+                else {
+                    feed = new Feed(current, device.id, topics);
+                    watchTitle(feed);
+                }
+            } else if (printers.length) {
+                cardTopics = topics;
+                syncOverview(current, topics, true);
             }
-            render(html`${printers.length > 1 ? html`<label class="printer-select">打印机
-                <select @change=${(event: Event) => {
-                    selectedId = (event.currentTarget as HTMLSelectElement).value;
-                    start();
-                }}>
-                    ${printers.map(item => html`<option value=${item.id} .selected=${item.id === device.id}>${item.name}</option>`)}
-                </select>
-            </label>` : null}
-            <section class="panel detail">
-                <div class="canvas"><faber-progress .feed=${feed}></faber-progress></div>
-                <article>
-                    <div class="badge">${device.driver} · ${device.via}</div>
-                    <h1>${device.name}</h1>
-                    <faber-readings .feed=${feed}></faber-readings>
-                </article>
-            </section>
-            <faber-parts class="parts-panel" .feed=${feed}></faber-parts>
-            ${topics.includes('printer.cameras') ? html`<faber-camera .feed=${feed} .client=${current}
-                .onUnauthorized=${() => revoked(current)}></faber-camera>` : null}`, root);
+            renderPage(current);
+            registryTimer = window.setInterval(() => void refreshRegistry(current), 10000);
         }, () => disconnected(current, delay));
     } catch (error) {
         if (current !== client) return;
-        if (error instanceof Unauthorized) {
-            revoked(current);
-        } else {
-            disconnected(current, delay);
-        }
+        if (error instanceof Unauthorized) revoked(current);
+        else disconnected(current, delay);
     }
 }
 

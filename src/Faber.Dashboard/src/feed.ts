@@ -4,6 +4,7 @@ export interface Display {
     loss?: 'service' | 'printer';
     connection?: string;
     sample?: Readings;
+    removed?: boolean;
 }
 
 type Listener = (display: Display) => void;
@@ -13,15 +14,17 @@ export class Feed {
     readonly printerId: string;
     readonly topics: string[];
     #client: FaberClient;
+    #allPrinters: boolean;
     #listeners = new Set<Listener>();
     #release?: () => void;
     #display: Display = {};
     #retired = false;
 
-    constructor(client: FaberClient, printerId: string, topics: string[]) {
+    constructor(client: FaberClient, printerId: string, topics: string[], allPrinters = false) {
         this.#client = client;
         this.printerId = printerId;
         this.topics = topics;
+        this.#allPrinters = allPrinters;
     }
 
     reconnect(client: FaberClient) {
@@ -62,8 +65,12 @@ export class Feed {
         this.#release = this.#client.subscribe(this.printerId, this.topics, (data, snapshot) => {
             const connection = data?.connection?.state;
             const sample = this.#display.sample;
-            if (!data) {
+            if (data && snapshot && !Object.keys(data).length) {
+                this.#display = { removed: true };
+            } else if (!data && !this.#display.removed) {
                 this.#display = { loss: 'service', sample };
+            } else if (!data) {
+                return;
             } else if (connection === 'offline' || connection === 'reconnecting' || connection === 'error') {
                 // A disconnected browser may have missed a target change under the same ID.
                 // Only a continuous subscription can tie a loss update to the last sample.
@@ -76,6 +83,6 @@ export class Feed {
                 this.#display = { connection, sample: data };
             }
             for (const notify of this.#listeners) notify(this.#display);
-        });
+        }, this.#allPrinters);
     }
 }
