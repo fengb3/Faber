@@ -2,7 +2,7 @@
 import { strict as assert } from 'node:assert';
 import { execFileSync } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -69,7 +69,7 @@ async function exercise(browser, origin) {
     const pair = async () => {
         const { code } = run('serve', 'pair', '--client-name', 'browser-test');
         await page.locator('#code').fill(code);
-        await page.getByRole('button').click();
+        await page.locator('form button').click();
     };
     const revoke = async (offline = false) => {
         const [{ clientId }] = run('serve', 'clients');
@@ -87,7 +87,7 @@ async function exercise(browser, origin) {
     await page.setViewportSize({ width: 375, height: 812 });
     await capture('mobile-pair');
     await page.locator('#code').fill('0000000000000000');
-    await page.getByRole('button').click();
+    await page.locator('form button').click();
     await page.getByText('配对码无效', { exact: false }).waitFor();
     await pair();
     await page.getByText('尚未登记打印机').waitFor();
@@ -196,6 +196,109 @@ async function exercise(browser, origin) {
     await revoke(true);
     assert.deepEqual(failures, []);
     console.log(browser.version(), 'desktop and mobile viewport checks passed');
+}
+
+async function exerciseThemes(browser, origin) {
+    const single = join(home, 'themes', 'mist.css');
+    const pack = join(home, 'themes', 'studio');
+    mkdirSync(join(pack, 'assets'), { recursive: true });
+    writeFileSync(single, ':root { --faber-radius: 15px }');
+    writeFileSync(join(pack, 'theme.json'), JSON.stringify({
+        id: 'studio', name: '回放主题包', version: '1.0', interfaceVersion: 1, assets: ['assets/paper.png'],
+    }));
+    writeFileSync(join(pack, 'assets', 'paper.png'), Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lJ0AAAAASUVORK5CYII=', 'base64'));
+    writeFileSync(join(pack, 'theme.css'), ':root { --faber-radius: 30px } header { background-image:url("assets/paper.png") }');
+    writeFileSync(join(home, 'custom.css'), ':root { --faber-font: monospace }');
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme: 'light' });
+    const failures = [];
+    await page.route('**/*', route => {
+        if (new URL(route.request().url()).origin === origin) return route.continue();
+        failures.push('external request');
+        return route.abort();
+    });
+    page.on('pageerror', error => failures.push(error.message));
+    page.on('console', message => {
+        if (/Content Security Policy/i.test(message.text())) failures.push('CSP');
+    });
+    const selectMode = value => page.locator('#appearance-mode').selectOption(value);
+    const selectTheme = value => page.locator('#appearance-theme').selectOption(value);
+    const button = label => page.getByRole('button', { name: label, exact: true });
+    const style = (property, expected) => page.waitForFunction(
+        ([property, expected]) => getComputedStyle(document.documentElement).getPropertyValue(property).trim() === expected,
+        [property, expected]);
+    try {
+        await page.goto(origin);
+        await style('--faber-font', 'monospace');
+        await style('background-color', 'rgb(244, 247, 247)');
+        await page.emulateMedia({ colorScheme: 'dark' });
+        await style('background-color', 'rgb(16, 24, 25)');
+        const summary = page.locator('#appearance summary');
+        await summary.focus();
+        await summary.press('Enter');
+        await selectMode('light');
+        await style('background-color', 'rgb(244, 247, 247)');
+        await selectTheme('mist');
+        await style('--faber-radius', '15px');
+        await button('取消预览').click();
+        await style('background-color', 'rgb(16, 24, 25)');
+        await style('--faber-radius', '22px');
+        const resource = page.waitForResponse(response => response.url().endsWith('/studio/assets/paper.png'));
+        await selectTheme('studio');
+        assert.equal((await resource).status(), 200);
+        assert.equal(await page.locator('header').evaluate(async element => {
+            const image = new Image();
+            image.src = getComputedStyle(element).backgroundImage.slice(5, -2);
+            await image.decode();
+            return image.naturalWidth;
+        }), 1);
+        await style('--faber-radius', '30px');
+        await selectMode('dark');
+        await button('保留外观').click();
+        await page.reload();
+        await style('--faber-radius', '30px');
+        await page.emulateMedia({ colorScheme: 'light' });
+        await style('background-color', 'rgb(16, 24, 25)');
+
+        await page.setViewportSize({ width: 375, height: 812 });
+        await summary.click();
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+        writeFileSync(join(pack, 'theme.css'), ':root { --faber-radius: 31px } header { background-image:url(assets/paper.png) }');
+        await button('刷新主题列表').click();
+        await style('--faber-radius', '31px');
+        rmSync(join(pack, 'assets', 'paper.png'));
+        await button('刷新主题列表').click();
+        await page.getByText(/所选主题不可用/).waitFor();
+        await style('--faber-radius', '22px');
+        await selectTheme('mist');
+        await style('--faber-radius', '15px');
+        mkdirSync(join(home, 'themes', 'mist'));
+        writeFileSync(join(home, 'themes', 'mist', 'theme.css'), ':root { --faber-radius: 12px }');
+        await button('刷新主题列表').click();
+        await page.waitForFunction(() => !Array.from(document.querySelectorAll('#appearance-theme option')).some(option => option.value === 'mist'));
+        await style('--faber-radius', '22px');
+        await button('恢复默认').click();
+        await style('background-color', 'rgb(244, 247, 247)');
+        await page.reload();
+        await page.waitForFunction(() => !document.querySelector('#appearance-theme').disabled);
+        assert.notEqual(await page.locator('html').evaluate(element => getComputedStyle(element).fontFamily), 'monospace');
+
+        // Direct recovery remains available even if a saved stylesheet hides its own controls.
+        writeFileSync(join(home, 'themes', 'hidden.css'), '.appearance { display:none }');
+        await page.evaluate(() => localStorage.setItem('faber.appearance', JSON.stringify({
+            theme: 'hidden', mode: 'dark', custom: true,
+        })));
+        await page.reload();
+        await page.locator('link[href*="/hidden/theme.css"][media=all]').waitFor({ state: 'attached' });
+        await page.goto(origin + '/?theme=default');
+        await summary.waitFor();
+        await style('background-color', 'rgb(244, 247, 247)');
+        assert.equal(await page.locator('link[href*="/hidden/theme.css"]').count(), 0);
+        assert.deepEqual(failures, []);
+    } finally {
+        await page.close();
+    }
+    console.log('Offline themes passed with a local package image, preview, persistence, refresh and recovery.');
 }
 
 // Replay the 0.3.5 service frames while retaining actual static asset hosting and CSP.
@@ -323,6 +426,13 @@ async function replayParts(browser, paired, origin, localOnly) {
             await subscribe('first', () => socket.close());
             await see(panel, '部件读数已失效');
             await see(card('black'), '已占用');
+            await page.locator('#appearance summary').click();
+            await page.locator('#appearance-mode').selectOption('dark');
+            const stale = panel.getByText('部件读数已失效');
+            assert.equal(await stale.evaluate(element => getComputedStyle(element).color), 'rgb(255, 212, 150)');
+            assert.equal(await card('black').locator('rect').evaluate(element => getComputedStyle(element).fill), 'rgb(0, 0, 0)');
+            await page.getByRole('button', { name: '取消预览' }).click();
+            await page.locator('#appearance summary').click();
             send(values, 'update');
             send(values, 'snapshot', 'second');
             send({ connection: { state: 'reconnecting' }, temperature: null, feeders: null });
@@ -446,6 +556,7 @@ try {
     running = true;
     browser = await chromium.launch({ headless: !!process.env.CI });
     await exercise(browser, 'http://127.0.0.1:' + port);
+    await exerciseThemes(browser, 'http://127.0.0.1:' + port);
 } finally {
     await browser?.close();
     if (running) run('serve', 'stop');

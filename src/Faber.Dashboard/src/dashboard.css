@@ -1,18 +1,41 @@
 :root {
-    --ink: #152e30;
-    --muted: #51686b;
-    --accent: #007964;
-    --track: #b3d8d1;
-    --line: #dce7e6;
-    font: 16px/1.6 system-ui, "Microsoft YaHei", sans-serif;
+    color-scheme: light dark;
+    --faber-background: light-dark(#f4f7f7, #101819);
+    --faber-surface: light-dark(#fff, #1a2628);
+    --faber-surface-muted: light-dark(#edf3f3, #223235);
+    --faber-canvas: light-dark(#e3f3ef, #1e3030);
+    --faber-text: light-dark(#152e30, #e4f1ef);
+    --faber-muted: light-dark(#51686b, #adbfbe);
+    --faber-accent: light-dark(#007964, #79e1ca);
+    --faber-on-accent: light-dark(#fff, #102d28);
+    --faber-accent-hover: light-dark(#005c4e, #a0eddb);
+    --faber-track: light-dark(#b3d8d1, #3a6562);
+    --faber-border: light-dark(#dce7e6, #3c5052);
+    --faber-control-border: light-dark(#7e9191, #829b9b);
+    --faber-focus: light-dark(#007964, #79e1ca);
+    --faber-font: system-ui, "Microsoft YaHei", sans-serif;
+    --faber-space: 1rem;
+    --faber-radius: 22px;
+    --faber-motion-duration: 120ms;
+    --warning-text: light-dark(#783604, #ffd496);
+    --warning-surface: light-dark(#fff3df, #422a18);
+    --warning-line: light-dark(#c69350, #b48b56);
+    --ink: var(--faber-text);
+    --muted: var(--faber-muted);
+    --accent: var(--faber-accent);
+    --track: var(--faber-track);
+    --line: var(--faber-border);
+    font: 16px/1.6 var(--faber-font);
     color: var(--ink);
-    background: #f4f7f7;
+    background: var(--faber-background);
 }
+:root[data-color-mode=dark] { color-scheme: dark }
+:root[data-color-mode=light] { color-scheme: light }
 * { box-sizing: border-box }
 body { margin: 0; min-height: 100vh; min-height: 100svh; display: flex; flex-direction: column }
 header, small { display: flex; align-items: center }
 header {
-    background: white;
+    background: var(--faber-surface);
     border-bottom: 1px solid var(--line);
     padding: 16px max(5%, (100% - 1140px) / 2);
 }
@@ -20,19 +43,37 @@ header svg { color: var(--accent) }
 header strong { font-size: 1.45rem; letter-spacing: -.04em; margin: 0 18px 0 9px }
 header span { font-size: .94rem; border-left: 1px solid var(--line); padding-left: 18px }
 header small { gap: 6px; color: var(--accent); margin-left: auto }
+.appearance { width: min(90%, 932px); margin: .65rem auto 0 }
+.appearance details { width: fit-content; max-width: 100% }
+.appearance summary { width: fit-content; min-height: 44px; padding: .55rem .7rem; cursor: pointer; color: var(--accent) }
+.appearance-controls {
+    display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .75rem;
+    border: 1px solid var(--line); border-radius: 12px; background: var(--faber-surface); padding: .7rem
+}
+.appearance label, .appearance button { width: auto; margin: 0 }
+.appearance select {
+    font: inherit; color: var(--ink); background: var(--faber-surface);
+    border: 1px solid var(--faber-control-border); border-radius: 8px; min-height: 44px; max-width: 100%
+}
+.appearance-custom { display: flex; align-items: center; gap: .35em; min-height: 44px }
+.appearance-custom input { width: auto; accent-color: var(--accent) }
+.appearance-actions { display: flex; flex-wrap: wrap; gap: .5rem }
+.appearance-actions button { min-height: 44px; padding: .4rem .65rem }
+.appearance p { flex-basis: 100%; margin: 0; text-align: start; overflow-wrap: anywhere }
+.appearance p:empty { display: none }
 main { flex: 1; display: grid; place-items: center; padding: 2rem 5% }
 faber-dashboard { width: min(100%, 932px); min-width: 0 }
 .panel {
     display: grid;
     grid-template-columns: 46% minmax(0, 1fr);
-    background: white;
+    background: var(--faber-surface);
     border: 1px solid var(--line);
-    border-radius: 22px;
+    border-radius: var(--faber-radius);
     overflow: hidden;
     box-shadow: 0 18px 54px -24px #124f4930;
 }
 .canvas {
-    background: radial-gradient(#216b611f .9px, transparent 1px) center / 18px 18px, #e3f3ef;
+    background: radial-gradient(#7cb5a82f .9px, transparent 1px) center / 18px 18px, var(--faber-canvas);
     display: grid;
     place-items: center;
     padding: 34px 0;
@@ -43,7 +84,7 @@ h1 { font-size: clamp(1.6rem, 4vw, 2rem); margin: 0; line-height: 1.35; overflow
 p { margin: 12px 0 18px; color: var(--muted); font-size: .95rem }
 code {
     display: block;
-    background: #edf3f3;
+    background: var(--faber-surface-muted);
     padding: .9em 1em;
     border-radius: 9px;
     user-select: all;
@@ -52,13 +93,14 @@ code {
 }
 label { display: block; margin: 1.65rem 0 .5rem; font-size: .93rem; font-weight: 600 }
 input, button { font: inherit; width: 100%; border-radius: 10px; padding: 13px 16px }
-input { border: 1px solid #afc3c3; color: inherit }
-:focus-visible { outline: 3px solid #11a894; outline-offset: 3px }
-[role=alert] { color: #af331d; margin-bottom: 0 }
+input { border: 1px solid var(--faber-control-border); background: var(--faber-surface); color: inherit }
+:focus-visible { outline: 3px solid var(--faber-focus); outline-offset: 3px }
+[role=alert] { color: var(--warning-text); margin-bottom: 0 }
 [role=status], footer { text-align: center }
-button { border: 0; background: var(--accent); color: white; font-weight: 600; margin-top: 20px; cursor: pointer }
+button { border: 0; background: var(--accent); color: var(--faber-on-accent); font-weight: 600; margin-top: 20px;
+    cursor: pointer; transition: background-color var(--faber-motion-duration) }
 button span { margin-left: 8px }
-button:hover { background: #005c4e }
+button:hover:not(:disabled) { background: var(--faber-accent-hover) }
 button:disabled { opacity: .65; cursor: wait }
 form small, footer { margin-top: 16px; color: var(--muted); font-size: .81rem }
 footer { padding-bottom: 20px }
@@ -67,28 +109,28 @@ a { color: inherit; margin-left: .5rem; text-underline-offset: 3px }
 .detail h1 { margin: .5rem 0 1.7rem }
 .printer-select { margin: 0 0 .8rem; display:flex; align-items:center; gap:.75rem }
 .printer-select select { min-width:0; max-width:100%; border:1px solid var(--line); border-radius:8px;
-    background:white; color:var(--ink); font:inherit; padding:.35em .6em }
+    background:var(--faber-surface); color:var(--ink); font:inherit; padding:.35em .6em }
 .printer-nav { display:flex; flex-wrap:wrap; gap:.65rem 1rem; align-items:center; margin-bottom:1rem }
 .printer-nav button, .printer-nav label { min-height:44px; margin:0; max-width:100% }
 .printer-nav button { width:auto; padding:.45rem .8rem }
 .printer-nav select { min-height:44px; max-width:min(55vw, 320px) }
-.alert-panel, .overview-card { background:white; border:1px solid var(--line); border-radius:16px; padding:1rem }
+.alert-panel, .overview-card { background:var(--faber-surface); border:1px solid var(--line); border-radius:16px; padding:var(--faber-space) }
 .alert-panel { margin-bottom:1rem }
-.alert-panel[data-warning] { background:#fff3df; border-color:#e2bf89; color:#783604 }
+.alert-panel[data-warning] { background:var(--warning-surface); border-color:var(--warning-line); color:var(--warning-text) }
 .alert-panel h2, .overview-card h2 { font-size:1.15rem; margin:0; overflow-wrap:anywhere }
 .alert-panel ul { margin:.5rem 0 0; padding-inline-start:1.4rem }
 .alert-panel li span { display:block; color:var(--muted); font-size:.85rem }
-.overview-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 255px),1fr)); gap:1rem; margin-top:1rem }
+.overview-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 255px),1fr)); gap:var(--faber-space); margin-top:1rem }
 faber-overview-card { display:grid; min-width:0 }
 .overview-card { display:flex; flex-direction:column; gap:.3rem; align-self:stretch; overflow-wrap:anywhere }
 .overview-card canvas { width:100%; aspect-ratio:16 / 9; object-fit:contain; background:var(--ink); border-radius:8px }
 .overview-card time { font-size:.85rem; color:var(--muted) }
 .overview-card button { margin-top:auto; min-height:44px; padding:.6rem .8rem }
-.overview-alert[data-warning] { color:#873b0a; font-weight:650 }
-.parts-panel { margin-top:1rem; padding:clamp(20px, 4vw, 36px); background:white;
-    border:1px solid var(--line); border-radius:22px }
+.overview-alert[data-warning] { color:var(--warning-text); font-weight:650 }
+.parts-panel { margin-top:1rem; padding:clamp(20px, 4vw, 36px); background:var(--faber-surface);
+    border:1px solid var(--line); border-radius:var(--faber-radius) }
 .camera-panel { position:relative; margin-top:1rem; border:1px solid var(--line);
-    border-radius:22px; overflow:hidden; background:white }
+    border-radius:var(--faber-radius); overflow:hidden; background:var(--faber-surface) }
 .camera-stage { position:relative; aspect-ratio:16 / 9; background:#152e30; color:white; overflow:hidden }
 .camera-stage canvas, .camera-stage video { position:absolute; inset:0; width:100%; height:100%; object-fit:contain }
 .camera-stage video:not([data-playing]) { opacity:0; pointer-events:none }
@@ -102,7 +144,7 @@ faber-overview-card { display:grid; min-width:0 }
     width:auto; margin:0; min-width:0; font:inherit; border-radius:8px }
 .camera-controls button, .camera-reveal { padding:.45rem .75rem; font-weight:600 }
 .camera-controls label { display:flex; align-items:center; gap:.5rem; font-size:.92rem }
-.camera-controls select { padding:.4rem; color:var(--ink); background:white; border:1px solid var(--line) }
+.camera-controls select { padding:.4rem; color:var(--ink); background:var(--faber-surface); border:1px solid var(--line) }
 .camera-controls span { font-size:.9rem }
 .camera-panel[data-empty] .camera-stage { aspect-ratio:auto; background:transparent }
 .camera-panel[data-empty] .camera-info { position:static; background:transparent; color:var(--muted) }
@@ -117,10 +159,13 @@ body:fullscreen { overflow:auto; max-height:100% }
     flex:1; aspect-ratio:auto
 }
 .camera-panel:is([data-view=camera], [data-view=theater], [data-view=page]:not([data-native])) .camera-controls {
-    background:white; max-height:50vh; overflow:auto
+    background:var(--faber-surface); max-height:50vh; overflow:auto
 }
-.camera-immersive > :is(header, footer) { display:none }
+.camera-immersive > :is(header, footer, .appearance) { display:none }
 .camera-reveal { position:absolute; right:.65rem; top:.65rem }
+@media (prefers-reduced-motion: reduce) {
+    button { transition: none }
+}
 @media (max-width: 760px) {
     header { padding-block: 12px }
     main { padding: 20px 4%; grid-template-columns: minmax(0, 1fr) }

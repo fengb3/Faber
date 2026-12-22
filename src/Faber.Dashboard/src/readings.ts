@@ -62,12 +62,12 @@ class ProgressDial extends TaskReading {
         svg, div { grid-area:1 / 1; width:100%; text-align:center }
         svg { transform:rotate(-90deg); fill:none; stroke:var(--track); stroke-width:8 }
         .arc { stroke:var(--accent); stroke-linecap:round }
-        strong { display:block; font:600 clamp(2.8rem, 6vw, 4.3rem) system-ui; letter-spacing:-.06em }
+        strong { display:block; font:600 clamp(2.8rem, 6vw, 4.3rem) var(--faber-font); letter-spacing:-.06em }
         small { font-size:.48em; margin-left:4px }
         span { font-size:.9rem; color:var(--muted) }
         .stale { opacity:.55 }
         .stale + div strong { opacity:.65 }
-        .stale + div span { color:#914000; font-weight:600 }
+        .stale + div span { color:var(--warning-text); font-weight:600 }
     `;
 
     protected override render() {
@@ -112,9 +112,10 @@ class PrinterReadings extends TaskReading {
         dt { color:var(--muted); flex:none }
         dd { margin:0; text-align:right; font-variant-numeric:tabular-nums; font-weight:600; overflow-wrap:anywhere }
         .online { color:var(--accent) }
-        p { margin:0 0 12px; padding:10px 14px; border-radius:8px; background:#fff2dd; color:#813900 }
+        p { margin:0 0 12px; padding:10px 14px; border-radius:8px; background:var(--warning-surface); color:var(--warning-text) }
         .stale { opacity:.65 }
         summary { cursor:pointer; color:var(--accent); padding:.6em 0; font-weight:600 }
+        summary:focus-visible { outline:3px solid var(--faber-focus); outline-offset:3px }
         details { border-top:1px solid var(--line) }
         footer { font-size:.82rem; color:var(--muted); margin-top:.6em; font-variant-numeric:tabular-nums }
         @media (max-width:760px) { div { padding:.42em 0 } }
@@ -154,7 +155,7 @@ class PrinterReadings extends TaskReading {
                     </dl>
                 </details>` : null}
             </section>
-            <footer>
+            <footer part="observed">
                 ${job ? html`任务观测于 ${time(job.observedAt)}<br>` : null}
                 ${progress ? html`进度观测于 ${time(progress.observedAt)}` : null}
             </footer>`;

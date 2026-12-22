@@ -25,8 +25,10 @@ internal sealed record Dashboard(string Name, string ContentType)
         response.ContentType = ContentType + "; charset=utf-8";
         response.ContentLength = file.Length;
         response.Headers.XContentTypeOptions = "nosniff";
+        string themeAssets = DashboardThemes.AssetSource(context.Request);
         response.Headers.ContentSecurityPolicy = "default-src 'none'; script-src 'self'; style-src 'self'; "
-            + "connect-src 'self'; img-src data:; media-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+            + $"connect-src 'self'; img-src data:{themeAssets}; font-src{(themeAssets.Length == 0 ? " 'none'" : themeAssets)}; "
+            + "media-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
         response.Headers["Referrer-Policy"] = "no-referrer";
         if (HttpMethods.IsGet(context.Request.Method))
             await file.CopyToAsync(response.Body, context.RequestAborted);

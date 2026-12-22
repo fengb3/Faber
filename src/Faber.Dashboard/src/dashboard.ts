@@ -8,6 +8,7 @@ import './readings';
 import './parts';
 import './camera';
 import './overview';
+import './appearance';
 import { partKinds } from './parts-model';
 import { printer } from './printer';
 

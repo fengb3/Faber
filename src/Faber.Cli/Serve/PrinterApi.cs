@@ -37,6 +37,7 @@ internal sealed partial class ApiJson : JsonSerializerContext;
 internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession session, ClientGrants grants, CancellationToken stopping)
 {
     private readonly CameraHttp cameras = new(registry, session, stopping);
+    private readonly DashboardThemes themes = new(registry.DirectoryPath);
     private readonly StateHub hub = new(() => registry.List(), TimeProvider.System);
 
     internal async Task MonitorAsync(CancellationToken token)
@@ -129,6 +130,8 @@ internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession sessio
         {
             if (Dashboard.Find(request) is { } asset)
                 await asset.WriteAsync(context);
+            else if (request.Path.StartsWithSegments(DashboardThemes.Route))
+                await themes.WriteAsync(context);
             else if (HttpMethods.IsPost(request.Method) && request.Path.Value == "/api/v1/pair")
                 await PairAsync(context);
             else if (events)

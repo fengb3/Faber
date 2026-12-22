@@ -21,6 +21,29 @@
             </svg>只读
         </small>
     </header>
+    <div class="appearance">
+        <details id="appearance">
+            <summary>外观</summary>
+            <div class="appearance-controls">
+                <label for="appearance-mode">明暗</label>
+                <select id="appearance-mode">
+                    <option value="system">跟随系统</option>
+                    <option value="light">浅色</option>
+                    <option value="dark">深色</option>
+                </select>
+                <label for="appearance-theme">主题</label>
+                <select id="appearance-theme"><option value="default">内置主题</option></select>
+                <label class="appearance-custom"><input type="checkbox" id="appearance-custom"> 应用个人样式</label>
+                <div class="appearance-actions">
+                    <button type="button" id="appearance-save" disabled>保留外观</button>
+                    <button type="button" id="appearance-cancel" disabled>取消预览</button>
+                    <button type="button" id="appearance-refresh">刷新主题列表</button>
+                    <button type="button" id="appearance-reset">恢复默认</button>
+                </div>
+                <p id="appearance-status" role="status"></p>
+            </div>
+        </details>
+    </div>
     <main>
         <faber-dashboard></faber-dashboard>
         <noscript>请启用 JavaScript 后重新打开页面。</noscript>

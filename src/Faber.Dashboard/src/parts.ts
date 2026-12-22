@@ -25,7 +25,7 @@ const styles = css`
         border:1px solid var(--muted); border-radius:3px;
         background:repeating-conic-gradient(#dedede 0% 25%, white 0% 50%) 0 0 / 8px 8px }
     .stale :is(dt, dd) { color:var(--muted) }
-    .warning { color:#813900 }
+    .warning { color:var(--warning-text) }
 `;
 
 function card(kind: PartKind, item: PartItem) {
@@ -56,7 +56,7 @@ function card(kind: PartKind, item: PartItem) {
             }
             break;
     }
-    return html`<dl data-part-id=${item.id}>
+    return html`<dl part="reading" data-part-id=${item.id}>
         <dt>${item.id}</dt><dd class="primary">${primary}</dd>${detail ? html`<dd>${detail}</dd>` : null}
     </dl>`;
 }
@@ -113,7 +113,7 @@ class PrinterParts extends PartsReading {
 
     private section(kind: PartKind) {
         const group = this.group(kind);
-        return html`<section class="section" aria-labelledby=${kind}>
+        return html`<section part="section" class="section" aria-labelledby=${kind}>
             <h2 id=${kind}>${titles[kind]}</h2>
             ${group && group.coverage !== 'unsupported' ? html`
                 ${kind === 'feeders' ? this.feeders(group) : this.parts(kind, group)}${this.timestamp(group)}`
