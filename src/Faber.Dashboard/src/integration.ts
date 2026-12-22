@@ -2,9 +2,9 @@ import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { keyed } from 'lit/directives/keyed.js';
 import { PrinterContextRequest } from './component-context';
 import type { PrinterContext } from './component-context';
-import { componentTheme, phases, PrinterReadings, ReadingElement, states } from './readings';
+import { componentTheme, defineReadingElements, phases, PrinterReadings, ReadingElement, states } from './readings';
 import { AlertList } from './alerts';
-import './parts';
+import { definePartElements } from './parts';
 import './camera';
 import cameraStyles from './camera.css?inline';
 import type { DashboardSession } from './session';
@@ -224,6 +224,8 @@ class Media extends LitElement {
 
 customElements.define('faber-provider', Provider);
 customElements.define('faber-printer', PrinterScope);
+defineReadingElements();
+definePartElements();
 customElements.define('faber-value', ValueReading);
 customElements.define('faber-meter', Meter);
 customElements.define('faber-state', StateReading);

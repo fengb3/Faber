@@ -137,5 +137,7 @@ class PrinterParts extends PartsReading {
     }
 }
 
-customElements.define('faber-part', PrinterPart);
-customElements.define('faber-parts', PrinterParts);
+export function definePartElements() {
+    customElements.define('faber-part', PrinterPart);
+    customElements.define('faber-parts', PrinterParts);
+}

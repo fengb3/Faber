@@ -226,5 +226,7 @@ export class PrinterReadings extends TaskReading {
     }
 }
 
-customElements.define('faber-progress', ProgressDial);
-customElements.define('faber-readings', PrinterReadings);
+export function defineReadingElements() {
+    customElements.define('faber-progress', ProgressDial);
+    customElements.define('faber-readings', PrinterReadings);
+}

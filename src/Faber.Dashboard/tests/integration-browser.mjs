@@ -207,8 +207,12 @@ async function exercise(browser, host, width, replayCamera) {
         await page.locator('faber-job').getByText('Loop-0.gcode').waitFor();
         await page.locator('faber-progress').evaluate(node => node.value = 0);
         await page.locator('faber-progress').getByText('0%', { exact: true }).waitFor();
-        await page.locator('faber-progress').evaluate(node => node.value = undefined);
-        await page.locator('faber-progress').getByText('42%', { exact: true }).waitFor();
+        const restoredProgress = await page.locator('faber-progress').evaluate(async node => {
+            node.value = undefined;
+            await node.updateComplete;
+            return node.shadowRoot.querySelector('strong').textContent;
+        });
+        assert.equal(restoredProgress, '42%');
         await status.getByText('正在监看 Faber。').waitFor();
         assert.equal(trace.commands.filter(op => op === 'subscribe').length, before + 1);
         const widget = await meter.elementHandle();
