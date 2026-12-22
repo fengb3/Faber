@@ -41,6 +41,29 @@ const previous = {
     job: { jobId: 'a', jobName: 'repeat', phase: 'ended', result: 'completed', skippedObjectIds: [4] },
 };
 
+test('each registration of the same display listener owns its release', t => {
+    const { client, socket, sent } = connect(t);
+    const feed = new Feed(client, 'desk', topics);
+    const values = [];
+    const callback = display => values.push(display.sample?.progress?.percent);
+    const first = feed.watch(callback);
+    const second = feed.watch(callback);
+    assert.equal(sent.length, 1);
+    const target = { subId: sent[0].subId, printerId: 'desk' };
+    socket.receive({ ...target, type: 'snapshot', data: previous });
+    assert.deepEqual(values, [undefined, undefined, 100, 100]);
+    second();
+    second();
+    assert.equal(sent.length, 1);
+    socket.receive({ ...target, type: 'update', data: { progress: { percent: 42 } } });
+    assert.deepEqual(values.slice(4), [42]);
+    first();
+    first();
+    assert.deepEqual(sent.map(frame => frame.op), ['subscribe', 'unsubscribe']);
+    socket.receive({ ...target, type: 'update', data: { progress: { percent: 43 } } });
+    assert.deepEqual(values.slice(4), [42]);
+});
+
 test('retiring a feed clears a standalone component and rejects late device data', t => {
     const { client, socket, sent } = connect(t);
     const feed = new Feed(client, 'desk', ['printer.temperature']);

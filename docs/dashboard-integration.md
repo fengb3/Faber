@@ -45,6 +45,7 @@ faber serve revoke --client-id <需要撤权的客户端 ID>
 
 - 未配置时，跨源浏览器 API 请求和 iframe 嵌入默认关闭。根页面始终禁止嵌入。`/embed` 用响应的 `frame-ancestors` 检查整条祖先链，遵循浏览器的 CSP 来源匹配规则，包括 HTTP 到 HTTPS 的安全升级规则。[CSP 来源规则](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy)
 - API 对携带 `Origin` 的 HTTP 和 WebSocket 请求核对服务自身来源或所配置的确切来源。跨源 HTTP 通过 CORS 开放配对及授权读取。原生客户端仍按原协议认证。浏览器来源许可只允许发起请求，仍需一次性配对码和有效客户端授权。
+- IPv6 地址需保留方括号，例如 `http://[::1]:8790` 可用于跨源 API 许可。整页嵌入优先用主机名配置宿主页来源，各浏览器对 CSP 中 IP 字面地址的支持存在差异。[CSP 主机匹配规则](https://www.w3.org/TR/CSP3/#match-hosts)
 - 令牌通过 HTTP Authorization 和 WebSocket 认证帧发送，配对码通过 POST 请求体发送。组件和 SDK 不读凭据属性、不注册消息凭据入口、不写日志或浏览器存储。直接使用 SDK 时，宿主 JavaScript 属于信任范围，配对输入与会话应交由可信代码管理。
 - `/sdk.js` 和 `/integration.js` 是无凭据的公开静态模块，可从服务导入或复制到宿主静态目录。内网明文 HTTP 的网络边界与 `faber serve` 相同，浏览器的混合内容、权限委派和本地网络访问策略仍适用。嵌入和 SDK 使用只读客户端授权，其范围覆盖服务公开的登记设备状态和媒体。
 

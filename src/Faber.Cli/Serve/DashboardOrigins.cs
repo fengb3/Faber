@@ -1,4 +1,6 @@
+using System.Buffers.Binary;
 using System.Globalization;
+using System.Net;
 using Microsoft.AspNetCore.Http;
 
 namespace Faber.Serve;
@@ -48,7 +50,19 @@ internal sealed class DashboardOrigins
             || uri.HostNameType is not (UriHostNameType.Dns or UriHostNameType.IPv4 or UriHostNameType.IPv6)
             || uri.AbsolutePath != "/" || uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0)
             return null;
-        return uri.Scheme + "://" + uri.IdnHost.ToLowerInvariant()
+        string host = uri.HostNameType == UriHostNameType.IPv6 ? BrowserIpv6Host(uri) : uri.IdnHost;
+        return uri.Scheme + "://" + host.ToLowerInvariant()
             + (uri.IsDefaultPort ? "" : ":" + uri.Port.ToString(CultureInfo.InvariantCulture));
+    }
+
+    private static string BrowserIpv6Host(Uri uri)
+    {
+        // Uri.Host keeps IPv6 brackets. Browsers also serialize a dotted IPv4 tail as hex.
+        string host = uri.Host;
+        if (!host.Contains('.', StringComparison.Ordinal)) return host;
+        int tail = host.LastIndexOf(':') + 1;
+        var address = IPAddress.Parse(host.AsSpan(tail, host.Length - tail - 1)).GetAddressBytes().AsSpan();
+        return string.Create(CultureInfo.InvariantCulture,
+            $"{host.AsSpan(0, tail)}{BinaryPrimitives.ReadUInt16BigEndian(address):x}:{BinaryPrimitives.ReadUInt16BigEndian(address[2..]):x}]");
     }
 }

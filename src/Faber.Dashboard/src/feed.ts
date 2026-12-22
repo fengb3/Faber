@@ -54,16 +54,16 @@ export class Feed {
             listener({});
             return () => {};
         }
-        this.#listeners.add(listener);
-        listener(this.#display);
-        if (this.#listeners.size === 1) this.#subscribe();
+        const first = !this.#listeners.size;
+        const notify: DisplayListener = value => listener(value);
+        this.#listeners.add(notify);
+        notify(this.#display);
+        if (first) this.#subscribe();
         return () => {
-            this.#listeners.delete(listener);
-            if (!this.#listeners.size) {
-                this.#release?.();
-                this.#release = undefined;
-                this.#display = {};
-            }
+            if (!this.#listeners.delete(notify) || this.#listeners.size) return;
+            this.#release?.();
+            this.#release = undefined;
+            this.#display = {};
         };
     }
 

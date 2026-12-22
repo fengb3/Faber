@@ -13,6 +13,10 @@ public sealed class DashboardOriginsTests
     [InlineData("https://example.test/path")]
     [InlineData("https://user@example.test")]
     [InlineData("https://example.test; img-src *")]
+    [InlineData("http://::1:9000")]
+    [InlineData("http://[fe80::1%25loopback]:9000")]
+    [InlineData("http://[::1]:080")]
+    [InlineData("http://[::ffff:127.0.0.1]:9000")]
     public void Rejects_origins_that_are_not_safe_to_insert_into_csp(string configured)
     {
         Assert.Throws<InvalidOperationException>(() => new DashboardOrigins(configured));
@@ -58,6 +62,27 @@ public sealed class DashboardOriginsTests
         Assert.Equal(origin, preflight.Response.Headers.AccessControlAllowOrigin.ToString());
         Assert.Equal("Authorization, Content-Type", preflight.Response.Headers.AccessControlAllowHeaders.ToString());
         Assert.Equal(0, preflight.Response.Headers.AccessControlAllowCredentials.Count);
+    }
+
+    [Theory]
+    [InlineData("[::1]:8787", "http://[::1]:8787", true, false)]
+    [InlineData("[::1]:8787", "http://[::1]:9000", true, true)]
+    [InlineData("[::1]:8787", "http://[::1]:9001", false, false)]
+    [InlineData("[::1]:8787", "https://[::1]:9000", false, false)]
+    [InlineData("[::1]:8787", "http://::1:9000", false, false)]
+    [InlineData("[::ffff:127.0.0.1]:8787", "http://[::ffff:7f00:1]:8787", true, false)]
+    [InlineData("[::192.0.2.1]:8787", "http://[::c000:201]:8787", true, false)]
+    [InlineData("127.0.0.1:8787", "http://127.0.0.1:8787", true, false)]
+    [InlineData("localhost:8787", "http://localhost:8787", true, false)]
+    [InlineData("localhost:8787", "http://localhost:9000", true, true)]
+    [InlineData("localhost:8787", "http://localhost:9001", false, false)]
+    public void Checks_literal_and_named_hosts_and_their_ports(string host, string origin, bool allowed, bool cors)
+    {
+        var context = Request("GET", origin);
+        context.Request.Host = new(host);
+        var configuration = new DashboardOrigins("http://[::1]:9000,http://localhost:9000");
+        Assert.Equal(allowed, configuration.AllowApi(context));
+        Assert.Equal(cors ? origin : "", context.Response.Headers.AccessControlAllowOrigin.ToString());
     }
 
     private static DefaultHttpContext Request(string method, string? origin)

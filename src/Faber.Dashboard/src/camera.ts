@@ -17,6 +17,7 @@ type Policy = keyof typeof policies;
 type Mode = 'snapshot' | 'live';
 const policyKey = 'faber.cameraPolicy';
 const fullscreenTimeout = 4000;
+const immersiveCameras = new Set<CameraPanel>();
 const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
 function savedPolicy(): Policy {
@@ -340,7 +341,10 @@ export class CameraPanel extends LitElement {
             } catch { /* Use the viewport when the browser declines fullscreen. */ }
         }
         if (request !== this.#fullRequest) return;
-        if (!this.widget) document.body.classList.toggle('camera-immersive', mode !== 'camera');
+        if (!this.widget && mode !== 'camera') {
+            immersiveCameras.add(this);
+            document.body.classList.add('camera-immersive');
+        }
         this.#reveal();
         await this.updateComplete;
         if (request === this.#fullRequest && mode === 'page') {
@@ -353,7 +357,7 @@ export class CameraPanel extends LitElement {
         const target = this.#nativeTarget;
         this.#nativeTarget = undefined;
         if (target && this.#fullscreenElement() === target) void document.exitFullscreen().catch(() => {});
-        if (!this.widget && (this.#full === 'page' || this.#full === 'theater'))
+        if (immersiveCameras.delete(this) && !immersiveCameras.size)
             document.body.classList.remove('camera-immersive');
         this.#full = undefined;
         this.#hidden = false;

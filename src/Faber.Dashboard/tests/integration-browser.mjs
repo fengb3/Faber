@@ -14,9 +14,13 @@ delete env.FABER_MOONRAKER_API_KEY;
 delete env.FABER_BAMBU_ACCESS_CODE;
 delete env.FABER_DASHBOARD_ORIGINS;
 const loopback = '127.0.0.1';
-const listen = server => new Promise(resolve => server.listen(0, loopback, () => resolve(server.address().port)));
+const listen = (server, address = loopback) => new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, address, () => resolve(server.address().port));
+});
 const close = server => new Promise(resolve => server.close(resolve));
 const originFor = port => 'http://' + loopback + ':' + port;
+const ipv6Origin = port => 'http://[::1]:' + port;
 const run = (...args) => JSON.parse(execFileSync(cli, args, { env, timeout: 20000, encoding: 'utf8' }));
 const example = new URL('../../../examples/dashboard-integration/', import.meta.url);
 const redClip = readFileSync(new URL('./fixtures/red.h264', import.meta.url));
@@ -35,6 +39,9 @@ const hostPage = (request, response) => {
 const allowedHost = createServer(hostPage);
 const deniedHost = createServer(hostPage);
 const secondHost = createServer();
+const emptyPage = (_, response) => response.writeHead(200, { 'Content-Type': 'text/html' }).end('<!doctype html>');
+const allowedIpv6 = createServer(emptyPage);
+const deniedIpv6 = createServer(emptyPage);
 const printers = [0.42, 0.87].map((initial, index) => {
     const printer = { progress: initial };
     printer.server = createServer((_, response) => response.end(JSON.stringify({ result: { status: {
@@ -93,13 +100,85 @@ async function denied(browser, host) {
         await rejected;
         await page.getByText('宿主演示.gcode').waitFor();
         assert.equal(await page.frameLocator('#monitor').locator('#code').count(), 0);
-        assert.equal(await page.evaluate(origin =>
-            fetch(origin + '/api/v1/printers').then(() => false, () => true), service), true);
-        assert.equal(await page.evaluate(origin => new Promise(resolve => {
-            const socket = new WebSocket(origin.replace('http:', 'ws:') + '/api/v1/events');
-            socket.onerror = () => resolve(true);
-            socket.onopen = () => { socket.close(); resolve(false); };
-        }), service), true);
+        await assertCrossOriginDenied(page);
+    } finally {
+        await page.close();
+    }
+}
+
+async function assertCrossOriginDenied(page) {
+    assert.equal(await page.evaluate(origin =>
+        fetch(origin + '/api/v1/printers').then(() => false, () => true), service), true);
+    assert.equal(await page.evaluate(origin => new Promise(resolve => {
+        const socket = new WebSocket(origin.replace('http:', 'ws:') + '/api/v1/events');
+        socket.onerror = () => resolve(true);
+        socket.onopen = () => { socket.close(); resolve(false); };
+    }), service), true);
+}
+
+async function exerciseSdk(browser, host, width) {
+    const page = await browser.newPage({ viewport: { width, height: 812 } });
+    const commands = [];
+    const sockets = [];
+    const { code } = run('serve', 'pair', '--client-name', 'duplicate-watch-' + width);
+    try {
+        page.on('websocket', socket => {
+            sockets.push(socket);
+            socket.on('framesent', frame => commands.push(JSON.parse(frame.payload).op));
+            socket.on('close', () => commands.push('closed'));
+        });
+        await page.goto(host);
+        await page.evaluate(async ({ origin, code }) => {
+            const { DashboardSession } = await import(origin + '/sdk.js');
+            const session = await DashboardSession.pair(origin, code, AbortSignal.timeout(5000));
+            const printers = await session.printers();
+            const printer = printers.find(item => item.name === 'Loop-0');
+            const samples = [];
+            const callback = display => samples.push(display.sample?.progress?.percent);
+            const releases = [session.source(printer.id).watch(callback), session.source(printer.id).watch(callback)];
+            window.sdkCheck = { session, samples, releases };
+        }, { origin: service, code });
+        await page.waitForFunction(() => window.sdkCheck.samples.filter(value => value === 42).length === 2);
+        assert.deepEqual(commands, ['auth', 'subscribe']);
+        const first = width >= 500 ? 0 : 1;
+        await page.evaluate(index => {
+            window.sdkCheck.releases[index]();
+            window.sdkCheck.releases[index]();
+        }, first);
+        printers[0].progress = 0.43;
+        await page.waitForFunction(() => window.sdkCheck.samples.includes(43));
+        assert.equal(await page.evaluate(() => window.sdkCheck.samples.filter(value => value === 43).length), 1);
+        assert.deepEqual(commands, ['auth', 'subscribe']);
+
+        assert.equal(sockets.length, 1);
+        const closed = sockets[0].waitForEvent('close');
+        await page.evaluate(index => {
+            window.sdkCheck.releases[index]();
+            window.sdkCheck.releases[index]();
+        }, 1 - first);
+        await closed;
+        assert.equal(await page.evaluate(() => window.sdkCheck.session.state), 'idle');
+        assert.deepEqual(commands, ['auth', 'subscribe', 'unsubscribe', 'closed']);
+        assert.equal(sockets.length, 1);
+        const grant = run('serve', 'clients').find(item => item.clientName === 'duplicate-watch-' + width);
+        run('serve', 'revoke', '--client-id', grant.clientId);
+    } finally {
+        await page.close();
+        printers[0].progress = 0.42;
+    }
+}
+
+async function exerciseRoot(browser, origin, name) {
+    const page = await browser.newPage();
+    try {
+        await page.goto(origin);
+        const { code } = run('serve', 'pair', '--client-name', name);
+        await page.locator('#code').fill(code);
+        await page.getByRole('button', { name: /配对并查看/ }).click();
+        await page.locator('faber-overview-card').getByText('42%').waitFor();
+        const grant = run('serve', 'clients').find(item => item.clientName === name);
+        run('serve', 'revoke', '--client-id', grant.clientId);
+        await page.getByText('授权已失效', { exact: false }).waitFor();
     } finally {
         await page.close();
     }
@@ -220,7 +299,21 @@ async function exercise(browser, host, width, replayCamera) {
         await widget.evaluate(node => document.querySelector('.card').append(node));
         await meter.getByText('42%').waitFor();
         assert.equal(trace.commands.filter(op => op === 'subscribe').length, before + 1);
-        if (replayCamera) await picture();
+        if (replayCamera) {
+            await picture();
+            await camera.evaluate(node => {
+                const other = document.createElement('faber-media');
+                other.id = 'other-media';
+                node.after(other);
+            });
+            const secondCamera = page.locator('#other-media');
+            await secondCamera.locator('canvas:not([hidden])').waitFor();
+            await secondCamera.getByRole('button', { name: '相机全屏' }).click();
+            await secondCamera.getByRole('button', { name: '退出全屏' }).waitFor();
+            await secondCamera.evaluate(node => node.remove());
+            assert.equal(await page.locator('body.camera-immersive').count(), 0);
+            await picture();
+        }
 
         await device.selectOption({ label: 'Loop-1' });
         await meter.getByText('87%').waitFor();
@@ -291,10 +384,32 @@ try {
     await denied(browser, originFor(denyPort));
     await exercise(browser, originFor(allowPort), 1280, false);
     await exercise(browser, originFor(allowPort), 375, true);
-    console.log('Integration browser passed (' + browser.version() + ', desktop and mobile viewports)');
+    await exerciseSdk(browser, originFor(allowPort), 1280);
+    run('serve', 'stop');
+    running = false;
+
+    const [allowedPort, deniedPort, servicePort] = await Promise.all([
+        listen(allowedIpv6, '::1'), listen(deniedIpv6, '::1'), listen(secondHost, '::1'),
+    ]);
+    await close(secondHost);
+    service = ipv6Origin(servicePort);
+    env.FABER_DASHBOARD_ORIGINS = ipv6Origin(allowedPort);
+    run('serve', '--host', '::1', '--port', String(servicePort));
+    running = true;
+    await exerciseRoot(browser, service, 'same-origin-ipv6');
+    await exerciseRoot(browser, 'http://localhost:' + servicePort, 'same-origin-hostname');
+    await exerciseSdk(browser, ipv6Origin(allowedPort), 375);
+    const refused = await browser.newPage();
+    try {
+        await refused.goto(ipv6Origin(deniedPort));
+        await assertCrossOriginDenied(refused);
+    } finally {
+        await refused.close();
+    }
+    console.log('Integration browser passed (' + browser.version() + ', desktop and mobile viewports, IPv4, IPv6 and localhost)');
 } finally {
     await browser?.close();
     if (running) run('serve', 'stop');
-    await Promise.all([allowedHost, deniedHost, ...printers.map(printer => printer.server)].map(close));
+    await Promise.all([allowedHost, deniedHost, allowedIpv6, deniedIpv6, ...printers.map(printer => printer.server)].map(close));
     rmSync(home, { recursive: true, force: true, maxRetries: 5 });
 }
