@@ -245,6 +245,7 @@ async function replayParts(browser, paired, origin, localOnly) {
     }
 
     const panel = page.locator('faber-parts');
+    const independent = page.locator('faber-part');
     const card = id => panel.locator(`[data-part-id="${id}"]`);
     const see = (locator, text) => locator.getByText(text, { exact: true }).waitFor();
     const connection = { state: 'online' };
@@ -299,7 +300,6 @@ async function replayParts(browser, paired, origin, localOnly) {
                 await page.screenshot({ path: join(process.env.FABER_SCREENSHOTS, `parts-${width}.png`), fullPage: true });
             assert.equal(await panel.locator('button, input, select').count(), 0);
 
-            const independent = page.locator('faber-part');
             await panel.evaluate(element => {
                 for (const [kind, id] of [['temperature', 'nozzle-0'], ['fans', 'fans/part'],
                     ['lights', 'lights/chamber'], ['feeders', 'unknown']]) {
