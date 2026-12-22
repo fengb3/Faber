@@ -12,7 +12,8 @@ const cli = resolve(process.argv[2]);
 const home = mkdtempSync(join(tmpdir(), 'faber-dashboard-'));
 const env = { ...process.env, FABER_HOME: home };
 const baseTopics = ['printer.connection', 'printer.job', 'printer.progress'];
-const dashboardTopics = [...baseTopics, 'printer.fans', 'printer.feeders', 'printer.lights', 'printer.temperature'].sort();
+const dashboardTopics = [...baseTopics, 'printer.alert', 'printer.cameras', 'printer.fans', 'printer.feeders',
+    'printer.lights', 'printer.temperature'].sort();
 delete env.FABER_MOONRAKER_API_KEY;
 delete env.FABER_BAMBU_ACCESS_CODE;
 function run(...args) {
@@ -77,7 +78,7 @@ async function exercise(browser, origin) {
         run('serve', 'revoke', '--client-id', clientId);
         if (offline) await page.context().setOffline(false);
         await page.getByText('授权已失效', { exact: false }).waitFor();
-        assert.equal(await page.locator('faber-readings, faber-progress, faber-parts').count(), 0);
+        assert.equal(await page.locator('faber-readings, faber-progress, faber-parts, faber-camera').count(), 0);
         assert.equal(await page.evaluate(() => localStorage.length), 0);
         assert.ok(!(await page.content()).includes('Demo'));
     };
@@ -126,6 +127,7 @@ async function exercise(browser, origin) {
     });
     await list.evaluate(element => element.remove());
     await page.locator('faber-parts').evaluate(element => element.remove());
+    await page.locator('faber-camera').evaluate(element => element.remove());
     await unsubscribed;
     assert.ok(commands.includes('unsubscribe'));
     await page.reload();

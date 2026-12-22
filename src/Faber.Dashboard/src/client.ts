@@ -21,6 +21,9 @@ export interface PartGroup {
 }
 
 export interface Readings extends Partial<Record<PartKind, PartGroup | null>> {
+    cameras?: PartGroup | null;
+    alert?: { sources: { source: string; coverage: string;
+        active: { alertId: string; code: number; confirmed: boolean }[] }[] } | null;
     progress?: {
         observedAt: string;
         percent?: number | null;
@@ -108,6 +111,18 @@ export class FaberClient {
     async topics(printerId: string) {
         const items = await this.#items<{ topic: string }>('topics?printerId=' + encodeURIComponent(printerId));
         return items.map(item => item.topic);
+    }
+
+    async camera(printerId: string, lens: string, operation: 'snapshot' | 'live', signal: AbortSignal) {
+        if (!/^[\da-f-]{36}$/i.test(printerId) || !/^[\w.-]{1,128}$/.test(lens) || lens === '.' || lens === '..')
+            throw new Error();
+        const response = await fetch(`/api/v1/printers/${printerId}/cameras/${lens}/${operation}`, {
+            headers: { Authorization: 'Bearer ' + this.#token },
+            signal: AbortSignal.any([signal, this.#abort.signal]), redirect: 'error', cache: 'no-store',
+        });
+        if (response.status === 401) throw new Unauthorized();
+        if (!response.ok) throw new Error();
+        return response;
     }
 
     connect(onReady: () => void, onDisconnect: () => void) {

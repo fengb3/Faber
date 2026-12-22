@@ -3,6 +3,7 @@ import { FaberClient, pair, Unauthorized } from './client';
 import { Feed } from './feed';
 import './readings';
 import './parts';
+import './camera';
 import { partKinds } from './parts-model';
 import { printer } from './printer';
 
@@ -104,6 +105,14 @@ function disconnected(current: FaberClient, delay: number) {
     retry = window.setTimeout(() => start(Math.min(delay * 2, 15000)), delay);
 }
 
+function revoked(current: FaberClient) {
+    if (current !== client) return;
+    stop();
+    selectedId = undefined;
+    remember(null);
+    pairing('授权已失效，请重新配对。');
+}
+
 async function start(retryDelay?: number) {
     stop(retryDelay !== undefined);
     const delay = retryDelay ?? 500;
@@ -116,6 +125,10 @@ async function start(retryDelay?: number) {
         const supported = device ? await current.topics(device.id) : [];
         const topics = ['printer.progress', 'printer.connection', 'printer.job',
             ...partKinds.map(kind => 'printer.' + kind)].filter(t => supported.includes(t));
+        if (supported.includes('printer.cameras')) {
+            topics.push('printer.cameras');
+            if (supported.includes('printer.alert')) topics.push('printer.alert');
+        }
         if (current !== client) return;
         current.connect(() => {
             if (!device) {
@@ -149,15 +162,14 @@ async function start(retryDelay?: number) {
                     <faber-readings .feed=${feed}></faber-readings>
                 </article>
             </section>
-            <faber-parts class="parts-panel" .feed=${feed}></faber-parts>`, root);
+            <faber-parts class="parts-panel" .feed=${feed}></faber-parts>
+            ${topics.includes('printer.cameras') ? html`<faber-camera .feed=${feed} .client=${current}
+                .onUnauthorized=${() => revoked(current)}></faber-camera>` : null}`, root);
         }, () => disconnected(current, delay));
     } catch (error) {
         if (current !== client) return;
         if (error instanceof Unauthorized) {
-            stop();
-            selectedId = undefined;
-            remember(null);
-            pairing('授权已失效，请重新配对。');
+            revoked(current);
         } else {
             disconnected(current, delay);
         }

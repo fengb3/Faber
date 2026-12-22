@@ -1,0 +1,428 @@
+import { LitElement, html, nothing } from 'lit';
+import { Unauthorized } from './client';
+import type { FaberClient, PartItem } from './client';
+import type { Display, Feed } from './feed';
+import { liveFrames, snapshotFrame } from './camera-stream';
+import { CameraPlayer, copyPicture, showSnapshot, supportsLive, UnsupportedLive } from './camera-player';
+
+const policies = {
+    snapshot: '进入时获取一帧',
+    refresh: '每 15 秒刷新截图',
+    live: '进入时播放实况',
+    printing: '打印中播放实况',
+} as const;
+type Policy = keyof typeof policies;
+type Mode = 'snapshot' | 'live';
+const policyKey = 'faber.cameraPolicy';
+const fullscreenTimeout = 4000;
+const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+function savedPolicy(): Policy {
+    try {
+        const value = localStorage.getItem(policyKey);
+        if (value && Object.hasOwn(policies, value)) return value as Policy;
+    } catch { /* Browser storage can be unavailable. */ }
+    return 'snapshot';
+}
+
+function lensPath(item: PartItem, printer: string, mode: Mode) {
+    const lens = /^cameras\/([\w.-]{1,128})$/.exec(item.id)?.[1];
+    return lens && item.values[mode + 'Url'] === `/api/v1/printers/${printer}/cameras/${lens}/${mode}` ? lens : undefined;
+}
+
+export class CameraPanel extends LitElement {
+    static properties = { feed: { attribute: false }, client: { attribute: false } };
+
+    declare feed?: Feed;
+    declare client?: FaberClient;
+    onUnauthorized?: () => void;
+    #display?: Display;
+    #watch?: () => void;
+    #policy = savedPolicy();
+    #override?: Mode;
+    #mode?: Mode;
+    #lens?: PartItem;
+    #identity?: string;
+    #run?: AbortController;
+    #timer?: number;
+    #player?: CameraPlayer;
+    #picture?: string;
+    #backup?: string;
+    #live = false;
+    #notice = '';
+    #unsupported = false;
+    #overlay = true;
+    #full?: 'camera' | 'page' | 'theater';
+    #nativeTarget?: Element;
+    #fullRequest = 0;
+    #hidden = false;
+    #hideTimer?: number;
+    #lifetime?: AbortController;
+    #keepAwake = false;
+    #wake?: WakeLockSentinel;
+    #pendingWake = false;
+    #wakeText = '';
+
+    protected override createRenderRoot() { return this; }
+
+    override connectedCallback() {
+        super.connectedCallback();
+        const lifetime = this.#lifetime = new AbortController();
+        document.addEventListener('visibilitychange', () => this.#syncWake(), { signal: lifetime.signal });
+        document.addEventListener('fullscreenchange', () => {
+            if (this.#nativeTarget && document.fullscreenElement !== this.#nativeTarget) this.#leaveFullscreen();
+        }, { signal: lifetime.signal });
+        document.addEventListener('keydown', event => {
+            if (event.key === 'Escape' && this.#full && !document.fullscreenElement) this.#leaveFullscreen();
+            else this.#reveal();
+        }, { signal: lifetime.signal });
+        this.requestUpdate();
+    }
+
+    override disconnectedCallback() {
+        super.disconnectedCallback();
+        this.#lifetime?.abort();
+        this.#watch?.();
+        this.#watch = undefined;
+        this.#display = undefined;
+        this.#lens = undefined;
+        this.#identity = undefined;
+        this.#override = undefined;
+        this.#unsupported = false;
+        this.#mode = undefined;
+        this.#stopMedia(true);
+        this.#leaveFullscreen();
+        this.#keepAwake = false;
+        this.#syncWake();
+    }
+
+    protected override updated(changes: Map<PropertyKey, unknown>) {
+        if (!this.isConnected) return;
+        if (changes.has('feed') || changes.has('client') || !this.#watch) {
+            this.#watch?.();
+            this.#identity = undefined;
+            this.#watch = this.feed?.watch(display => {
+                this.#display = display;
+                this.#reconcile();
+            });
+        }
+    }
+
+    #reconcile() {
+        const group = this.#display?.sample?.cameras;
+        const camera = group?.items.find(item => item.values.current === true)
+            ?? group?.items.find(item => item.type === 'faber.camera' && item.values.current !== false && item.values.available === true);
+        this.#lens = this.#display?.loss || !this.client?.ready || camera?.values.available === false ? undefined : camera;
+        const printer = this.feed?.printerId ?? '';
+        const snapshot = this.#lens && lensPath(this.#lens, printer, 'snapshot');
+        const live = this.#lens && lensPath(this.#lens, printer, 'live');
+        const identity = this.#lens && JSON.stringify([printer, this.#lens.id, snapshot, live, this.#lens.values.resolution]);
+        const changed = identity !== this.#identity;
+        if (changed) {
+            this.#identity = identity;
+            this.#override = undefined;
+            this.#unsupported = false;
+            this.#stopMedia(true);
+        }
+        if (!identity || (!snapshot && !live)) {
+            this.#mode = undefined;
+            this.#notice = this.#display?.loss ? '连接中断，画面已清除'
+                : group?.coverage === 'unsupported' ? '此设备不支持相机'
+                : group ? '当前镜头不可用' : this.#display?.sample ? '此设备暂无可用镜头' : '等待镜头状态';
+            this.#keepAwake = false;
+            this.#syncWake();
+            this.requestUpdate();
+            return;
+        }
+        const phase = this.#display?.sample?.job?.phase;
+        const autoLive = this.#policy === 'live' || (this.#policy === 'printing' && phase === 'running');
+        const wantsLive = this.#override ? this.#override === 'live' : autoLive;
+        const play = live && supportsLive && !this.#unsupported && wantsLive;
+        const mode = play ? 'live' : 'snapshot';
+        if (changed || mode !== this.#mode) {
+            this.#mode = mode;
+            this.#start(printer, mode, mode === 'live' ? live : snapshot);
+        }
+        this.requestUpdate();
+    }
+
+    #stopMedia(clear: boolean) {
+        window.clearTimeout(this.#timer);
+        const video = this.querySelector('video');
+        const canvas = this.querySelector('canvas');
+        if (!clear && this.#live && video && canvas) this.#savePicture(video, canvas);
+        this.#player?.close();
+        this.#player = undefined;
+        this.#run?.abort();
+        this.#run = undefined;
+        this.#live = false;
+        if (clear) {
+            this.#picture = undefined;
+            this.#backup = undefined;
+            if (canvas) canvas.width = 1;
+        }
+    }
+
+    #savePicture(video: HTMLVideoElement, canvas: HTMLCanvasElement) {
+        if (copyPicture(video, canvas)) this.#backup = this.#picture;
+        else this.#picture = this.#backup;
+    }
+
+    #start(printer: string, mode: Mode, lens?: string, delay = 1000) {
+        this.#stopMedia(false);
+        if (!lens || !this.client) {
+            this.#notice = mode === 'snapshot' ? '当前镜头未提供截图' : '当前镜头未提供实况';
+            this.requestUpdate();
+            return;
+        }
+        const canvas = this.querySelector('canvas')!;
+        const video = this.querySelector('video')!;
+        const run = this.#run = new AbortController();
+        const failure = new AbortController();
+        const signal = AbortSignal.any([run.signal, failure.signal]);
+        let deadline: number | undefined;
+        let presentedAt = 0;
+        let backedUpAt = 0;
+        const armDeadline = (ms: number) => {
+            window.clearTimeout(deadline);
+            deadline = window.setTimeout(() => failure.abort(), ms);
+        };
+        run.signal.addEventListener('abort', () => window.clearTimeout(deadline), { once: true });
+        this.#notice = mode === 'live' ? (delay > 1000 ? '正在恢复实况…' : '正在连接实况…') : '正在获取截图…';
+        this.requestUpdate();
+        void (async () => {
+            try {
+                armDeadline(mode === 'live' ? 32000 : 28000);
+                const response = await this.client!.camera(printer, lens, mode, signal);
+                if (mode === 'snapshot') {
+                    const frame = await snapshotFrame(response);
+                    await showSnapshot(frame, canvas, signal);
+                    if (run !== this.#run) return;
+                    this.#picture = frame.observedAt;
+                    this.#backup = frame.observedAt;
+                    this.#notice = '截图';
+                    if (!this.#override && this.#policy === 'refresh')
+                        this.#timer = window.setTimeout(() => this.#start(printer, mode, lens), 15000);
+                } else {
+                    for await (const frame of liveFrames(response)) {
+                        signal.throwIfAborted();
+                        if (!frame) {
+                            if (this.#live) this.#savePicture(video, canvas);
+                            this.#live = false;
+                            this.#player?.close();
+                            this.#player = undefined;
+                            this.#notice = '实况中断，等待新画面…';
+                            armDeadline(32000);
+                            this.requestUpdate();
+                            continue;
+                        }
+                        if (!this.#player && !frame.key) continue;
+                        if (!this.#player) {
+                            presentedAt = performance.now();
+                            this.#player = new CameraPlayer(video, frame, signal, observedAt => {
+                                if (signal.aborted) return;
+                                presentedAt = performance.now();
+                                this.#picture = observedAt;
+                                this.#live = true;
+                                if (!backedUpAt || presentedAt - backedUpAt >= 1000) {
+                                    if (copyPicture(video, canvas)) this.#backup = observedAt;
+                                    backedUpAt = presentedAt;
+                                }
+                                this.#notice = '实况';
+                                delay = 1000;
+                                this.requestUpdate();
+                            }, () => failure.abort());
+                        }
+                        if (document.visibilityState === 'visible' && performance.now() - presentedAt > 12000) throw new Error();
+                        armDeadline(12000);
+                        await this.#player.append(frame);
+                    }
+                }
+            } catch (error) {
+                if (run !== this.#run) return;
+                if (error instanceof Unauthorized) {
+                    this.#stopMedia(true);
+                    this.onUnauthorized?.();
+                    return;
+                }
+                this.#stopMedia(false);
+                if (error instanceof UnsupportedLive) {
+                    this.#unsupported = true;
+                    this.#reconcile();
+                } else if (mode === 'live') {
+                    this.#notice = '实况中断，正在重试…';
+                    this.#timer = window.setTimeout(() => this.#start(printer, mode, lens, Math.min(delay * 2, 15000)), delay);
+                } else {
+                    this.#notice = '截图获取失败';
+                    if (!this.#override && this.#policy === 'refresh')
+                        this.#timer = window.setTimeout(() => this.#start(printer, mode, lens), 15000);
+                }
+            } finally {
+                window.clearTimeout(deadline);
+                this.requestUpdate();
+            }
+        })();
+    }
+
+    #selectMode(mode: Mode) {
+        this.#override = mode;
+        const printer = this.feed?.printerId ?? '';
+        this.#mode = mode;
+        this.#start(printer, mode, this.#lens && lensPath(this.#lens, printer, mode));
+    }
+
+    #selectPolicy(event: Event) {
+        this.#policy = (event.currentTarget as HTMLSelectElement).value as Policy;
+        this.#override = undefined;
+        this.#mode = undefined;
+        try { localStorage.setItem(policyKey, this.#policy); } catch { /* Use the in-memory preference. */ }
+        this.#reconcile();
+    }
+
+    async #fullscreen(mode: 'camera' | 'page' | 'theater') {
+        if (this.#full) {
+            this.#leaveFullscreen();
+            return;
+        }
+        const request = ++this.#fullRequest;
+        const target = mode === 'page' ? document.body : this;
+        this.#full = mode;
+        if (mode !== 'theater' && target.requestFullscreen) {
+            try {
+                await target.requestFullscreen();
+                if (!this.isConnected || request !== this.#fullRequest) {
+                    if (document.fullscreenElement === target) await document.exitFullscreen();
+                    return;
+                }
+                this.#nativeTarget = target;
+            } catch { /* Use the viewport when the browser declines fullscreen. */ }
+        }
+        if (request !== this.#fullRequest) return;
+        document.body.classList.toggle('camera-immersive', mode !== 'camera');
+        this.#reveal();
+        await this.updateComplete;
+        if (request === this.#fullRequest && mode === 'page') {
+            this.querySelector('.camera-exit')?.scrollIntoView({ block: 'nearest' });
+        }
+    }
+
+    #leaveFullscreen() {
+        this.#fullRequest++;
+        const target = this.#nativeTarget;
+        this.#nativeTarget = undefined;
+        if (target && document.fullscreenElement === target) void document.exitFullscreen().catch(() => {});
+        this.#full = undefined;
+        this.#hidden = false;
+        document.body.classList.remove('camera-immersive');
+        window.clearTimeout(this.#hideTimer);
+        this.requestUpdate();
+    }
+
+    #reveal = (event?: Event) => {
+        if (!this.#full) return;
+        if (event?.target instanceof Element && event.target.closest('.camera-reveal')) return;
+        window.clearTimeout(this.#hideTimer);
+        this.#hidden = false;
+        this.requestUpdate();
+        this.#hideTimer = window.setTimeout(() => {
+            if (!this.#full || this.querySelector('.camera-controls :focus-visible')) return;
+            this.#hidden = true;
+            this.requestUpdate();
+        }, fullscreenTimeout);
+    };
+
+    #toggleWake() {
+        this.#keepAwake = !this.#keepAwake;
+        this.#syncWake();
+    }
+
+    #syncWake() {
+        const wanted = this.#keepAwake && this.isConnected && document.visibilityState === 'visible';
+        if (!wanted) {
+            const lock = this.#wake;
+            this.#wake = undefined;
+            void lock?.release().catch(() => {});
+            this.#wakeText = this.#keepAwake ? '返回页面后尝试恢复常亮' : '';
+        } else if (!navigator.wakeLock) {
+            this.#wakeText = '浏览器或当前地址不支持常亮，可使用系统的屏幕超时设置';
+        } else if (!this.#wake && !this.#pendingWake) {
+            this.#pendingWake = true;
+            this.#wakeText = '正在申请屏幕常亮…';
+            void navigator.wakeLock.request('screen').then(lock => {
+                if (!this.#keepAwake || !this.isConnected || document.visibilityState !== 'visible' || lock.released) {
+                    void lock.release().catch(() => {});
+                    return;
+                }
+                this.#wake = lock;
+                this.#wakeText = '屏幕常亮已启用';
+                lock.addEventListener('release', () => {
+                    if (this.#wake !== lock) return;
+                    this.#wake = undefined;
+                    this.#wakeText = '屏幕常亮已释放，可重新开启';
+                    this.requestUpdate();
+                }, { once: true });
+            }, () => {
+                if (this.#keepAwake && this.isConnected) this.#wakeText = '无法保持常亮，可使用系统的屏幕超时设置';
+            }).finally(() => {
+                this.#pendingWake = false;
+                this.requestUpdate();
+            });
+        }
+        this.requestUpdate();
+    }
+
+    protected override render() {
+        if (!this.feed?.topics.includes('printer.cameras')) return nothing;
+        const sample = this.#display?.loss ? undefined : this.#display?.sample;
+        const progress = sample?.job?.phase === 'idle' ? null : sample?.progress;
+        const alerts = (sample?.alert?.sources ?? []).flatMap(source => source.active.map(item => ({ ...item, source: source.source })));
+        const printer = this.feed.printerId;
+        const snapshot = this.#lens && lensPath(this.#lens, printer, 'snapshot');
+        const live = this.#lens && lensPath(this.#lens, printer, 'live');
+        return html`
+            <section class="camera-panel" aria-label="相机" data-view=${this.#full ?? ''}
+                ?data-native=${!!this.#nativeTarget}
+                @pointermove=${this.#reveal} @pointerdown=${this.#reveal} @focusin=${this.#reveal}>
+                <div class="camera-stage">
+                    <canvas width="1" height="1" ?hidden=${!this.#picture || this.#live} aria-label="最近一帧"></canvas>
+                    <video playsinline muted disableRemotePlayback ?data-playing=${this.#live} aria-label="相机实况"></video>
+                    <div class="camera-info">
+                        <span role="status">${this.#notice || '等待镜头状态'}</span>
+                        ${this.#picture ? html`<time datetime=${this.#picture}>${this.#live || this.#notice === '截图' ? '' : '历史画面 · '}
+                            ${clock.format(new Date(this.#picture))}</time>` : nothing}
+                    </div>
+                    ${this.#full && this.#overlay ? html`<div class="camera-overlay">
+                        ${progress?.percent == null ? '暂无打印进度' : '进度 ' + progress.percent + '%'}
+                        ${progress?.remainingMinutes == null ? nothing : ' · 剩余 ' + progress.remainingMinutes + ' 分钟'}
+                        ${alerts.slice(0, 3).map(item => html`<div>告警 ${item.source} · ${item.code}${item.confirmed ? '' : ' · 待核实'}</div>`)}
+                        ${alerts.length > 3 ? html`<div>另有 ${alerts.length - 3} 条告警</div>` : nothing}
+                    </div>` : nothing}
+                </div>
+                ${this.#full ? html`<button class="camera-reveal" ?hidden=${!this.#hidden}
+                    @click=${() => {
+                        this.#reveal();
+                        void this.updateComplete.then(() => this.querySelector<HTMLButtonElement>('.camera-exit')?.focus());
+                    }}>显示控件</button>` : nothing}
+                <div class="camera-controls" ?hidden=${this.#hidden}>
+                    ${this.#full ? html`<button class="camera-exit" @click=${this.#leaveFullscreen}>退出全屏</button>` : nothing}
+                    ${snapshot ? html`<button @click=${() => this.#selectMode('snapshot')}>${this.#mode === 'live' ? '返回截图' : '刷新截图'}</button>` : nothing}
+                    ${live && this.#mode !== 'live' && supportsLive && !this.#unsupported
+                        ? html`<button @click=${() => this.#selectMode('live')}>播放实况</button>` : nothing}
+                    ${!this.#full && (snapshot || live) ? html`
+                        <button @click=${() => this.#fullscreen('camera')}>相机全屏</button>
+                        <button @click=${() => this.#fullscreen('page')}>页面全屏</button>
+                        <button @click=${() => this.#fullscreen('theater')}>沉浸模式</button>` : nothing}
+                    ${snapshot || live ? html`<label>加载策略 <select .value=${this.#policy} @change=${this.#selectPolicy}>
+                        ${Object.entries(policies).map(([value, label]) => html`<option value=${value} ?selected=${value === this.#policy}>${label}</option>`)}
+                    </select></label>` : nothing}
+                    ${this.#full ? html`<label><input type="checkbox" .checked=${this.#overlay}
+                        @change=${(event: Event) => { this.#overlay = (event.target as HTMLInputElement).checked; this.requestUpdate(); }}> 信息叠加</label>` : nothing}
+                    ${snapshot || live ? html`<button aria-pressed=${this.#keepAwake} @click=${this.#toggleWake}>屏幕常亮</button>` : nothing}
+                    ${live && (!supportsLive || this.#unsupported) ? html`<span>此浏览器无法播放该实况，可查看可用截图</span>` : nothing}
+                    ${this.#wakeText ? html`<span role="status">${this.#wakeText}</span>` : nothing}
+                </div>
+            </section>`;
+    }
+}
+
+customElements.define('faber-camera', CameraPanel);
