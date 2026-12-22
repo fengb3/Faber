@@ -206,6 +206,8 @@ Authorization: Bearer CLIENT_TOKEN
 
 用 [PowerShell 客户端](../../scripts/serve-check.ps1) 的 `-Parts temperature,fans,lights,feeders,cameras` 选择主题。每项以 `observedAt`、`coverage` 和 `items` 组成，变化时整项替换。失联或无该主题读数返回 `null`。只收到增量时，未涉及的主题沿用原值及时间，重连后不复用旧读数。服务不向镜头订阅发送媒体或打印机取流地址。
 
+从 0.4.2 起，`feeders.items` 的料槽只有在驱动报告唯一供料器包含关系时才带 `parentId`。该字段引用同一主题里的供料器实体 ID。客户端可继续显示归属未知的料槽。
+
 ```json
 {"type":"update","subId":"screen","printerId":"bb646f75-a8cf-4315-92f0-1cb8c933b8aa","data":{"lights":{"observedAt":"2026-12-16T12:00:00.0000000+00:00","coverage":"complete","items":[{"id":"lights/chamber_light","type":"faber.light","values":{"node":"chamber_light","purpose":"chamber","mode":"on"}}]}}}
 ```

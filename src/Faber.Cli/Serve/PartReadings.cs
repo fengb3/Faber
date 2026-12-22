@@ -1,10 +1,12 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Faber.Sdk;
 
 namespace Faber.Serve;
 
 internal sealed record PartGroup(string ObservedAt, string Coverage, PartItem[] Items);
-internal sealed record PartItem(string Id, string Type, Dictionary<string, JsonElement> Values);
+internal sealed record PartItem(string Id, string Type, Dictionary<string, JsonElement> Values,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ParentId = null);
 
 internal static class PartReadings
 {
@@ -24,6 +26,7 @@ internal static class PartReadings
     internal static Dictionary<string, JsonElement> Project(PrinterObservation observation, Func<string, bool> sensitive, Guid? printer = null)
     {
         var groups = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        var slotParents = SlotParents(observation);
         foreach (var section in observation.Sections)
         {
             string key = section.Section == "temperatures" ? "temperature" : section.Section;
@@ -35,7 +38,8 @@ internal static class PartReadings
                 {
                     if (component.SchemaVersion != 1 || !Schemas.TryGetValue(component.Type, out var schema)
                         || schema.Key != key) continue;
-                    items.Add(ProjectItem(entity.Id, component, schema.Fields, sensitive, printer));
+                    items.Add(ProjectItem(entity.Id, component, schema.Fields, sensitive, printer,
+                        slotParents.GetValueOrDefault(entity.Id)));
                 }
             }
             var group = new PartGroup(observation.ObservedAt, section.Coverage, items.ToArray());
@@ -44,7 +48,17 @@ internal static class PartReadings
         return groups;
     }
 
-    private static PartItem ProjectItem(string id, PrinterComponent component, string[] fields, Func<string, bool> sensitive, Guid? printer)
+    private static Dictionary<string, string> SlotParents(PrinterObservation observation)
+    {
+        var feederIds = observation.Entities.Where(e => e.Components.Any(c =>
+            c is { Type: "faber.filament-feeder", SchemaVersion: 1 })).Select(e => e.Id).ToHashSet(StringComparer.Ordinal);
+        return observation.Relations.Where(r => r.Kind == "contains" && feederIds.Contains(r.From))
+            .Distinct().GroupBy(r => r.To, StringComparer.Ordinal).Where(g => g.Count() == 1)
+            .ToDictionary(g => g.Key, g => g.Single().From, StringComparer.Ordinal);
+    }
+
+    private static PartItem ProjectItem(string id, PrinterComponent component, string[] fields, Func<string, bool> sensitive,
+        Guid? printer, string? parentId)
     {
         if (sensitive(id)) throw new InvalidOperationException("部件编号含有认证数据。");
         using var payload = JsonDocument.Parse(component.PayloadJson);
@@ -61,7 +75,7 @@ internal static class PartReadings
             AddUrl(values, path, "snapshot");
             AddUrl(values, path, "live");
         }
-        return new(id, component.Type, values);
+        return new(id, component.Type, values, component.Type == "faber.filament-slot" ? parentId : null);
     }
 
     private static void AddUrl(Dictionary<string, JsonElement> values, string path, string operation)

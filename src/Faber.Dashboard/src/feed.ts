@@ -16,6 +16,7 @@ export class Feed {
     #listeners = new Set<Listener>();
     #release?: () => void;
     #display: Display = {};
+    #retired = false;
 
     constructor(client: FaberClient, printerId: string, topics: string[]) {
         this.#client = client;
@@ -28,7 +29,20 @@ export class Feed {
         this.#subscribe();
     }
 
+    retire() {
+        this.#retired = true;
+        this.#release?.();
+        this.#release = undefined;
+        this.#display = {};
+        for (const notify of this.#listeners) notify(this.#display);
+        this.#listeners.clear();
+    }
+
     watch(listener: Listener) {
+        if (this.#retired) {
+            listener({});
+            return () => {};
+        }
         this.#listeners.add(listener);
         listener(this.#display);
         if (this.#listeners.size === 1) this.#subscribe();

@@ -1,8 +1,9 @@
 import { LitElement, css, html, svg } from 'lit';
+import type { PropertyDeclarations } from 'lit';
 import type { Display, Feed } from './feed';
 
-abstract class ReadingElement extends LitElement {
-    static properties = { feed: { attribute: false }, display: { state: true } };
+export abstract class ReadingElement extends LitElement {
+    static properties: PropertyDeclarations = { feed: { attribute: false }, display: { state: true } };
     declare feed?: Feed;
     declare protected display?: Display;
     #release?: () => void;
@@ -29,7 +30,9 @@ abstract class ReadingElement extends LitElement {
         this.display = undefined;
         this.#release = this.feed?.watch(value => this.display = value);
     }
+}
 
+abstract class TaskReading extends ReadingElement {
     protected get progress() {
         const sample = this.display?.sample;
         return sample?.job?.phase === 'idle' ? null : sample?.progress;
@@ -53,7 +56,7 @@ abstract class ReadingElement extends LitElement {
     }
 }
 
-class ProgressDial extends ReadingElement {
+class ProgressDial extends TaskReading {
     static styles = css`
         :host { display:grid; place-items:center; width:min(72%, 280px); aspect-ratio:1 }
         svg, div { grid-area:1 / 1; width:100%; text-align:center }
@@ -93,7 +96,7 @@ const results: Record<string, string> = {
     completed: '已完成', terminated: '已终止', failed: '打印失败', endedUnknown: '结束原因未知',
 };
 
-function time(value?: string | null) {
+export function time(value?: string | null) {
     return value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '未知';
 }
 
@@ -101,7 +104,7 @@ function row(label: string, value: unknown) {
     return html`<div><dt>${label}</dt><dd>${value ?? '未知'}</dd></div>`;
 }
 
-class PrinterReadings extends ReadingElement {
+class PrinterReadings extends TaskReading {
     static styles = css`
         :host { display:block }
         dl { margin:0 }

@@ -2,6 +2,8 @@ import { html, render } from 'lit';
 import { FaberClient, pair, Unauthorized } from './client';
 import { Feed } from './feed';
 import './readings';
+import './parts';
+import { partKinds } from './parts-model';
 import { printer } from './printer';
 
 const storageKey = 'faber.accessToken';
@@ -11,6 +13,7 @@ let client: FaberClient | undefined;
 let feed: Feed | undefined;
 let request: AbortController | undefined;
 let retry: number | undefined;
+let selectedId: string | undefined;
 
 function savedToken() {
     try {
@@ -35,12 +38,13 @@ function stop(preserve = false) {
     retry = undefined;
     request?.abort();
     request = undefined;
-    client?.close();
-    client = undefined;
     if (!preserve) {
+        feed?.retire();
         feed = undefined;
         render(null, root);
     }
+    client?.close();
+    client = undefined;
 }
 
 function pairing(message = '') {
@@ -107,35 +111,51 @@ async function start(retryDelay?: number) {
     const current = client = new FaberClient(token);
     if (!feed) render(html`<p role="status">正在连接 Faber…</p>`, root);
     try {
-        const [device] = await current.printers();
+        const printers = await current.printers();
+        const device = printers.find(item => item.id === selectedId) ?? printers[0];
         const supported = device ? await current.topics(device.id) : [];
-        const topics = ['printer.progress', 'printer.connection', 'printer.job'].filter(t => supported.includes(t));
+        const topics = ['printer.progress', 'printer.connection', 'printer.job',
+            ...partKinds.map(kind => 'printer.' + kind)].filter(t => supported.includes(t));
         if (current !== client) return;
         current.connect(() => {
             if (!device) {
+                feed?.retire();
                 feed = undefined;
+                selectedId = undefined;
                 notice('尚未登记打印机', html`<p>在运行服务的电脑上查看登记命令，完成登记后重新加载。</p>
                     <code>faber printer register --help</code>`);
                 return;
             }
+            selectedId = device.id;
             if (feed?.printerId === device.id && feed.topics.join() === topics.join()) {
                 feed.reconnect(current);
             } else {
+                feed?.retire();
                 feed = new Feed(current, device.id, topics);
             }
-            render(html`<section class="panel detail">
+            render(html`${printers.length > 1 ? html`<label class="printer-select">打印机
+                <select @change=${(event: Event) => {
+                    selectedId = (event.currentTarget as HTMLSelectElement).value;
+                    start();
+                }}>
+                    ${printers.map(item => html`<option value=${item.id} .selected=${item.id === device.id}>${item.name}</option>`)}
+                </select>
+            </label>` : null}
+            <section class="panel detail">
                 <div class="canvas"><faber-progress .feed=${feed}></faber-progress></div>
                 <article>
                     <div class="badge">${device.driver} · ${device.via}</div>
                     <h1>${device.name}</h1>
                     <faber-readings .feed=${feed}></faber-readings>
                 </article>
-            </section>`, root);
+            </section>
+            <faber-parts class="parts-panel" .feed=${feed}></faber-parts>`, root);
         }, () => disconnected(current, delay));
     } catch (error) {
         if (current !== client) return;
         if (error instanceof Unauthorized) {
             stop();
+            selectedId = undefined;
             remember(null);
             pairing('授权已失效，请重新配对。');
         } else {

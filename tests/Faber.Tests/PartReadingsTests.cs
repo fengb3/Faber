@@ -44,6 +44,32 @@ public sealed class PartReadingsTests
     }
 
     [Fact]
+    public void Replay_dual_nozzles_and_feeders_keeps_inspect_identity_and_occupancy()
+    {
+        var groups = Project(BambuComponentsTests.DualAms);
+        Assert.Equal(220, Values(groups, "temperature", "nozzle-0").GetProperty("celsius").GetInt32());
+        Assert.Equal(159, Values(groups, "temperature", "nozzle-1").GetProperty("celsius").GetInt32());
+        var items = groups["feeders"].GetProperty("items").EnumerateArray().ToArray();
+        Assert.Equal(2, items.Count(i => i.GetProperty("type").GetString() == "faber.filament-feeder"));
+        foreach (var slot in items.Where(i => i.GetProperty("type").GetString() == "faber.filament-slot"))
+            Assert.Equal(slot.GetProperty("id").GetString()!.Split('/')[0], slot.GetProperty("parentId").GetString());
+        Assert.False(Values(groups, "feeders", "ams-0/slot-1").GetProperty("occupied").GetBoolean());
+    }
+
+    [Fact]
+    public void Feeder_parent_comes_from_the_driver_relation_even_with_unrelated_ids()
+    {
+        var builder = new SnapshotBuilder("2026-12-22T00:00:00Z");
+        builder.SetCoverage("feeders", "partial");
+        var feeder = builder.Root.AddChild("unit-a", FaberComponents.Feeder);
+        feeder.AddChild("tray-b", FaberComponents.Slot, new FilamentSlot(null, null));
+        var groups = PartReadings.Project(builder.Build(), _ => false);
+        var slot = groups["feeders"].GetProperty("items").EnumerateArray()
+            .Single(i => i.GetProperty("id").GetString() == "tray-b");
+        Assert.Equal("unit-a", slot.GetProperty("parentId").GetString());
+    }
+
+    [Fact]
     public async Task Light_delta_replaces_only_lights_and_preserves_the_other_four_topics_for_late_subscribers()
     {
         RegisteredPrinter printer = new(Guid.NewGuid(), "test", "bambu", "lan", "127.0.0.1", "20P000000000001");
