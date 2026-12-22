@@ -1,16 +1,10 @@
 import { LitElement, css, html, svg } from 'lit';
-import type { FaberClient, Readings } from './client';
-
-export interface Feed {
-    client: FaberClient;
-    printerId: string;
-    topics: string[];
-}
+import type { Display, Feed } from './feed';
 
 abstract class ReadingElement extends LitElement {
-    static properties = { feed: { attribute: false }, readings: { state: true } };
+    static properties = { feed: { attribute: false }, display: { state: true } };
     declare feed?: Feed;
-    declare protected readings?: Readings;
+    declare protected display?: Display;
     #release?: () => void;
 
     override connectedCallback() {
@@ -22,7 +16,7 @@ abstract class ReadingElement extends LitElement {
         super.disconnectedCallback();
         this.#release?.();
         this.#release = undefined;
-        this.readings = undefined;
+        this.display = undefined;
     }
 
     protected override willUpdate(changes: Map<PropertyKey, unknown>) {
@@ -32,22 +26,30 @@ abstract class ReadingElement extends LitElement {
     #attach() {
         if (!this.isConnected) return;
         this.#release?.();
-        this.#release = undefined;
-        this.readings = undefined;
-        const feed = this.feed;
-        if (feed?.topics.length && feed.client.ready) {
-            this.#release = feed.client.subscribe(feed.printerId, feed.topics, data => this.readings = data);
-        }
+        this.display = undefined;
+        this.#release = this.feed?.watch(value => this.display = value);
+    }
+
+    protected get progress() {
+        const sample = this.display?.sample;
+        return sample?.job?.phase === 'idle' ? null : sample?.progress;
     }
 
     protected get percent() {
-        return this.readings?.progress?.percent;
+        return this.progress?.percent;
     }
 
     protected get label() {
+        if (this.display?.loss) return this.stale ? '读数已失效' : '暂无读数';
+        if (this.display?.sample?.job?.phase === 'idle') return '空闲';
         if (!this.feed?.topics.includes('printer.progress')) return '不支持进度';
-        if (!this.readings) return '等待读数';
+        if (!this.display?.sample || this.display.connection === 'unknown') return '等待读数';
         return this.percent == null ? '暂无读数' : '打印进度';
+    }
+
+    protected get stale() {
+        const sample = this.display?.sample;
+        return !!(this.display?.loss && (sample?.progress || sample?.job));
     }
 }
 
@@ -60,11 +62,14 @@ class ProgressDial extends ReadingElement {
         strong { display:block; font:600 clamp(2.8rem, 6vw, 4.3rem) system-ui; letter-spacing:-.06em }
         small { font-size:.48em; margin-left:4px }
         span { font-size:.9rem; color:var(--muted) }
+        .stale { opacity:.55 }
+        .stale + div strong { opacity:.65 }
+        .stale + div span { color:#914000; font-weight:600 }
     `;
 
     protected override render() {
         return html`
-            <svg part="dial" viewBox="0 0 216 216" aria-hidden="true">
+            <svg part="dial" class=${this.stale ? 'stale' : ''} viewBox="0 0 216 216" aria-hidden="true">
                 <circle cx="108" cy="108" r="104" stroke-width="4" pathLength="300" stroke-dasharray="1 4"/>
                 <circle cx="108" cy="108" r="89"/>
                 ${this.percent ? svg`<circle class="arc" cx="108" cy="108" r="89" pathLength="100"
@@ -80,25 +85,76 @@ const states: Record<string, string> = {
     reconnecting: '重新连接中', error: '连接异常',
 };
 
+const phases: Record<string, string> = {
+    idle: '空闲', preparing: '准备中', running: '打印中', paused: '已暂停', ended: '已结束',
+};
+
+const results: Record<string, string> = {
+    completed: '已完成', terminated: '已终止', failed: '打印失败', endedUnknown: '结束原因未知',
+};
+
+function time(value?: string | null) {
+    return value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '未知';
+}
+
+function row(label: string, value: unknown) {
+    return html`<div><dt>${label}</dt><dd>${value ?? '未知'}</dd></div>`;
+}
+
 class PrinterReadings extends ReadingElement {
     static styles = css`
         :host { display:block }
         dl { margin:0 }
-        div { display:flex; justify-content:space-between; gap:1em; padding:1.2em 0; border-top:1px solid var(--line) }
-        dt { color:var(--muted) }
-        dd { margin:0; text-align:right; font-variant-numeric:tabular-nums; font-weight:600 }
+        div { display:flex; justify-content:space-between; gap:1em; padding:.58em 0; border-top:1px solid var(--line) }
+        dt { color:var(--muted); flex:none }
+        dd { margin:0; text-align:right; font-variant-numeric:tabular-nums; font-weight:600; overflow-wrap:anywhere }
         .online { color:var(--accent) }
+        p { margin:0 0 12px; padding:10px 14px; border-radius:8px; background:#fff2dd; color:#813900 }
+        .stale { opacity:.65 }
+        summary { cursor:pointer; color:var(--accent); padding:.6em 0; font-weight:600 }
+        details { border-top:1px solid var(--line) }
+        footer { font-size:.82rem; color:var(--muted); margin-top:.6em; font-variant-numeric:tabular-nums }
+        @media (max-width:760px) { div { padding:.42em 0 } }
     `;
 
     protected override render() {
-        const state = this.readings?.connection?.state;
-        const time = this.readings?.progress?.observedAt;
-        return html`<dl part="list">
-            ${this.feed?.topics.includes('printer.connection') ? html`
-                <div><dt>打印机连接</dt><dd class=${state}> ${states[state ?? ''] ?? '—'}</dd></div>` : null}
-            <div><dt>打印进度</dt><dd>${this.percent == null ? this.label : this.percent + '%'}</dd></div>
-            <div><dt>进度采样时间</dt><dd>${time ? new Date(time).toLocaleString('zh-CN', { hour12: false }) : '—'}</dd></div>
-        </dl>`;
+        const { connection, loss, sample } = this.display ?? {};
+        const job = sample?.job;
+        const idle = job?.phase === 'idle';
+        const progress = this.progress;
+        const skips = job?.skippedObjectIds;
+        const message = loss === 'service' ? '服务连接中断，正在重连。' : '打印机连接中断。';
+        return html`
+            ${loss ? html`<p role="status">${message}${this.stale ? '以下读数已失效。' : ''}</p>` : null}
+            <dl part="list">
+                ${this.feed?.topics.includes('printer.connection') ? html`
+                    <div><dt>打印机连接</dt><dd class=${connection ?? ''}>${states[connection ?? ''] ?? '未知'}</dd></div>` : null}
+            </dl>
+            <section class=${this.stale ? 'stale' : ''}>
+                <dl>
+                    ${!idle && this.feed?.topics.includes('printer.job') ? row('任务名称', job?.jobName) : null}
+                    ${this.feed?.topics.includes('printer.job') ? row('打印阶段', phases[job?.phase ?? ''] ?? '未知') : null}
+                    ${job?.phase === 'ended' ? row('结束结果', results[job.result ?? ''] ?? '待确认') : null}
+                    ${!idle && this.feed?.topics.includes('printer.progress') ? html`
+                        ${row('打印进度', this.percent == null ? this.label : this.percent + '%')}
+                        ${row('层数', (progress?.layer ?? '未知') + ' / ' + (progress?.totalLayers ?? '未知'))}
+                        ${row('预计剩余', progress?.remainingMinutes == null ? null : progress.remainingMinutes + ' 分钟')}` : null}
+                </dl>
+                ${job && !idle ? html`<details>
+                    <summary>任务详情</summary>
+                    <dl>
+                        ${row('设备原始状态', job.state)}
+                        ${row('盘号', job.plate)}
+                        ${row('已跳打印件', skips ? skips.join('、') || '无' : null)}
+                        ${row('错误码', job.errorCode)}
+                        ${job.phase === 'ended' ? row('结束时间', time(job.endedAt)) : null}
+                    </dl>
+                </details>` : null}
+            </section>
+            <footer>
+                ${job ? html`任务观测于 ${time(job.observedAt)}<br>` : null}
+                ${progress ? html`进度观测于 ${time(progress.observedAt)}` : null}
+            </footer>`;
     }
 }
 

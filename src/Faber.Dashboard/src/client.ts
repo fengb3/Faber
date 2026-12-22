@@ -6,11 +6,30 @@ export interface Printer {
 }
 
 export interface Readings {
-    progress?: { percent?: number | null; observedAt: string } | null;
+    progress?: {
+        observedAt: string;
+        percent?: number | null;
+        layer?: number | null;
+        totalLayers?: number | null;
+        remainingMinutes?: number | null;
+    } | null;
+    job?: {
+        observedAt: string;
+        jobId?: string | null;
+        deviceTaskId?: string | null;
+        jobName?: string | null;
+        plate?: number | null;
+        skippedObjectIds?: number[] | null;
+        state?: string | null;
+        phase: string;
+        result?: string | null;
+        errorCode?: number | null;
+        endedAt?: string | null;
+    } | null;
     connection?: { state: string } | null;
 }
 
-type Listener = (data: Readings | undefined) => void;
+type Listener = (data: Readings | undefined, snapshot: boolean) => void;
 type Subscription = {
     printerId: string;
     topics: string[];
@@ -127,9 +146,9 @@ export class FaberClient {
             existing = [subId, sub];
         }
         const [id, sub] = existing;
-        const notify: Listener = data => listener(data);
+        const notify: Listener = (data, snapshot) => listener(data, snapshot);
         sub.listeners.add(notify);
-        if (sub.data) notify(sub.data);
+        if (sub.data) notify(sub.data, true);
         return () => {
             if (!sub.listeners.delete(notify) || sub.listeners.size) return;
             this.#subscriptions.delete(id);
@@ -146,7 +165,7 @@ export class FaberClient {
         if (frame.type === 'snapshot') sub.data = frame.data;
         else if (frame.type === 'update' && sub.data) sub.data = { ...sub.data, ...frame.data };
         else return;
-        for (const notify of sub.listeners) notify(sub.data);
+        for (const notify of sub.listeners) notify(sub.data, frame.type === 'snapshot');
     }
 
     close() {
@@ -158,7 +177,7 @@ export class FaberClient {
         socket?.close();
         for (const sub of this.#subscriptions.values()) {
             sub.data = undefined;
-            for (const notify of sub.listeners) notify(undefined);
+            for (const notify of sub.listeners) notify(undefined, false);
             sub.listeners.clear();
         }
         this.#subscriptions.clear();

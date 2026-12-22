@@ -1,0 +1,67 @@
+import type { FaberClient, Readings } from './client';
+
+export interface Display {
+    loss?: 'service' | 'printer';
+    connection?: string;
+    sample?: Readings;
+}
+
+type Listener = (display: Display) => void;
+
+// Keep the last observation only for display. It never seeds a new subscription.
+export class Feed {
+    readonly printerId: string;
+    readonly topics: string[];
+    #client: FaberClient;
+    #listeners = new Set<Listener>();
+    #release?: () => void;
+    #display: Display = {};
+
+    constructor(client: FaberClient, printerId: string, topics: string[]) {
+        this.#client = client;
+        this.printerId = printerId;
+        this.topics = topics;
+    }
+
+    reconnect(client: FaberClient) {
+        this.#client = client;
+        this.#subscribe();
+    }
+
+    watch(listener: Listener) {
+        this.#listeners.add(listener);
+        listener(this.#display);
+        if (this.#listeners.size === 1) this.#subscribe();
+        return () => {
+            this.#listeners.delete(listener);
+            if (!this.#listeners.size) {
+                this.#release?.();
+                this.#release = undefined;
+                this.#display = {};
+            }
+        };
+    }
+
+    #subscribe() {
+        this.#release?.();
+        if (!this.#listeners.size || !this.topics.length || !this.#client.ready) return;
+        this.#release = this.#client.subscribe(this.printerId, this.topics, (data, snapshot) => {
+            const connection = data?.connection?.state;
+            const sample = this.#display.sample;
+            if (!data) {
+                this.#display = { loss: 'service', sample };
+            } else if (connection === 'offline' || connection === 'reconnecting' || connection === 'error') {
+                // A disconnected browser may have missed a target change under the same ID.
+                // Only a continuous subscription can tie a loss update to the last sample.
+                this.#display = { loss: 'printer', connection, sample: snapshot ? undefined : sample };
+            } else if (connection === 'online' && this.#display.loss && !snapshot) {
+                // Recovery must start with a full sample, never a partial update.
+                return;
+            } else {
+                // Unknown after a configuration change, removal and explicit nulls invalidate old data.
+                this.#display = { connection, sample: data };
+            }
+            for (const notify of this.#listeners) notify(this.#display);
+        });
+    }
+}
