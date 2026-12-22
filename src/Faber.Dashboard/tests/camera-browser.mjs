@@ -264,7 +264,7 @@ async function exercise(browser, origin, mobile) {
         await page.getByRole('button', { name: '退出全屏' }).click();
     }
     snapshotDelay = 300;
-    await page.getByLabel('打印机', { exact: true }).selectOption(ids[1]);
+    await page.getByLabel('打印机').selectOption(ids[1]);
     await page.getByRole('heading', { name: names[1] }).waitFor();
     assert.equal(await picture(page), 'empty');
     await eventually(() => active.size, 0);
@@ -327,7 +327,7 @@ const browser = await chromium.launch({
 try {
     await exercise(browser, origin, false);
     await exercise(browser, origin, true);
-    console.log('Desktop and touch viewport camera replay passed.');
+    console.log(`Chrome ${browser.version()} camera replay passed at 1280×800 and 375×812.`);
 } finally {
     await browser.close();
     server.closeAllConnections();

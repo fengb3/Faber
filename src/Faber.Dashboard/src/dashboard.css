@@ -87,6 +87,9 @@ a { color: inherit; margin-left: .5rem; text-underline-offset: 3px }
 .camera-controls label { display:flex; align-items:center; gap:.5rem; font-size:.92rem }
 .camera-controls select { padding:.4rem; color:var(--ink); background:white; border:1px solid var(--line) }
 .camera-controls span { font-size:.9rem }
+.camera-panel[data-empty] .camera-stage { aspect-ratio:auto; background:transparent }
+.camera-panel[data-empty] .camera-info { position:static; background:transparent; color:var(--muted) }
+.camera-panel[data-empty] .camera-controls { display:none }
 faber-camera:fullscreen { background:#152e30 }
 body:fullscreen { overflow:auto; max-height:100% }
 .camera-panel:is([data-view=camera], [data-view=theater], [data-view=page]:not([data-native])) {

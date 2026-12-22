@@ -110,8 +110,10 @@ export class CameraPanel extends LitElement {
 
     #reconcile() {
         const group = this.#display?.sample?.cameras;
-        const camera = group?.items.find(item => item.values.current === true)
-            ?? group?.items.find(item => item.type === 'faber.camera' && item.values.current !== false && item.values.available === true);
+        const cameras = group?.items.filter(item => item.type === 'faber.camera');
+        const camera = cameras?.find(item => item.values.current === true)
+            ?? cameras?.find(item => item.values.current !== false && item.values.available !== false
+                && (item.values.snapshotUrl || item.values.liveUrl));
         this.#lens = this.#display?.loss || !this.client?.ready || camera?.values.available === false ? undefined : camera;
         const printer = this.feed?.printerId ?? '';
         const snapshot = this.#lens && lensPath(this.#lens, printer, 'snapshot');
@@ -222,6 +224,7 @@ export class CameraPanel extends LitElement {
                             this.#player = new CameraPlayer(video, frame, signal, observedAt => {
                                 if (signal.aborted) return;
                                 presentedAt = performance.now();
+                                const update = !this.#live || observedAt.slice(0, 19) !== this.#picture?.slice(0, 19);
                                 this.#picture = observedAt;
                                 this.#live = true;
                                 if (!backedUpAt || presentedAt - backedUpAt >= 1000) {
@@ -230,7 +233,7 @@ export class CameraPanel extends LitElement {
                                 }
                                 this.#notice = '实况';
                                 delay = 1000;
-                                this.requestUpdate();
+                                if (update) this.requestUpdate();
                             }, () => failure.abort());
                         }
                         if (document.visibilityState === 'visible' && performance.now() - presentedAt > 12000) throw new Error();
@@ -382,6 +385,7 @@ export class CameraPanel extends LitElement {
         return html`
             <section class="camera-panel" aria-label="相机" data-view=${this.#full ?? ''}
                 ?data-native=${!!this.#nativeTarget}
+                ?data-empty=${!snapshot && !live && !this.#full}
                 @pointermove=${this.#reveal} @pointerdown=${this.#reveal} @focusin=${this.#reveal}>
                 <div class="camera-stage">
                     <canvas width="1" height="1" ?hidden=${!this.#picture || this.#live} aria-label="最近一帧"></canvas>
