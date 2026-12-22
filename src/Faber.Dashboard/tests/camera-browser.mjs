@@ -390,9 +390,13 @@ async function exercise(browser, origin, mobile) {
     await eventually(() => picture(page), 'blue');
 
     if (!mobile) {
-        await page.getByRole('button', { name: '页面全屏' }).click();
-        await page.locator('.camera-panel[data-view=page]').waitFor();
-        await page.getByRole('button', { name: '退出全屏' }).click();
+        for (const [button, mode] of [['页面全屏', 'page'], ['沉浸模式', 'theater']]) {
+            await page.getByRole('button', { name: button }).click();
+            await page.locator('.camera-panel[data-view=' + mode + ']').waitFor();
+            await page.locator('body > header').waitFor({ state: 'hidden' });
+            await page.getByRole('button', { name: '退出全屏' }).click();
+            await page.locator('body > header').waitFor();
+        }
     }
     snapshotDelay = 300;
     const releasesBeforeSwitch = mobile ? 0 : await page.evaluate(() => window.wakeReleases);

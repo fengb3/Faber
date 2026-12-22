@@ -353,10 +353,10 @@ export class CameraPanel extends LitElement {
         const target = this.#nativeTarget;
         this.#nativeTarget = undefined;
         if (target && this.#fullscreenElement() === target) void document.exitFullscreen().catch(() => {});
-        this.#full = undefined;
-        this.#hidden = false;
         if (!this.widget && (this.#full === 'page' || this.#full === 'theater'))
             document.body.classList.remove('camera-immersive');
+        this.#full = undefined;
+        this.#hidden = false;
         window.clearTimeout(this.#hideTimer);
         this.requestUpdate();
     }
