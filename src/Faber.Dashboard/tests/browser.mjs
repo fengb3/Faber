@@ -11,6 +11,8 @@ import { chromium } from 'playwright';
 const cli = resolve(process.argv[2]);
 const home = mkdtempSync(join(tmpdir(), 'faber-dashboard-'));
 const env = { ...process.env, FABER_HOME: home };
+const baseTopics = ['printer.connection', 'printer.job', 'printer.progress'];
+const dashboardTopics = [...baseTopics, 'printer.fans', 'printer.feeders', 'printer.lights', 'printer.temperature'].sort();
 delete env.FABER_MOONRAKER_API_KEY;
 delete env.FABER_BAMBU_ACCESS_CODE;
 function run(...args) {
@@ -52,7 +54,7 @@ async function exercise(browser, origin) {
         assert.equal(socket.url(), origin.replace('http:', 'ws:') + '/api/v1/events');
         socket.on('framesent', frame => {
             const { op, topics } = JSON.parse(frame.payload);
-            if (op === 'subscribe') assert.deepEqual(topics, ['printer.connection', 'printer.job', 'printer.progress']);
+            if (op === 'subscribe') assert.deepEqual(topics, dashboardTopics);
             commands.push(op);
         });
         socket.on('framereceived', frame => {
@@ -75,7 +77,7 @@ async function exercise(browser, origin) {
         run('serve', 'revoke', '--client-id', clientId);
         if (offline) await page.context().setOffline(false);
         await page.getByText('授权已失效', { exact: false }).waitFor();
-        assert.equal(await page.locator('faber-readings, faber-progress').count(), 0);
+        assert.equal(await page.locator('faber-readings, faber-progress, faber-parts').count(), 0);
         assert.equal(await page.evaluate(() => localStorage.length), 0);
         assert.ok(!(await page.content()).includes('Demo'));
     };
@@ -102,6 +104,7 @@ async function exercise(browser, origin) {
     await list.getByText('0%', { exact: true }).waitFor();
     await list.getByText('Demo.gcode').waitFor();
     await list.getByText('0 / 180').waitFor();
+    await page.locator('faber-parts').getByText('暂无读数', { exact: true }).first().waitFor();
     assert.ok(frames.some(frame => frame.type === 'snapshot'));
     progress = 0.68;
     await dial.getByText('68%').waitFor();
@@ -122,6 +125,7 @@ async function exercise(browser, origin) {
         predicate: frame => JSON.parse(frame.payload).op === 'unsubscribe', timeout: 5000,
     });
     await list.evaluate(element => element.remove());
+    await page.locator('faber-parts').evaluate(element => element.remove());
     await unsubscribed;
     assert.ok(commands.includes('unsubscribe'));
     await page.reload();
@@ -187,12 +191,173 @@ async function exercise(browser, origin) {
     run('printer', 'register', 'moonraker', '--printerName', 'Demo', '--host', '127.0.0.1:' + printer.address().port);
     await pair();
     await list.getByText('88%').waitFor();
+    await replayParts(browser, page, origin, localOnly);
     await replayJobs(page, capture);
     await page.context().setOffline(true);
     await list.getByText(/服务连接中断.*已失效/).waitFor();
     await revoke(true);
     assert.deepEqual(failures, []);
     console.log(browser.version(), 'desktop and mobile viewport checks passed');
+}
+
+// Replay the 0.3.5 service frames while retaining actual static asset hosting and CSP.
+async function replayParts(browser, paired, origin, localOnly) {
+    const page = await browser.newPage({ storageState: await paired.context().storageState() });
+    page.setDefaultTimeout(12000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => {
+        if (/Content Security Policy/i.test(message.text())) errors.push('CSP');
+    });
+    await page.route('**/*', localOnly);
+    let revoked = false;
+    const devices = [{ id: 'first', name: 'Dual nozzle', driver: 'bambu', via: 'lan' },
+        { id: 'second', name: 'Single slot', driver: 'demo', via: 'lan' }];
+    await page.route('**/api/v1/printers', route => revoked
+        ? route.fulfill({ status: 401 }) : route.fulfill({ json: { items: devices } }));
+    await page.route('**/api/v1/topics?*', route => {
+        const id = new URL(route.request().url()).searchParams.get('printerId');
+        const topics = id === 'first' ? dashboardTopics : [...baseTopics, 'printer.feeders', 'printer.lights'].sort();
+        return route.fulfill({ json: { items: topics.map(topic => ({ topic })) } });
+    });
+    const events = new EventEmitter();
+    const commands = [];
+    await page.routeWebSocket('**/api/v1/events', route => {
+        route.onMessage(message => {
+            const { op, requestId, subId, printerIds, topics } = JSON.parse(message);
+            commands.push(op);
+            if (op === 'auth') route.send(JSON.stringify({ type: 'ready', requestId }));
+            if (op !== 'subscribe') return;
+            const [id] = printerIds;
+            assert.deepEqual(topics, id === 'first' ? dashboardTopics
+                : [...baseTopics, 'printer.feeders', 'printer.lights'].sort());
+            events.emit('subscribe', id, route, (data, type = 'snapshot', printerId = id) =>
+                route.send(JSON.stringify({ type, subId, printerId, data })));
+        });
+    });
+    let socket, send;
+    async function subscribe(id, action) {
+        const next = once(events, 'subscribe', { signal: AbortSignal.timeout(12000) });
+        const [[actual, connection, data]] = await Promise.all([next, action()]);
+        assert.equal(actual, id);
+        socket = connection;
+        send = data;
+    }
+
+    const panel = page.locator('faber-parts');
+    const card = id => panel.locator(`[data-part-id="${id}"]`);
+    const see = (locator, text) => locator.getByText(text, { exact: true }).waitFor();
+    const connection = { state: 'online' };
+    const group = (items, coverage = 'complete') => ({ observedAt: '2026-12-22T01:05:00Z', coverage, items });
+    const item = (id, type, values, parentId) => ({ id, type: 'faber.' + type, values, parentId });
+    const values = {
+        connection,
+        job: { phase: 'running', jobName: 'Replay.gcode' },
+        progress: { percent: 31 },
+        temperature: group([
+            item('nozzle-0', 'thermal-zone', { celsius: 39.5, targetCelsius: 0 }),
+            item('nozzle-1', 'thermal-zone', { celsius: null, targetCelsius: 220 }),
+            item('bed', 'thermal-zone', { celsius: 0 }),
+            item('chamber', 'temperature', { celsius: 26 }),
+        ], 'partial'),
+        fans: group([item('fans/part', 'fan', { speedPercent: 0 }), item('fans/side', 'fan', { speedPercent: null })]),
+        lights: group([item('lights/chamber', 'light', { mode: 'flashing' }), item('lights/service', 'light', { mode: null })]),
+        feeders: group([
+            item('multi', 'filament-feeder', {}), item('external', 'filament-feeder', {}),
+            item('black', 'filament-slot', { occupied: true, material: 'PLA', color: '000000FF' }, 'multi'),
+            item('empty', 'filament-slot', { occupied: false, material: 'PETG', color: 'FFFFFF' }, 'multi'),
+            item('unknown', 'filament-slot', { occupied: null, material: 'PETG', color: 'AA33DD88' }, 'multi'),
+            item('single', 'filament-slot', { occupied: true, material: 'ABS', color: '#33AA44' }, 'external'),
+        ], 'partial'),
+    };
+
+    try {
+        for (const width of [1280, 375]) {
+            await page.setViewportSize({ width, height: width === 1280 ? 800 : 812 });
+            const subscriptions = commands.filter(op => op === 'subscribe').length;
+            await subscribe('first', () => page.goto(origin));
+            await see(panel.getByRole('region', { name: '温度' }), '等待读数');
+            send(values);
+            await see(card('nozzle-0'), '目标 0 °C');
+            await see(card('nozzle-1'), '缺测');
+            await see(card('nozzle-1'), '目标 220 °C');
+            await see(card('bed'), '0 °C');
+            await see(card('bed'), '目标 未提供');
+            await see(card('chamber'), '26 °C');
+            await see(card('fans/part'), '档位 0%');
+            await see(card('fans/side'), '状态缺测');
+            await see(card('lights/chamber'), '闪烁');
+            await see(card('lights/service'), '模式缺测');
+            await see(card('black'), '已占用');
+            await see(card('empty'), '空槽');
+            assert.equal(await card('empty').locator('rect').count(), 0);
+            await see(card('unknown'), '占用未知');
+            assert.equal(await card('unknown').locator('rect').getAttribute('fill'), '#AA33DD88');
+            assert.equal(await card('single').locator('rect').getAttribute('fill'), '#33AA44');
+            assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+            if (process.env.FABER_SCREENSHOTS)
+                await page.screenshot({ path: join(process.env.FABER_SCREENSHOTS, `parts-${width}.png`), fullPage: true });
+            assert.equal(await panel.locator('button, input, select').count(), 0);
+
+            const independent = page.locator('faber-part');
+            await panel.evaluate(element => {
+                for (const [kind, id] of [['temperature', 'nozzle-0'], ['fans', 'fans/part'],
+                    ['lights', 'lights/chamber'], ['feeders', 'unknown']]) {
+                    const part = document.createElement('faber-part');
+                    part.setAttribute('kind', kind);
+                    part.setAttribute('entity-id', id);
+                    part.feed = element.feed;
+                    document.querySelector('main').append(part);
+                }
+            });
+            for (const [index, id] of ['nozzle-0', 'fans/part', 'lights/chamber', 'unknown'].entries()) {
+                const single = independent.nth(index).locator('dl');
+                await single.waitFor();
+                assert.equal(await single.innerText(), await card(id).innerText());
+            }
+            assert.equal(commands.filter(op => op === 'subscribe').length, subscriptions + 1);
+            send({ temperature: null }, 'update');
+            await independent.first().getByText(/暂无读数/).waitFor();
+            assert.equal(await card('nozzle-0').count(), 0);
+            await see(card('lights/chamber'), '闪烁');
+
+            await subscribe('first', () => socket.close());
+            await see(panel, '部件读数已失效');
+            await see(card('black'), '已占用');
+            send(values, 'update');
+            send(values, 'snapshot', 'second');
+            send({ connection: { state: 'reconnecting' }, temperature: null, feeders: null });
+            await panel.getByText('部件读数已失效').waitFor({ state: 'hidden' });
+            assert.equal(await card('black').count(), 0);
+            send({ ...values, temperature: group([item('bed', 'thermal-zone', { celsius: 51 })]) });
+            await see(card('bed'), '51 °C');
+            assert.equal(await card('nozzle-0').count(), 0);
+            await see(page.locator('faber-readings'), 'Replay.gcode');
+
+            const unsubscribed = commands.filter(op => op === 'unsubscribe').length;
+            await subscribe('second', () => page.getByLabel('打印机').selectOption('second'));
+            assert.equal(commands.filter(op => op === 'unsubscribe').length, unsubscribed + 1);
+            assert.equal(await independent.locator('dl').count(), 0);
+            send({ connection, lights: group([], 'unsupported'), feeders: group([
+                item('unit-z', 'filament-feeder', {}),
+                item('unique-slot', 'filament-slot', { occupied: true, material: 'PETG' }, 'unit-z'),
+            ]) });
+            for (const name of ['温度', '灯光', '风扇'])
+                await see(panel.getByRole('region', { name }), '不支持');
+            await see(card('unique-slot'), '已占用');
+            assert.equal(await card('black').count(), 0);
+            assert.equal(await page.getByText('Replay.gcode').count(), 0);
+        }
+        revoked = true;
+        await socket.close();
+        await page.getByText(/授权已失效/).waitFor();
+        assert.equal(await panel.count(), 0);
+        assert.equal(await independent.locator('dl').count(), 0);
+        assert.equal(await page.evaluate(() => localStorage.length), 0);
+        assert.deepEqual(errors, []);
+    } finally {
+        await page.close();
+    }
 }
 
 // Replay job evidence unavailable from Moonraker. HTTP auth and device discovery remain real.
@@ -213,7 +378,7 @@ async function replayJobs(page, capture) {
             const { op, requestId, subId, printerIds, topics } = JSON.parse(message);
             if (op === 'auth') route.send(JSON.stringify({ type: 'ready', requestId }));
             if (op !== 'subscribe') return;
-            assert.deepEqual(topics, ['printer.connection', 'printer.job', 'printer.progress']);
+            assert.deepEqual(topics, dashboardTopics);
             events.emit('subscribe', route, (data, type = 'snapshot') =>
                 route.send(JSON.stringify({ type, subId, printerId: printerIds[0], data })));
         });

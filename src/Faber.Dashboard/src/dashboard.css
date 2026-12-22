@@ -65,6 +65,11 @@ footer { padding-bottom: 20px }
 a { color: inherit; margin-left: .5rem; text-underline-offset: 3px }
 .badge { color: var(--accent); text-transform: uppercase; letter-spacing: .1em; font-size: .84rem; font-weight: 600 }
 .detail h1 { margin: .5rem 0 1.7rem }
+.printer-select { margin: 0 0 .8rem; display:flex; align-items:center; gap:.75rem }
+.printer-select select { min-width:0; max-width:100%; border:1px solid var(--line); border-radius:8px;
+    background:white; color:var(--ink); font:inherit; padding:.35em .6em }
+.parts-panel { margin-top:1rem; padding:clamp(20px, 4vw, 36px); background:white;
+    border:1px solid var(--line); border-radius:22px }
 @media (max-width: 760px) {
     header { padding-block: 12px }
     main { padding: 20px 4%; grid-template-columns: minmax(0, 1fr) }
@@ -75,4 +80,5 @@ a { color: inherit; margin-left: .5rem; text-underline-offset: 3px }
     form, article { padding: 24px 6% }
     code { font-size: .8rem }
     .detail h1 { margin-bottom: 1rem }
+    .parts-panel { border-radius:16px }
 }

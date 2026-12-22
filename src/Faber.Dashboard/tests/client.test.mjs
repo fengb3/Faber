@@ -41,6 +41,24 @@ const previous = {
     job: { jobId: 'a', jobName: 'repeat', phase: 'ended', result: 'completed', skippedObjectIds: [4] },
 };
 
+test('retiring a feed clears a standalone component and rejects late device data', t => {
+    const { client, socket, sent } = connect(t);
+    const feed = new Feed(client, 'desk', ['printer.temperature']);
+    const values = [];
+    const release = feed.watch(display => values.push(display));
+    const data = { temperature: { items: [{ id: 'nozzle-0' }] } };
+    const frame = { type: 'snapshot', subId: sent[0].subId, printerId: 'desk', data };
+    socket.receive(frame);
+    assert.equal(values.at(-1).sample.temperature.items[0].id, 'nozzle-0');
+    feed.retire();
+    assert.deepEqual(values.at(-1), {});
+    assert.equal(sent.at(-1).op, 'unsubscribe');
+    socket.receive(frame);
+    release();
+    feed.watch(display => assert.deepEqual(display, {}));
+    assert.equal(sent.length, 2);
+});
+
 test('service loss preserves only the display, including on remount, until the new snapshot', t => {
     const first = connect(t);
     const feed = new Feed(first.client, 'desk', topics);

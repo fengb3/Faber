@@ -5,7 +5,22 @@ export interface Printer {
     via: string;
 }
 
-export interface Readings {
+export type PartKind = 'temperature' | 'fans' | 'lights' | 'feeders';
+
+export interface PartItem {
+    id: string;
+    type: string;
+    parentId?: string;
+    values: Record<string, string | number | boolean | null>;
+}
+
+export interface PartGroup {
+    observedAt: string;
+    coverage: 'complete' | 'partial' | 'unsupported';
+    items: PartItem[];
+}
+
+export interface Readings extends Partial<Record<PartKind, PartGroup | null>> {
     progress?: {
         observedAt: string;
         percent?: number | null;
