@@ -162,9 +162,11 @@ async function exercise(browser, width, height) {
         assert.ok(await region.evaluate(node => node.scrollLeft > 0 && node.scrollLeft + node.clientWidth >= node.scrollWidth - 1));
     }
     await capture('many');
-    if (process.env.FABER_SCREENSHOTS) await page.screenshot({
-        path: join(process.env.FABER_SCREENSHOTS, 'many-full-' + width + '.png'), fullPage: true,
+    // A full-page screenshot resizes Chromium's layout viewport and can re-snap nested strips.
+    if (process.env.FABER_SCREENSHOTS) await page.locator('faber-parts').screenshot({
+        path: join(process.env.FABER_SCREENSHOTS, 'many-parts-' + width + '.png'),
     });
+    assert.ok(await atEnd());
     await page.getByRole('button', { name: '喷嘴与其他温区上一页' }).click();
     assert.ok(!(await atEnd()));
     update({ connection: { state: 'offline' } });
