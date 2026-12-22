@@ -49,9 +49,7 @@ async function exercise(browser, origin) {
         return route.abort();
     };
     await page.route('**/*', localOnly);
-    let activeSocket;
     page.on('websocket', socket => {
-        activeSocket = socket;
         assert.equal(socket.url(), origin.replace('http:', 'ws:') + '/api/v1/events');
         socket.on('framesent', frame => {
             const { op, topics } = JSON.parse(frame.payload);
