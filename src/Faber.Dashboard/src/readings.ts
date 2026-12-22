@@ -1,15 +1,39 @@
 import { LitElement, css, html, svg } from 'lit';
 import type { PropertyDeclarations } from 'lit';
-import type { Display, Feed } from './feed';
+import type { Readings } from './client';
+import { PrinterContextRequest } from './component-context';
+import type { Display, ReadingSource } from './feed';
+
+export const componentTheme = css`
+    :host {
+        --ink: var(--faber-text, light-dark(#152e30, #e4f1ef));
+        --muted: var(--faber-muted, light-dark(#51686b, #adbfbe));
+        --accent: var(--faber-accent, light-dark(#007964, #79e1ca));
+        --track: var(--faber-track, light-dark(#b3d8d1, #3a6562));
+        --line: var(--faber-border, light-dark(#dce7e6, #3c5052));
+        --warning-text: light-dark(#783604, #ffd496);
+        --warning-surface: light-dark(#fff3df, #422a18);
+        color: var(--ink);
+        font-family: var(--faber-font, system-ui, sans-serif);
+    }
+`;
 
 export abstract class ReadingElement extends LitElement {
-    static properties: PropertyDeclarations = { feed: { attribute: false }, display: { state: true } };
-    declare feed?: Feed;
+    static properties: PropertyDeclarations = { feed: { attribute: false }, sample: { attribute: false },
+        display: { state: true }, contextualSource: { state: true } };
+    declare feed?: ReadingSource;
+    declare sample?: Readings | null;
+    declare protected contextualSource?: ReadingSource;
     declare protected display?: Display;
     #release?: () => void;
+    #releaseContext?: () => void;
+    #active?: ReadingSource;
 
     override connectedCallback() {
         super.connectedCallback();
+        const request = new PrinterContextRequest(context => this.contextualSource = context?.source);
+        this.dispatchEvent(request);
+        this.#releaseContext = request.release;
         if (this.hasUpdated) this.#attach();
     }
 
@@ -17,18 +41,38 @@ export abstract class ReadingElement extends LitElement {
         super.disconnectedCallback();
         this.#release?.();
         this.#release = undefined;
+        this.#active = undefined;
+        this.#releaseContext?.();
+        this.#releaseContext = undefined;
+        this.contextualSource = undefined;
         this.display = undefined;
     }
 
     protected override willUpdate(changes: Map<PropertyKey, unknown>) {
-        if (changes.has('feed')) this.#attach();
+        if (changes.has('sample') && this.sample === undefined && !this.#active) this.display = undefined;
+        this.#attach();
+    }
+
+    protected get source() {
+        return this.feed ?? this.contextualSource;
+    }
+
+    protected shows(topic: keyof Readings) {
+        return this.sample !== undefined ? !!this.sample && Object.hasOwn(this.sample, topic)
+            : this.source?.topics.includes('printer.' + topic);
     }
 
     #attach() {
         if (!this.isConnected) return;
-        this.#release?.();
-        this.display = undefined;
-        this.#release = this.feed?.watch(value => this.display = value);
+        const source = this.sample === undefined ? this.source : undefined;
+        if (source !== this.#active) {
+            this.#release?.();
+            this.display = undefined;
+            this.#active = source;
+            this.#release = source?.watch(value => this.display = value);
+        }
+        if (this.sample !== undefined && (this.display?.sample !== this.sample || this.display?.loss))
+            this.display = this.sample ? { sample: this.sample, connection: this.sample.connection?.state } : undefined;
     }
 }
 
@@ -45,7 +89,7 @@ abstract class TaskReading extends ReadingElement {
     protected get label() {
         if (this.display?.loss) return this.stale ? '读数已失效' : '暂无读数';
         if (this.display?.sample?.job?.phase === 'idle') return '空闲';
-        if (!this.feed?.topics.includes('printer.progress')) return '不支持进度';
+        if (!this.shows('progress')) return '不支持进度';
         if (!this.display?.sample || this.display.connection === 'unknown') return '等待读数';
         return this.percent == null ? '暂无读数' : '打印进度';
     }
@@ -57,18 +101,38 @@ abstract class TaskReading extends ReadingElement {
 }
 
 class ProgressDial extends TaskReading {
-    static styles = css`
+    static override properties = { value: { type: Number } };
+    declare value?: number | null;
+
+    protected override get percent() {
+        if (this.value === undefined) return super.percent;
+        return this.value != null && Number.isFinite(this.value) ? Math.min(100, Math.max(0, this.value)) : null;
+    }
+
+    protected override get label() {
+        return this.value === undefined ? super.label : this.percent == null ? '暂无读数' : '打印进度';
+    }
+
+    protected override get stale() {
+        return this.value === undefined && super.stale;
+    }
+
+    protected override get source() {
+        return this.value === undefined ? super.source : undefined;
+    }
+
+    static styles = [componentTheme, css`
         :host { display:grid; place-items:center; width:min(72%, 280px); aspect-ratio:1 }
         svg, div { grid-area:1 / 1; width:100%; text-align:center }
         svg { transform:rotate(-90deg); fill:none; stroke:var(--track); stroke-width:8 }
         .arc { stroke:var(--accent); stroke-linecap:round }
-        strong { display:block; font:600 clamp(2.8rem, 6vw, 4.3rem) var(--faber-font); letter-spacing:-.06em }
+        strong { display:block; font:600 clamp(2.8rem, 6vw, 4.3rem) var(--faber-font, system-ui, sans-serif); letter-spacing:-.06em }
         small { font-size:.48em; margin-left:4px }
         span { font-size:.9rem; color:var(--muted) }
         .stale { opacity:.55 }
         .stale + div strong { opacity:.65 }
         .stale + div span { color:var(--warning-text); font-weight:600 }
-    `;
+    `];
 
     protected override render() {
         return html`
@@ -104,8 +168,8 @@ function row(label: string, value: unknown) {
     return html`<div><dt>${label}</dt><dd>${value ?? '未知'}</dd></div>`;
 }
 
-class PrinterReadings extends TaskReading {
-    static styles = css`
+export class PrinterReadings extends TaskReading {
+    static styles = [componentTheme, css`
         :host { display:block }
         dl { margin:0 }
         div { display:flex; justify-content:space-between; gap:1em; padding:.58em 0; border-top:1px solid var(--line) }
@@ -119,7 +183,7 @@ class PrinterReadings extends TaskReading {
         details { border-top:1px solid var(--line) }
         footer { font-size:.82rem; color:var(--muted); margin-top:.6em; font-variant-numeric:tabular-nums }
         @media (max-width:760px) { div { padding:.42em 0 } }
-    `;
+    `];
 
     protected override render() {
         const { connection, loss, sample } = this.display ?? {};
@@ -131,15 +195,15 @@ class PrinterReadings extends TaskReading {
         return html`
             ${loss ? html`<p role="status">${message}${this.stale ? '以下读数已失效。' : ''}</p>` : null}
             <dl part="list">
-                ${this.feed?.topics.includes('printer.connection') ? html`
+                ${this.shows('connection') ? html`
                     <div><dt>打印机连接</dt><dd class=${connection ?? ''}>${states[connection ?? ''] ?? '未知'}</dd></div>` : null}
             </dl>
             <section class=${this.stale ? 'stale' : ''}>
                 <dl>
-                    ${!idle && this.feed?.topics.includes('printer.job') ? row('任务名称', job?.jobName) : null}
-                    ${this.feed?.topics.includes('printer.job') ? row('打印阶段', phases[job?.phase ?? ''] ?? '未知') : null}
+                    ${!idle && this.shows('job') ? row('任务名称', job?.jobName) : null}
+                    ${this.shows('job') ? row('打印阶段', phases[job?.phase ?? ''] ?? '未知') : null}
                     ${job?.phase === 'ended' ? row('结束结果', results[job.result ?? ''] ?? '待确认') : null}
-                    ${!idle && this.feed?.topics.includes('printer.progress') ? html`
+                    ${!idle && this.shows('progress') ? html`
                         ${row('打印进度', this.percent == null ? this.label : this.percent + '%')}
                         ${row('层数', (progress?.layer ?? '未知') + ' / ' + (progress?.totalLayers ?? '未知'))}
                         ${row('预计剩余', progress?.remainingMinutes == null ? null : progress.remainingMinutes + ' 分钟')}` : null}
@@ -162,5 +226,7 @@ class PrinterReadings extends TaskReading {
     }
 }
 
-customElements.define('faber-progress', ProgressDial);
-customElements.define('faber-readings', PrinterReadings);
+export function defineReadingElements() {
+    customElements.define('faber-progress', ProgressDial);
+    customElements.define('faber-readings', PrinterReadings);
+}

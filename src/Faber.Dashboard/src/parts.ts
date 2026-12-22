@@ -2,7 +2,7 @@ import { css, html } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
 import type { PartGroup, PartItem, PartKind } from './client';
 import { feederGroups, filamentColor, numericReading, partItems, partKinds } from './parts-model';
-import { ReadingElement, time } from './readings';
+import { componentTheme, ReadingElement, time } from './readings';
 
 const titles = { temperature: '温度', fans: '风扇', lights: '灯光', feeders: '供料器与料槽' };
 const states = new Map([['on', '已开启'], ['off', '已关闭'], ['flashing', '闪烁']]);
@@ -66,14 +66,14 @@ function cards(kind: PartKind, items: PartItem[]) {
 }
 
 abstract class PartsReading extends ReadingElement {
-    static styles = styles;
+    static styles = [componentTheme, styles];
 
     protected group(kind: PartKind) {
         return this.display?.sample?.[kind];
     }
 
     protected status(kind: PartKind, group?: PartGroup | null) {
-        if (group?.coverage === 'unsupported' || (this.feed && !this.feed.topics.includes('printer.' + kind)))
+        if (group?.coverage === 'unsupported' || (this.sample === undefined && this.source && !this.shows(kind)))
             return '不支持';
         if (!this.display?.sample && !this.display?.loss) return '等待读数';
         return '暂无读数';
@@ -137,5 +137,7 @@ class PrinterParts extends PartsReading {
     }
 }
 
-customElements.define('faber-part', PrinterPart);
-customElements.define('faber-parts', PrinterParts);
+export function definePartElements() {
+    customElements.define('faber-part', PrinterPart);
+    customElements.define('faber-parts', PrinterParts);
+}

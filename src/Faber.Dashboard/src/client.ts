@@ -73,10 +73,17 @@ interface Frame {
 
 export class Unauthorized extends Error {}
 
-export async function pair(code: string, signal: AbortSignal): Promise<string> {
-    const response = await fetch('/api/v1/pair', {
+export function serviceOrigin(value: string): string {
+    const url = new URL(value);
+    if (!['http:', 'https:'].includes(url.protocol) || value !== url.origin)
+        throw new TypeError('需要完整的 HTTP(S) 服务来源');
+    return url.origin;
+}
+
+export async function pair(code: string, signal: AbortSignal, origin = location.origin): Promise<string> {
+    const response = await fetch(serviceOrigin(origin) + '/api/v1/pair', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code }), signal, redirect: 'error',
+        body: JSON.stringify({ code }), signal, redirect: 'error', credentials: 'omit',
     });
     if (response.status === 401) throw new Unauthorized();
     if (response.status === 429) throw new RangeError();
@@ -93,9 +100,12 @@ export class FaberClient {
     #subscriptions = new Map<string, Subscription>();
     #sequence = 0;
     #ready = false;
+    #origin: string;
 
-    constructor(accessToken: string) {
+    constructor(accessToken: string, origin?: string) {
         this.#token = accessToken;
+        // The default can be resolved lazily by non-browser callers.
+        this.#origin = origin === undefined ? '' : serviceOrigin(origin);
     }
 
     get ready() {
@@ -103,9 +113,9 @@ export class FaberClient {
     }
 
     async #items<T>(path: string): Promise<T[]> {
-        const response = await fetch('/api/v1/' + path, {
+        const response = await fetch(this.#origin + '/api/v1/' + path, {
             headers: { Authorization: 'Bearer ' + this.#token },
-            signal: this.#abort.signal, redirect: 'error',
+            signal: this.#abort.signal, redirect: 'error', credentials: 'omit',
         });
         if (response.status === 401) throw new Unauthorized();
         if (!response.ok) throw new Error();
@@ -124,9 +134,9 @@ export class FaberClient {
     async camera(printerId: string, lens: string, operation: 'snapshot' | 'live', signal: AbortSignal) {
         if (!/^[\da-f-]{36}$/i.test(printerId) || !/^[\w.-]{1,128}$/.test(lens) || lens === '.' || lens === '..')
             throw new Error();
-        const response = await fetch(`/api/v1/printers/${printerId}/cameras/${lens}/${operation}`, {
+        const response = await fetch(this.#origin + `/api/v1/printers/${printerId}/cameras/${lens}/${operation}`, {
             headers: { Authorization: 'Bearer ' + this.#token },
-            signal: AbortSignal.any([signal, this.#abort.signal]), redirect: 'error', cache: 'no-store',
+            signal: AbortSignal.any([signal, this.#abort.signal]), redirect: 'error', cache: 'no-store', credentials: 'omit',
         });
         if (response.status === 401) throw new Unauthorized();
         if (!response.ok) throw new Error();
@@ -135,7 +145,7 @@ export class FaberClient {
 
     connect(onReady: () => void, onDisconnect: () => void) {
         if (this.#socket || this.#abort.signal.aborted) throw new Error();
-        const url = new URL('/api/v1/events', location.href);
+        const url = new URL('/api/v1/events', this.#origin || location.href);
         url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
         const socket = this.#socket = new WebSocket(url);
         const disconnected = () => {

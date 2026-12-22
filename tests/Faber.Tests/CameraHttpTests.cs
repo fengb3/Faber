@@ -17,6 +17,7 @@ namespace Faber.Tests;
 public sealed class CameraHttpTests : IAsyncLifetime, IDisposable
 {
     private const string Key = "fixture/lan";
+    private const string HostOrigin = "http://127.0.0.1:9000";
     private static readonly byte[] Picture = [0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 2, 0, 0, 1, 0x65, 0xff, 0, 0x80];
     private readonly DirectoryInfo home = Directory.CreateTempSubdirectory("faber-media-");
     private readonly CancellationTokenSource limit = new(TimeSpan.FromSeconds(20));
@@ -60,7 +61,7 @@ public sealed class CameraHttpTests : IAsyncLifetime, IDisposable
         app = web.Build();
         app.UseWebSockets();
         api = new PrinterApi(registry, scope.ServiceProvider.GetRequiredService<PrinterSession>(),
-            grants, app.Lifetime.ApplicationStopping);
+            grants, app.Lifetime.ApplicationStopping, new(HostOrigin));
         app.Run(api.HandleAsync);
     }
 
@@ -198,6 +199,58 @@ public sealed class CameraHttpTests : IAsyncLifetime, IDisposable
     private ValueTask SendAsync(ClientWebSocket socket, string message) =>
         socket.SendAsync(Encoding.UTF8.GetBytes(message).AsMemory(), WebSocketMessageType.Text, true, limit.Token);
 
+    [Fact]
+    public async Task Dashboard_revoke_stops_state_and_live_media_only_for_the_revoked_grant()
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(limit.Token);
+        var monitor = api.MonitorAsync(stop.Token);
+        try
+        {
+            using var first = await SubscribeFromHostAsync(a);
+            using var second = await SubscribeFromHostAsync(b);
+            using var media = await GetAsync("cameras/4/live", a);
+            using var otherMedia = await GetAsync("cameras/4/live", b);
+            Assert.Equal("key", await ReadPartAsync(media));
+            Assert.Equal("key", await ReadPartAsync(otherMedia));
+            Assert.True(grants.Revoke(a.ClientId));
+            await AssertDisconnectedAsync(media);
+            await Assert.ThrowsAsync<WebSocketException>(async () =>
+                await first.ReceiveAsync(new byte[4096].AsMemory(), limit.Token));
+            Interlocked.Exchange(ref percent, 63);
+            var update = await ReceiveAsync(second, "update");
+            Assert.Equal(63, update.GetProperty("data").GetProperty("progress").GetProperty("percent").GetInt32());
+            Assert.Equal("key", await ReadPartAsync(otherMedia));
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => monitor);
+        }
+    }
+
+    private async Task<ClientWebSocket> SubscribeFromHostAsync(Authorization grant)
+    {
+        var socket = new ClientWebSocket();
+        try
+        {
+            socket.Options.Proxy = null;
+            socket.Options.SetRequestHeader("Origin", HostOrigin);
+            var uri = new UriBuilder(app.Urls.Single()) { Scheme = "ws", Path = "/api/v1/events" };
+            await socket.ConnectAsync(uri.Uri, limit.Token);
+            await SendAsync(socket, $$"""{"op":"auth","requestId":"1","accessToken":"{{grant.AccessToken}}"}""");
+            await ReceiveAsync(socket, "ready");
+            await SendAsync(socket, """{"op":"subscribe","requestId":"2","subId":"s","topics":["printer.progress"]}""");
+            await ReceiveAsync(socket, "subscribed");
+            await ReceiveAsync(socket, "snapshot");
+            return socket;
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
+    }
+
     private async Task<JsonElement> ReceiveAsync(ClientWebSocket socket, string type)
     {
         byte[] buffer = new byte[4096];
@@ -244,6 +297,7 @@ public sealed class CameraHttpTests : IAsyncLifetime, IDisposable
     private async Task<HttpResponseMessage> GetAsync(string path, Authorization? grant)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(client.BaseAddress!, path));
+        request.Headers.Add("Origin", HostOrigin);
         if (grant is not null) request.Headers.Authorization = new("Bearer", grant.AccessToken);
         return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, limit.Token);
     }

@@ -17,11 +17,9 @@ export function alertLabel({ active, partial, known }: ReturnType<typeof alertSt
     return partial ? '告警待核实' : known ? '无当前告警' : '告警状态未知';
 }
 
-class AlertList extends ReadingElement {
-    protected override createRenderRoot() { return this; }
-
+export class AlertList extends ReadingElement {
     protected override render() {
-        if (!this.feed?.topics.includes('printer.alert')) return nothing;
+        if (!this.shows('alert')) return nothing;
         const status = alertStatus(this.display);
         return html`<section class="alert-panel" aria-label="当前告警" ?data-warning=${status.active.length || status.partial}>
             <h2>当前告警</h2>
@@ -34,4 +32,6 @@ class AlertList extends ReadingElement {
     }
 }
 
-customElements.define('faber-alerts', AlertList);
+customElements.define('faber-alerts', class extends AlertList {
+    protected override createRenderRoot() { return this; }
+});

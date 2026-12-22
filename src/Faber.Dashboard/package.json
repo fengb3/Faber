@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build && vite build --mode integration && vite build --mode sdk",
     "test": "node --experimental-strip-types --test tests/*.test.mjs"
   },
   "dependencies": {

@@ -390,9 +390,39 @@ async function exercise(browser, origin, mobile) {
     await eventually(() => picture(page), 'blue');
 
     if (!mobile) {
-        await page.getByRole('button', { name: '页面全屏' }).click();
-        await page.locator('.camera-panel[data-view=page]').waitFor();
-        await page.getByRole('button', { name: '退出全屏' }).click();
+        for (const [button, mode] of [['页面全屏', 'page'], ['沉浸模式', 'theater']]) {
+            await page.getByRole('button', { name: button }).click();
+            await page.locator('.camera-panel[data-view=' + mode + ']').waitFor();
+            await page.locator('body > header').waitFor({ state: 'hidden' });
+            await page.getByRole('button', { name: '退出全屏' }).click();
+            await page.locator('body > header').waitFor();
+        }
+        const mount = async id => {
+            await page.locator('faber-camera').first().evaluate((source, id) => {
+                const camera = document.createElement('faber-camera');
+                camera.id = id;
+                camera.client = source.client;
+                camera.feed = source.feed;
+                source.after(camera);
+            }, id);
+            return page.locator('#' + id);
+        };
+        const first = await mount('replay-camera-a');
+        await first.getByRole('button', { name: '沉浸模式' }).click();
+        await page.locator('body > header').waitFor({ state: 'hidden' });
+        await first.evaluate(node => node.remove());
+        await page.locator('body > header').waitFor();
+
+        const earlier = await mount('replay-camera-b');
+        const later = await mount('replay-camera-c');
+        await earlier.getByRole('button', { name: '沉浸模式' }).click();
+        await later.getByRole('button', { name: '沉浸模式' }).dispatchEvent('click');
+        await earlier.evaluate(node => node.remove());
+        await later.locator('.camera-panel[data-view=theater]').waitFor();
+        assert.equal(await page.locator('body > header').isVisible(), false);
+        await later.getByRole('button', { name: '退出全屏' }).click();
+        await page.locator('body > header').waitFor();
+        await later.evaluate(node => node.remove());
     }
     snapshotDelay = 300;
     const releasesBeforeSwitch = mobile ? 0 : await page.evaluate(() => window.wakeReleases);

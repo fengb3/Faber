@@ -4,8 +4,8 @@ import { FaberClient, pair, Unauthorized } from './client';
 import type { Printer } from './client';
 import { alertStatus } from './alerts';
 import { Feed } from './feed';
-import './readings';
-import './parts';
+import { defineReadingElements } from './readings';
+import { definePartElements } from './parts';
 import './camera';
 import './overview';
 import './appearance';
@@ -13,6 +13,8 @@ import { partKinds } from './parts-model';
 import { printer } from './printer';
 
 const storageKey = 'faber.accessToken';
+defineReadingElements();
+definePartElements();
 const pageKey = 'faber.lastPage';
 const homeTitle = 'Faber · 打印监看';
 const icon = document.querySelector<HTMLLinkElement>('link[rel=icon]')!;
@@ -22,6 +24,8 @@ const alertIcon = 'data:image/svg+xml,' + encodeURIComponent(
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path fill="#ac3e0d" d="M16 2 31 29H1z"/><path stroke="white" stroke-width="3" d="M16 11v8m0 3v3"/></svg>');
 const overviewTopics = ['printer.connection', 'printer.progress', 'printer.job', 'printer.alert', 'printer.cameras'];
 const root = document.querySelector<HTMLElement>('faber-dashboard')!;
+const embedded = location.pathname === '/embed';
+if (embedded) document.body.classList.add('dashboard-embed');
 let token = savedToken();
 let client: FaberClient | undefined;
 let feed: Feed | undefined;
@@ -76,6 +80,7 @@ function watchTitle(next: Feed) {
 }
 
 function savedToken() {
+    if (embedded) return null;
     try {
         return localStorage.getItem(storageKey);
     } catch {
@@ -84,6 +89,10 @@ function savedToken() {
 }
 
 function remember(value: string | null) {
+    if (embedded) {
+        token = value;
+        return;
+    }
     try {
         if (value) localStorage.setItem(storageKey, value);
         else if (savedToken() === token) localStorage.removeItem(storageKey);
@@ -125,7 +134,7 @@ function pairing(message = '') {
                     required pattern="[0-9a-fA-F]{16}" maxlength="16" autocapitalize="off" spellcheck="false">
                 ${message ? html`<p role="alert">${message}</p>` : null}
                 <button>配对并查看 <span aria-hidden="true">→</span></button>
-                <small>此浏览器将保存授权。仅在可信设备和网络上配对。</small>
+                <small>${embedded ? '授权只保留在当前嵌入页。' : '此浏览器将保存授权。'}仅在可信设备和网络上配对。</small>
             </form>
         </section>`, root);
 }
@@ -197,7 +206,7 @@ function syncOverview(current: FaberClient, topics: string[], reconnect = false)
         if (card) {
             if (reconnect) card.reconnect(current);
         } else {
-            const next = new Feed(current, id, topics, true);
+            const next = new Feed(current, id, topics, true, !embedded);
             overview.set(id, next);
             watchTitle(next);
         }
@@ -295,7 +304,7 @@ async function start(retryDelay?: number) {
             if (device) {
                 if (feed) feed.reconnect(current);
                 else {
-                    feed = new Feed(current, device.id, topics);
+                    feed = new Feed(current, device.id, topics, false, !embedded);
                     watchTitle(feed);
                 }
             } else if (printers.length) {
@@ -326,7 +335,7 @@ window.addEventListener('pageshow', event => {
     }
 });
 window.addEventListener('storage', event => {
-    if (event.key === storageKey || event.key === null) {
+    if (!embedded && (event.key === storageKey || event.key === null)) {
         token = savedToken();
         start();
     }

@@ -1,0 +1,22 @@
+:root {
+    color-scheme: light;
+    font: 1rem/1.5 system-ui, sans-serif;
+    background: light-dark(#eef2f6, #151b24);
+    color: light-dark(#252748, #eff1ff);
+    --faber-accent: light-dark(#7545b6, #c9a8ff);
+    --faber-track: light-dark(#e3d2f2, #5b4975);
+}
+:root[data-dark] { color-scheme: dark }
+* { box-sizing: border-box }
+body { margin: 0 }
+main { width: min(100% - 2rem, 67rem); margin: 1.5rem auto 3rem }
+h1, h2 { margin: 0 0 .6rem }
+h2 { font-size: 1.2rem }
+.controls, form { display:flex; flex-wrap:wrap; gap:.5rem; align-items:center; margin:.5rem 0 }
+input, button, select { min-height:44px; padding:.45rem; font:inherit; max-width:100% }
+.grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap:.8rem }
+.card { min-width:0; padding:1rem; border-radius:14px; background:light-dark(white, #222b39) }
+faber-progress { margin:auto }
+faber-progress::part(value) { color:var(--faber-accent) }
+.embedding { margin-top:1.5rem }
+iframe { display:block; border:1px solid #7d8392; border-radius:14px; width:100%; min-height:40rem }
