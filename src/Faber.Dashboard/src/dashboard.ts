@@ -31,6 +31,7 @@ let roster: Printer[] = [];
 let registryTimer: number | undefined;
 let refreshPending: FaberClient | undefined;
 const overview = new Map<string, Feed>();
+let cardTopics: string[] | undefined;
 const titles = new Map<string, ReturnType<typeof alertStatus>>();
 
 function savedPage() {
@@ -100,8 +101,7 @@ function stop(preserve = false) {
     if (!preserve) {
         feed?.retire();
         feed = undefined;
-        for (const card of overview.values()) card.retire();
-        overview.clear();
+        clearOverview();
         titles.clear();
         roster = [];
         tab();
@@ -180,6 +180,35 @@ function navigate(page: string) {
     start();
 }
 
+function clearOverview() {
+    for (const [id, card] of overview) {
+        card.retire();
+        titles.delete(id);
+    }
+    overview.clear();
+    cardTopics = undefined;
+}
+
+function syncOverview(current: FaberClient, topics: string[], reconnect = false) {
+    const ids = new Set(roster.map(item => item.id));
+    for (const id of ids) {
+        const card = overview.get(id);
+        if (card) {
+            if (reconnect) card.reconnect(current);
+        } else {
+            const next = new Feed(current, id, topics, true);
+            overview.set(id, next);
+            watchTitle(next);
+        }
+    }
+    for (const [id, card] of overview) {
+        if (ids.has(id)) continue;
+        card.retire();
+        overview.delete(id);
+        titles.delete(id);
+    }
+}
+
 function renderPage(current: FaberClient) {
     const device = roster.find(item => item.id === selection);
     updateTab();
@@ -187,9 +216,12 @@ function renderPage(current: FaberClient) {
         notice('尚未登记打印机', html`<p>在运行服务的电脑上查看登记命令，完成登记后重新加载。</p>
             <code>faber printer register --help</code>`);
     } else if (!device) {
+        // Keep surviving cards in their DOM order when the registry's name order changes.
+        const byId = new Map(roster.map(item => [item.id, item]));
+        const cards = [...overview.keys()].map(id => byId.get(id)!);
         render(html`<section aria-label="多机概览">
             <h1>多机概览</h1>
-            <div class="overview-grid">${repeat(roster, item => item.id, item => html`
+            <div class="overview-grid">${repeat(cards, item => item.id, item => html`
                 <faber-overview-card .printerName=${item.name} .feed=${overview.get(item.id)} .client=${current}
                     .onOpen=${() => navigate(item.id)} .onUnauthorized=${() => revoked(current)}></faber-overview-card>`)}</div>
         </section>`, root);
@@ -223,13 +255,11 @@ async function refreshRegistry(current: FaberClient) {
     try {
         const printers = await current.printers();
         if (current !== client) return;
-        const deviceStillHere = printers.some(item => item.id === selection);
-        const sameIds = printers.length === roster.length &&
-            printers.every(item => roster.some(previous => previous.id === item.id));
-        if (feed ? !deviceStillHere : !sameIds) {
+        if (feed ? !printers.some(item => item.id === selection) : !cardTopics && printers.length > 0) {
             start();
         } else {
             roster = printers;
+            if (cardTopics) syncOverview(current, cardTopics);
             renderPage(current);
         }
     } catch (error) {
@@ -255,34 +285,21 @@ async function start(retryDelay?: number) {
         current.connect(() => {
             roster = printers;
             if (printers.length) rememberPage(device?.id ?? 'overview');
-            const ids = printers.map(item => item.id);
             if (!device || feed?.printerId !== device.id || feed.topics.join() !== topics.join()) {
                 feed?.retire();
+                if (feed) titles.delete(feed.printerId);
                 feed = undefined;
             }
-            const sameGroup = !device && ids.length === overview.size && ids.every(id =>
-                overview.get(id)?.topics.join() === topics.join());
-            if (!sameGroup) {
-                for (const card of overview.values()) card.retire();
-                overview.clear();
-            }
-            titles.clear();
+            if (device || cardTopics?.join() !== topics.join()) clearOverview();
             if (device) {
                 if (feed) feed.reconnect(current);
                 else {
                     feed = new Feed(current, device.id, topics);
                     watchTitle(feed);
                 }
-            } else {
-                for (const id of ids) {
-                    const card = overview.get(id);
-                    if (card) card.reconnect(current);
-                    else {
-                        const next = new Feed(current, id, topics, ids);
-                        overview.set(id, next);
-                        watchTitle(next);
-                    }
-                }
+            } else if (printers.length) {
+                cardTopics = topics;
+                syncOverview(current, topics, true);
             }
             renderPage(current);
             registryTimer = window.setInterval(() => void refreshRegistry(current), 10000);

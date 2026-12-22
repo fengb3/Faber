@@ -14,17 +14,17 @@ export class Feed {
     readonly printerId: string;
     readonly topics: string[];
     #client: FaberClient;
-    #group?: string[];
+    #allPrinters: boolean;
     #listeners = new Set<Listener>();
     #release?: () => void;
     #display: Display = {};
     #retired = false;
 
-    constructor(client: FaberClient, printerId: string, topics: string[], group?: string[]) {
+    constructor(client: FaberClient, printerId: string, topics: string[], allPrinters = false) {
         this.#client = client;
         this.printerId = printerId;
         this.topics = topics;
-        this.#group = group;
+        this.#allPrinters = allPrinters;
     }
 
     reconnect(client: FaberClient) {
@@ -83,6 +83,6 @@ export class Feed {
                 this.#display = { connection, sample: data };
             }
             for (const notify of this.#listeners) notify(this.#display);
-        }, this.#group);
+        }, this.#allPrinters);
     }
 }

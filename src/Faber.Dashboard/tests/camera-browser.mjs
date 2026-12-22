@@ -23,6 +23,7 @@ const assets = Object.fromEntries([['/', 'index.html', 'text/html'], ['/dashboar
 const calls = [];
 const active = new Set();
 const pendingSnapshots = new Set();
+const heldSnapshots = new Map();
 const errors = [];
 let statusSocket;
 let statusSub;
@@ -79,9 +80,15 @@ const server = createServer((request, response) => {
     if (printer === deviceDenied) return response.writeHead(403).end();
     if (operation === 'snapshot') {
         if (snapshotFails) return response.writeHead(503).end();
-        const frame = frames[device || color][0];
+        const frame = frames[device ? 1 : color][0];
         const send = () => response.writeHead(200, { 'Content-Type': 'video/h264', 'Content-Length': frame.length,
             'X-Observed-At': new Date().toISOString() }).end(frame);
+        const held = heldSnapshots.get(printer);
+        if (held) {
+            held.add(send);
+            response.on('close', () => held.delete(send));
+            return;
+        }
         const timer = setTimeout(send, snapshotDelay);
         pendingSnapshots.add(timer);
         response.on('close', () => {
@@ -93,10 +100,10 @@ const server = createServer((request, response) => {
     assert.equal(operation, 'live');
     if (refusedLive) return response.writeHead(503).end();
     response.setHeader('Content-Type', 'multipart/mixed; boundary=replay');
-    let cycle = frames[device || color], sequence = 0, suspended = false;
+    let cycle = frames[device ? 1 : color], sequence = 0, suspended = false;
     const timer = setInterval(() => {
         if (suspended) return;
-        if (sequence === 0) cycle = frames[device || color];
+        if (sequence === 0) cycle = frames[device ? 1 : color];
         part(response, cycle[sequence], sequence ? 'delta' : 'key', !sequence);
         sequence = (sequence + 1) % cycle.length;
     }, 100);
@@ -424,7 +431,9 @@ async function exerciseOverview(browser, origin) {
     progress = 32;
     deviceDenied = ids[0];
     const newId = '10000000-0000-0000-0000-000000000003';
-    const byId = new Map(ids.map((id, index) => [id, statusData(id, 400 + index)]));
+    const thirdId = '10000000-0000-0000-0000-000000000004';
+    registry.push({ ...registry[1], id: thirdId, name: '回放丙' });
+    const byId = new Map([...ids, thirdId].map((id, index) => [id, statusData(id, 400 + index)]));
     const sessions = [];
 
     for (const [width, height] of [[1280, 800], [375, 812]]) {
@@ -455,16 +464,16 @@ async function exerciseOverview(browser, origin) {
                 const send = (printerId, data, type = 'update') =>
                     socket.send(JSON.stringify({ type, printerId, subId, data }));
                 session.filters.push({ printerIds, send, socket });
-                for (const id of printerIds) send(id, byId.get(id), 'snapshot');
+                for (const id of printerIds ?? registry.map(item => item.id)) send(id, byId.get(id), 'snapshot');
             });
         });
         await page.goto(origin);
         await page.getByRole('heading', { name: '多机概览' }).waitFor();
         await page.getByText('截图暂不可用').waitFor();
-        await page.locator('faber-overview-card canvas:visible').waitFor();
-        await eventually(() => page.title(), '⚠ 2 条告警 · 多机概览 · Faber');
+        await eventually(() => page.locator('faber-overview-card canvas:visible').count(), 2);
+        await eventually(() => page.title(), '⚠ 3 条告警 · 多机概览 · Faber');
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-        assert.deepEqual(session.filters.at(-1).printerIds, ids);
+        assert.equal(session.filters.at(-1).printerIds, undefined);
         assert.ok(!(await page.content()).includes(token));
         if (process.env.FABER_SCREENSHOTS) await page.screenshot({
             path: process.env.FABER_SCREENSHOTS + '/overview-' + width + '.png', fullPage: true,
@@ -480,12 +489,12 @@ async function exerciseOverview(browser, origin) {
         send(ids[1], { progress: { percent: 67, remainingMinutes: 5 } });
         await session.page.getByText('离线', { exact: true }).waitFor();
         await session.page.getByText(/67%/).waitFor();
-        await eventually(() => session.page.title(), '⚠ 1 条告警 · 多机概览 · Faber');
+        await eventually(() => session.page.title(), '⚠ 2 条告警 · 多机概览 · Faber');
     }
     const restored = statusData(ids[0], 710);
     byId.set(ids[0], restored);
     desktop.filters.at(-1).send(ids[0], restored, 'snapshot');
-    await eventually(() => desktop.page.title(), '⚠ 2 条告警 · 多机概览 · Faber');
+    await eventually(() => desktop.page.title(), '⚠ 3 条告警 · 多机概览 · Faber');
     await desktop.page.getByRole('button', { name: '查看 ' + names[0] }).click();
     await desktop.page.getByRole('heading', { name: names[0] }).waitFor();
     const disconnected = desktop.filters.at(-1);
@@ -501,12 +510,61 @@ async function exerciseOverview(browser, origin) {
     registry[0].name = '回放甲改名';
     await desktop.page.getByRole('heading', { name: '回放甲改名' }).waitFor({ timeout: 14000 });
     assert.equal(await desktop.page.evaluate(() => localStorage.getItem('faber.lastPage')), ids[0]);
-    registry[0] = { ...registry[0], id: newId };
-    byId.set(newId, statusData(newId, null));
+    const overview = phone.filters.at(-1);
+    const phoneCard = name => phone.page.locator('faber-overview-card').filter({ has: phone.page.getByRole('heading', { name }) });
+    const healthy = [phoneCard(names[1]), phoneCard('回放丙')];
+    for (const card of healthy) await card.evaluate(node => node.dataset.retained = 'true');
+    deviceDenied = undefined;
+    for (const id of [...ids, thirdId]) {
+        heldSnapshots.set(id, new Set());
+        const data = statusData(id, 413);
+        data.cameras.items[0].values.resolution = 'changed';
+        overview.send(id, data);
+        if (id === ids[0]) overview.send(id, data, 'snapshot');
+    }
+    for (const pending of heldSnapshots.values()) await eventually(() => pending.size, 1);
+    const originalRequests = new Map([...heldSnapshots].map(([id, pending]) => [id, [...pending][0]]));
+    const oldName = registry.shift().name;
     const old = desktop.filters.at(-1);
     old.send(ids[0], {}, 'snapshot');
-    old.send(ids[0], statusData(ids[0], 999));
+    overview.send(ids[0], {}, 'snapshot');
+    overview.send(ids[0], statusData(ids[0], 999));
+    overview.send(ids[0], statusData(ids[0], 999), 'snapshot');
+    await eventually(() => phone.page.locator('faber-overview-card').count(), 2);
+    await eventually(() => heldSnapshots.get(ids[0]).size, 0);
+    await eventually(() => phone.page.title(), '⚠ 2 条告警 · 多机概览 · Faber');
+    overview.send(ids[1], { progress: { percent: 69 } });
+    overview.send(thirdId, { progress: { percent: 71 } });
+    await healthy[0].getByText(/69%/).waitFor();
+    await healthy[1].getByText(/71%/).waitFor();
     await desktop.page.getByRole('heading', { name: '多机概览' }).waitFor();
+
+    registry.unshift({ ...registry[0], name: oldName, id: newId });
+    byId.set(newId, statusData(newId, null));
+    const replacement = phoneCard(oldName);
+    await replacement.waitFor({ timeout: 15000 });
+    overview.send(newId, statusData(newId, 999));
+    await replacement.getByText('告警状态未知').waitFor();
+    overview.send(ids[1], { progress: { percent: 74, remainingMinutes: 6 } });
+    overview.send(thirdId, { progress: { percent: 86, remainingMinutes: 3 } });
+    await healthy[0].getByText(/74%/).waitFor();
+    await healthy[1].getByText(/86%/).waitFor();
+    assert.equal(phone.filters.at(-1), overview);
+    for (const [index, id] of [ids[1], thirdId].entries()) {
+        assert.equal(await healthy[index].getAttribute('data-retained'), 'true');
+        const pending = heldSnapshots.get(id);
+        assert.ok(pending.has(originalRequests.get(id)));
+        heldSnapshots.delete(id);
+        for (const send of pending) send();
+        await healthy[index].locator('canvas:visible').waitFor();
+    }
+    heldSnapshots.delete(ids[0]);
+    assert.equal(await replacement.locator('canvas:visible').count(), 0);
+    overview.send(newId, byId.get(newId), 'snapshot');
+    await replacement.getByText('无当前告警').waitFor();
+    await replacement.locator('canvas:visible').waitFor();
+    assert.equal(await phone.page.title(), '⚠ 2 条告警 · 多机概览 · Faber');
+
     await desktop.page.getByRole('button', { name: '查看 回放甲改名' }).click();
     await desktop.page.getByText('无当前告警').waitFor();
     assert.equal(await desktop.page.evaluate(() => localStorage.getItem('faber.lastPage')), newId);
