@@ -78,8 +78,8 @@ async function exercise(browser, origin) {
         run('serve', 'revoke', '--client-id', clientId);
         if (offline) await page.context().setOffline(false);
         await page.getByText('授权已失效', { exact: false }).waitFor();
-        assert.equal(await page.locator('faber-readings, faber-progress, faber-parts, faber-camera').count(), 0);
-        assert.equal(await page.evaluate(() => localStorage.length), 0);
+        assert.equal(await page.locator('faber-readings, faber-progress, faber-parts, faber-camera, faber-alerts').count(), 0);
+        assert.equal(await page.evaluate(() => localStorage.getItem('faber.accessToken')), null);
         assert.ok(!(await page.content()).includes('Demo'));
     };
 
@@ -122,14 +122,12 @@ async function exercise(browser, origin) {
     await dial.evaluate(element => element.remove());
     assert.equal(commands.filter(op => op === 'subscribe').length, 1);
     assert.ok(!commands.includes('unsubscribe'));
-    const unsubscribed = activeSocket.waitForEvent('framesent', {
-        predicate: frame => JSON.parse(frame.payload).op === 'unsubscribe', timeout: 5000,
-    });
     await list.evaluate(element => element.remove());
     await page.locator('faber-parts').evaluate(element => element.remove());
     await page.locator('faber-camera').evaluate(element => element.remove());
-    await unsubscribed;
-    assert.ok(commands.includes('unsubscribe'));
+    // The browser tab title continues to use the same subscription.
+    assert.equal(commands.filter(op => op === 'subscribe').length, 1);
+    assert.ok(!commands.includes('unsubscribe'));
     await page.reload();
     await list.getByText('79%').waitFor();
     await page.setViewportSize({ width: 375, height: 812 });
@@ -147,7 +145,7 @@ async function exercise(browser, origin) {
     progress = 0.65;
     await witness.locator('faber-progress').getByText('65%').waitFor();
     await list.getByText('30%').waitFor();
-    assert.equal(await page.evaluate(() => localStorage.length), 1);
+    assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).sort()), ['faber.accessToken', 'faber.lastPage']);
     frames.length = 0;
     await page.context().setOffline(false);
     await dial.getByText('65%').waitFor();
@@ -356,7 +354,7 @@ async function replayParts(browser, paired, origin, localOnly) {
         await page.getByText(/授权已失效/).waitFor();
         assert.equal(await panel.count(), 0);
         assert.equal(await independent.locator('dl').count(), 0);
-        assert.equal(await page.evaluate(() => localStorage.length), 0);
+        assert.equal(await page.evaluate(() => localStorage.getItem('faber.accessToken')), null);
         assert.deepEqual(errors, []);
     } finally {
         await page.close();
