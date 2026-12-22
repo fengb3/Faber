@@ -139,7 +139,8 @@ internal partial class ServeCommands(PrinterRegistry registry, PrinterSession se
             options.Listen(ip, port, listen => listen.Protocols = HttpProtocols.Http1);
         });
         await using var app = builder.Build();
-        var api = new PrinterApi(registry, session, grants, app.Lifetime.ApplicationStopping);
+        var origins = new DashboardOrigins(Environment.GetEnvironmentVariable("FABER_DASHBOARD_ORIGINS"));
+        var api = new PrinterApi(registry, session, grants, app.Lifetime.ApplicationStopping, origins);
         app.UseWebSockets(new WebSocketOptions
         {
             KeepAliveInterval = TimeSpan.FromSeconds(30),

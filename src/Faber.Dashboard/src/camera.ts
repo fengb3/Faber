@@ -1,7 +1,8 @@
 import { LitElement, html, nothing } from 'lit';
 import { Unauthorized } from './client';
-import type { FaberClient, PartItem } from './client';
-import type { Display, Feed } from './feed';
+import type { PartItem } from './client';
+import type { Display, ReadingSource } from './feed';
+import type { CameraAccess } from './component-context';
 import { liveFrames, snapshotFrame } from './camera-stream';
 import { CameraPlayer, copyPicture, showSnapshot, supportsLive, UnsupportedLive } from './camera-player';
 import { alertStatus } from './alerts';
@@ -40,10 +41,11 @@ export function currentCamera(display?: Display) {
 }
 
 export class CameraPanel extends LitElement {
-    static properties = { feed: { attribute: false }, client: { attribute: false } };
+    static properties = { feed: { attribute: false }, client: { attribute: false }, widget: { type: Boolean } };
 
-    declare feed?: Feed;
-    declare client?: FaberClient;
+    declare feed?: ReadingSource;
+    declare client?: CameraAccess;
+    declare widget?: boolean;
     onUnauthorized?: () => void;
     #display?: Display;
     #watch?: () => void;
@@ -80,10 +82,10 @@ export class CameraPanel extends LitElement {
         const lifetime = this.#lifetime = new AbortController();
         document.addEventListener('visibilitychange', () => this.#visibilityChanged(), { signal: lifetime.signal });
         document.addEventListener('fullscreenchange', () => {
-            if (this.#nativeTarget && document.fullscreenElement !== this.#nativeTarget) this.#leaveFullscreen();
+            if (this.#nativeTarget && this.#fullscreenElement() !== this.#nativeTarget) this.#leaveFullscreen();
         }, { signal: lifetime.signal });
         document.addEventListener('keydown', event => {
-            if (event.key === 'Escape' && this.#full && !document.fullscreenElement) this.#leaveFullscreen();
+            if (event.key === 'Escape' && this.#full && !this.#fullscreenElement()) this.#leaveFullscreen();
             else this.#reveal();
         }, { signal: lifetime.signal });
         this.requestUpdate();
@@ -110,11 +112,15 @@ export class CameraPanel extends LitElement {
         if (!this.isConnected) return;
         if (changes.has('feed') || changes.has('client') || !this.#watch) {
             this.#watch?.();
+            this.#stopMedia(true);
             this.#identity = undefined;
+            this.#mode = undefined;
+            this.#display = undefined;
             this.#watch = this.feed?.watch(display => {
                 this.#display = display;
                 this.#reconcile();
             });
+            if (!this.#watch) this.#reconcile();
         }
     }
 
@@ -327,14 +333,14 @@ export class CameraPanel extends LitElement {
             try {
                 await target.requestFullscreen();
                 if (!this.isConnected || request !== this.#fullRequest) {
-                    if (document.fullscreenElement === target) await document.exitFullscreen();
+                    if (this.#fullscreenElement() === target) await document.exitFullscreen();
                     return;
                 }
                 this.#nativeTarget = target;
             } catch { /* Use the viewport when the browser declines fullscreen. */ }
         }
         if (request !== this.#fullRequest) return;
-        document.body.classList.toggle('camera-immersive', mode !== 'camera');
+        if (!this.widget) document.body.classList.toggle('camera-immersive', mode !== 'camera');
         this.#reveal();
         await this.updateComplete;
         if (request === this.#fullRequest && mode === 'page') {
@@ -346,12 +352,18 @@ export class CameraPanel extends LitElement {
         this.#fullRequest++;
         const target = this.#nativeTarget;
         this.#nativeTarget = undefined;
-        if (target && document.fullscreenElement === target) void document.exitFullscreen().catch(() => {});
+        if (target && this.#fullscreenElement() === target) void document.exitFullscreen().catch(() => {});
         this.#full = undefined;
         this.#hidden = false;
-        document.body.classList.remove('camera-immersive');
+        if (!this.widget && (this.#full === 'page' || this.#full === 'theater'))
+            document.body.classList.remove('camera-immersive');
         window.clearTimeout(this.#hideTimer);
         this.requestUpdate();
+    }
+
+    #fullscreenElement() {
+        const root = this.getRootNode();
+        return root instanceof ShadowRoot ? root.fullscreenElement : document.fullscreenElement;
     }
 
     #reveal = (event?: Event) => {
@@ -448,8 +460,9 @@ export class CameraPanel extends LitElement {
                         ? html`<button @click=${() => this.#selectMode('live')}>播放实况</button>` : nothing}
                     ${!this.#full && (snapshot || live) ? html`
                         <button @click=${() => this.#fullscreen('camera')}>相机全屏</button>
-                        <button @click=${() => this.#fullscreen('page')}>页面全屏</button>
-                        <button @click=${() => this.#fullscreen('theater')}>沉浸模式</button>` : nothing}
+                        ${this.widget ? nothing : html`
+                            <button @click=${() => this.#fullscreen('page')}>页面全屏</button>
+                            <button @click=${() => this.#fullscreen('theater')}>沉浸模式</button>`}` : nothing}
                     ${snapshot || live ? html`<label>加载策略 <select .value=${this.#policy} @change=${this.#selectPolicy}>
                         ${Object.entries(policies).map(([value, label]) => html`<option value=${value} ?selected=${value === this.#policy}>${label}</option>`)}
                     </select></label>` : nothing}

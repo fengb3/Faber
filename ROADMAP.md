@@ -84,7 +84,7 @@
 
 ## 0.4.x · Dashboard
 
-0.4.0 至 0.4.5 开发版已实现单机页面、任务监看、部件与耗材读数、相机常驻监看、当前告警、多机概览和离线主题，待联合验收。可在手机上查看设备，平板和副屏可常驻监看。嵌入由 0.4.6 推进。Dashboard 使用 [0.3.x](#v03) 的只读接口。[系列规划与验收](docs/versions/0.4.x-dashboard.md)
+0.4.0 至 0.4.6 开发版已实现单机页面、任务监看、部件与耗材读数、相机常驻监看、当前告警、多机概览、离线主题和第三方集成，待联合验收。可在手机上查看设备，平板和副屏可常驻监看。Dashboard 使用 [0.3.x](#v03) 的只读接口。[系列规划与验收](docs/versions/0.4.x-dashboard.md)
 
 ### 0.4.0 · Dashboard 基础框架
 
@@ -112,7 +112,7 @@
 
 ### 0.4.6 · 第三方集成
 
-提供 iframe 嵌入、可独立使用的 Web Components 和前端 SDK，发布组件、主题接口文档及集成示例。[集成方式与验收](docs/versions/0.4.x-dashboard.md#v046)
+开发版提供可离线运行的 iframe、独立 Web Components 和浏览器 SDK。经授权的组件共享订阅，也可由宿主直接供数。X2D 和实体移动设备待联合验收。[接口与宿主页示例](docs/dashboard-integration.md) · [集成验收](docs/versions/0.4.x-dashboard.md#v046)
 
 <a id="v05"></a>
 

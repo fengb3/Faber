@@ -34,8 +34,10 @@ internal sealed record Sample(Guid PrinterId, string PrinterName, string Source,
 [JsonSerializable(typeof(ConnectionReading))]
 internal sealed partial class ApiJson : JsonSerializerContext;
 
-internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession session, ClientGrants grants, CancellationToken stopping)
+internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession session, ClientGrants grants,
+    CancellationToken stopping, DashboardOrigins? dashboardOrigins = null)
 {
+    private readonly DashboardOrigins origins = dashboardOrigins ?? new(null);
     private readonly CameraHttp cameras = new(registry, session, stopping);
     private readonly DashboardThemes themes = new(registry.DirectoryPath);
     private readonly StateHub hub = new(() => registry.List(), TimeProvider.System);
@@ -129,9 +131,13 @@ internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession sessio
         try
         {
             if (Dashboard.Find(request) is { } asset)
-                await asset.WriteAsync(context);
+                await asset.WriteAsync(context, origins);
             else if (request.Path.StartsWithSegments(DashboardThemes.Route))
                 await themes.WriteAsync(context);
+            else if (request.Path.StartsWithSegments("/api/v1") && !origins.AllowApi(context))
+                await ErrorAsync(context, 403, "origin_forbidden", "此来源未获准访问服务。");
+            else if (HttpMethods.IsOptions(request.Method) && context.Response.StatusCode == 204)
+                return;
             else if (HttpMethods.IsPost(request.Method) && request.Path.Value == "/api/v1/pair")
                 await PairAsync(context);
             else if (events)

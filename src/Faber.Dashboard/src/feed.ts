@@ -7,7 +7,13 @@ export interface Display {
     removed?: boolean;
 }
 
-type Listener = (display: Display) => void;
+export type DisplayListener = (display: Display) => void;
+
+export interface ReadingSource {
+    readonly printerId: string;
+    readonly topics: readonly string[];
+    watch(listener: DisplayListener): () => void;
+}
 
 // Keep the last observation only for display. It never seeds a new subscription.
 export class Feed {
@@ -15,16 +21,18 @@ export class Feed {
     readonly topics: string[];
     #client: FaberClient;
     #allPrinters: boolean;
-    #listeners = new Set<Listener>();
+    #listeners = new Set<DisplayListener>();
     #release?: () => void;
     #display: Display = {};
     #retired = false;
+    #keepHistory: boolean;
 
-    constructor(client: FaberClient, printerId: string, topics: string[], allPrinters = false) {
+    constructor(client: FaberClient, printerId: string, topics: string[], allPrinters = false, keepHistory = true) {
         this.#client = client;
         this.printerId = printerId;
         this.topics = topics;
         this.#allPrinters = allPrinters;
+        this.#keepHistory = keepHistory;
     }
 
     reconnect(client: FaberClient) {
@@ -41,7 +49,7 @@ export class Feed {
         this.#listeners.clear();
     }
 
-    watch(listener: Listener) {
+    watch(listener: DisplayListener) {
         if (this.#retired) {
             listener({});
             return () => {};
@@ -64,7 +72,7 @@ export class Feed {
         if (!this.#listeners.size || !this.topics.length || !this.#client.ready) return;
         this.#release = this.#client.subscribe(this.printerId, this.topics, (data, snapshot) => {
             const connection = data?.connection?.state;
-            const sample = this.#display.sample;
+            const sample = this.#keepHistory ? this.#display.sample : undefined;
             if (data && snapshot && !Object.keys(data).length) {
                 this.#display = { removed: true };
             } else if (!data && !this.#display.removed) {

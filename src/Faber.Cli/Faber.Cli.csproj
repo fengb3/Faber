@@ -15,7 +15,7 @@
     <RepositoryUrl>https://github.com/fengb3/Faber</RepositoryUrl>
     <Copyright>Copyright (c) 2026 Bohan Feng</Copyright>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <Version>0.4.5</Version>
+    <Version>0.4.6</Version>
     <Description>登记 3D 打印机，通过局域网查询拓竹和 Klipper 打印状态。</Description>
     <SuperCliInstallSkill>false</SuperCliInstallSkill>
   </PropertyGroup>
@@ -38,7 +38,7 @@
   </PropertyGroup>
   <ItemGroup>
     <DashboardInput Include="$(DashboardDir)/src/**/*;$(DashboardDir)/index.html;$(DashboardDir)/vite.config.js;$(DashboardDir)/tsconfig.json;$(DashboardDir)/package*.json" />
-    <DashboardAsset Include="$(DashboardDir)/dist/index.html;$(DashboardDir)/dist/dashboard.js;$(DashboardDir)/dist/dashboard.css" />
+    <DashboardAsset Include="$(DashboardDir)/dist/index.html;$(DashboardDir)/dist/dashboard.js;$(DashboardDir)/dist/dashboard.css;$(DashboardDir)/dist/integration.js;$(DashboardDir)/dist/sdk.js" />
     <EmbeddedResource Include="@(DashboardAsset);$(FaberSourceNotice)" LogicalName="Dashboard.%(Filename)%(Extension)" />
   </ItemGroup>
   <Target Name="BuildDashboard" BeforeTargets="AssignTargetPaths" Inputs="@(DashboardInput)" Outputs="@(DashboardAsset)">
