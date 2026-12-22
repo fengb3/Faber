@@ -1,4 +1,4 @@
-# Faber 0.4.2 第三方声明
+# Faber 0.4.3 第三方声明
 
 Faber 项目及其原创部分仅采用 GNU AGPL 第 3 版（`AGPL-3.0-only`）。历史 MIT 声明和对应源码说明见 [SOURCE.md](SOURCE.md)。以下组件和数据的权利归各自权利人所有。各渠道的原生程序旁均保留 `licenses/` 目录。工具索引包只负责选择平台，独立的 Faber.Sdk 包只提供驱动契约。
 
@@ -12,6 +12,10 @@ Faber 项目及其原创部分仅采用 GNU AGPL 第 3 版（`AGPL-3.0-only`）�
 ## Lit
 
 Dashboard 内含 Lit、lit-html、lit-element 和 @lit/reactive-element。版本见[前端依赖锁文件](src/Faber.Dashboard/package-lock.json)，随包附上 [BSD 3-Clause 许可](licenses/Lit.txt)。
+
+## MP4Box.js
+
+Dashboard 使用 MP4Box.js 2.6.0 将 H.264 访问单元封装为浏览器可播放的 MP4。随包附上 [BSD 3-Clause 许可](licenses/MP4Box.txt)，固定版本见[前端依赖锁文件](src/Faber.Dashboard/package-lock.json)。
 
 ## MQTTnet
 
