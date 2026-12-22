@@ -9,7 +9,7 @@ const ids = ['10000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-00
 const token = 'local-camera-check';
 const names = ['回放甲', '回放乙'];
 let registry = ids.map((id, index) => ({ id, name: names[index], driver: 'bambu', via: 'lan' }));
-const topics = ['printer.alert', 'printer.cameras', 'printer.connection', 'printer.job', 'printer.progress'];
+const topics = ['printer.alert', 'printer.cameras', 'printer.connection', 'printer.feeders', 'printer.job', 'printer.progress'];
 const toFrames = name => {
     const data = readFileSync(new URL(`./fixtures/${name}.h264`, import.meta.url));
     const offsets = [...data.toString('latin1').matchAll(/\0\0\0\x01\x09/g)].map(match => match.index);
@@ -61,9 +61,26 @@ const server = createServer((request, response) => {
     if (asset) {
         assert.ok(!request.headers.authorization);
         response.setHeader('Content-Type', asset.type);
+        const themeSource = 'http://faber.test:' + server.address().port + '/dashboard-themes/';
         response.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; "
-            + "connect-src 'self'; img-src data:; media-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+            + `connect-src 'self'; img-src data: ${themeSource}; font-src ${themeSource}; `
+            + "media-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
         return response.end(asset.data);
+    }
+    if (url.pathname === '/dashboard-themes/catalog') {
+        assert.ok(!request.headers.authorization);
+        return json(response, { themes: [
+            { id: 'replay', name: '回放主题', version: null, assets: [] },
+            { id: 'damaged', name: '损坏主题', version: null, assets: ['assets/paper.png'] },
+        ], unavailable: [], custom: 'absent' });
+    }
+    if (/^\/dashboard-themes\/replay\/rev-[a-z0-9-]+\/theme\.css$/.test(url.pathname)) {
+        assert.ok(!request.headers.authorization);
+        return response.writeHead(200, { 'Content-Type': 'text/css' }).end(':root { --faber-radius: 14px }');
+    }
+    if (/^\/dashboard-themes\/damaged\/rev-[a-z0-9-]+\/assets\/paper\.png$/.test(url.pathname)) {
+        assert.ok(!request.headers.authorization);
+        return response.writeHead(200, { 'Content-Type': 'image/png' }).end(Buffer.from('89504e470d0a1a0a', 'hex'));
     }
     assert.equal(request.headers.authorization, 'Bearer ' + token);
     response.setHeader('Cache-Control', 'no-store');
@@ -125,6 +142,10 @@ function statusData(printer, code = 123) {
     return {
         connection: { state: 'online' }, job: { observedAt, phase },
         progress: { observedAt, percent: progress, remainingMinutes: 12 },
+        feeders: { observedAt, coverage: 'complete', items: [
+            { id: 'feeder', type: 'faber.filament-feeder', values: {} },
+            { id: 'slot', type: 'faber.filament-slot', parentId: 'feeder', values: { occupied: true, color: '33AA4488' } },
+        ] },
         alert: { sources: [{ source: 'hms', coverage: 'complete',
             active: code == null ? [] : [{ alertId: String(code), code, confirmed: true, observedAt }] }] },
         cameras: { observedAt, coverage: 'complete', items: [{ id: 'cameras/default', type: 'faber.camera',
@@ -258,6 +279,40 @@ async function exercise(browser, origin, mobile) {
     await page.getByRole('button', { name: '播放实况' }).click();
     await page.getByText('实况', { exact: true }).waitFor();
     await eventually(() => picture(page), 'red');
+    const player = await page.locator('video').elementHandle();
+    const beforeThemes = calls.length;
+    const timeBeforeThemes = await player.evaluate(video => video.currentTime);
+    const originalStream = [...active][0];
+    const swatch = page.locator('faber-parts [data-part-id=slot] rect');
+    await swatch.waitFor();
+    const originalColor = await swatch.evaluate(rect => getComputedStyle(rect).fill);
+    assert.equal(originalColor, 'rgba(51, 170, 68, 0.533)');
+    await page.locator('#appearance summary').click();
+    await page.locator('#appearance-mode').selectOption('dark');
+    await page.locator('#appearance-theme').selectOption('replay');
+    await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--faber-radius').trim() === '14px');
+    await page.waitForFunction(({ video, position }) => video.isConnected && video.currentTime > position,
+        { video: player, position: timeBeforeThemes });
+    assert.equal(await swatch.evaluate(rect => getComputedStyle(rect).fill), originalColor);
+    const warning = page.locator('.alert-panel[data-warning]');
+    await warning.getByText('hms · 123').waitFor();
+    assert.equal(await warning.evaluate(element => getComputedStyle(element).color), 'rgb(255, 212, 150)');
+    assert.equal(await warning.evaluate(element => getComputedStyle(element).backgroundColor), 'rgb(66, 42, 24)');
+    const timeBeforeFallback = await player.evaluate(video => video.currentTime);
+    await page.locator('#appearance-theme').selectOption('damaged');
+    await page.getByText(/所选主题不可用/).waitFor();
+    await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--faber-radius').trim() === '22px');
+    await page.waitForFunction(({ video, position }) => video.isConnected && video.currentTime > position,
+        { video: player, position: timeBeforeFallback });
+    await page.getByRole('button', { name: '恢复默认' }).click();
+    await page.locator('#appearance summary').click();
+    assert.equal(await swatch.evaluate(rect => getComputedStyle(rect).fill), originalColor);
+    assert.deepEqual([...active], [originalStream]);
+    assert.equal(calls.length, beforeThemes);
+    assert.equal(subscriptions, 1);
+    assert.equal(unsubscriptions, 0);
+    assert.equal(closed, false);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     if (!mobile) {
         const seconds = Number(process.env.FABER_CAMERA_SOAK_SECONDS ?? 0);
         for (let elapsed = 0; elapsed < seconds; elapsed += 5) {

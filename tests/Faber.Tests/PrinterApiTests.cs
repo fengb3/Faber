@@ -55,6 +55,8 @@ public sealed class PrinterApiTests : IAsyncLifetime
             var context = new DefaultHttpContext();
             context.Request.Method = method;
             context.Request.Path = path;
+            context.Request.Scheme = "http";
+            context.Request.Host = new HostString("127.0.0.1", 8787);
             using var body = new MemoryStream();
             context.Response.Body = body;
             await api.HandleAsync(context);
@@ -62,8 +64,34 @@ public sealed class PrinterApiTests : IAsyncLifetime
             Assert.Equal(mediaType + "; charset=utf-8", context.Response.ContentType);
             Assert.Equal("no-store", context.Response.Headers.CacheControl);
             Assert.Contains("script-src 'self'", context.Response.Headers.ContentSecurityPolicy.ToString(), StringComparison.Ordinal);
+            Assert.Contains("font-src http://127.0.0.1:8787/dashboard-themes/",
+                context.Response.Headers.ContentSecurityPolicy.ToString(), StringComparison.Ordinal);
             Assert.True(context.Response.ContentLength > 0);
             Assert.Equal(method == HttpMethods.Head ? 0 : context.Response.ContentLength, body.Length);
+        }
+    }
+
+    [Fact]
+    public async Task Dashboard_theme_route_is_public_and_leaves_device_api_authorized()
+    {
+        Directory.CreateDirectory(Path.Combine(home.FullName, "themes"));
+        await File.WriteAllTextAsync(Path.Combine(home.FullName, "themes", "test.css"), ":root { --faber-radius: 10px }");
+        var catalog = await RequestAsync("/dashboard-themes/catalog");
+        Assert.Equal(200, catalog.Status);
+        using var json = JsonDocument.Parse(catalog.Body);
+        Assert.Equal("test", json.RootElement.GetProperty("themes")[0].GetProperty("id").GetString());
+        Assert.Equal(200, (await RequestAsync("/dashboard-themes/test/theme.css")).Status);
+        Assert.Equal(401, (await RequestAsync("/api/v1/printers")).Status);
+
+        async Task<(int Status, byte[] Body)> RequestAsync(string path)
+        {
+            var context = new DefaultHttpContext();
+            context.Request.Method = HttpMethods.Get;
+            context.Request.Path = path;
+            using var body = new MemoryStream();
+            context.Response.Body = body;
+            await api.HandleAsync(context);
+            return (context.Response.StatusCode, body.ToArray());
         }
     }
 
