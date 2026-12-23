@@ -4,7 +4,7 @@ import { FaberClient, pair, Unauthorized } from './client';
 import type { Printer } from './client';
 import { alertStatus } from './alerts';
 import { Feed } from './feed';
-import { defineReadingElements } from './readings';
+import { defineReadingElements, ReadingElement, states } from './readings';
 import { definePartElements } from './parts';
 import './camera';
 import './overview';
@@ -13,6 +13,13 @@ import { partKinds } from './parts-model';
 import { printer } from './printer';
 
 const storageKey = 'faber.accessToken';
+customElements.define('faber-connection', class extends ReadingElement {
+    protected override createRenderRoot() { return this; }
+    protected override render() {
+        const state = this.display?.connection ?? 'unknown';
+        return html`<span class=${state === 'online' ? 'online' : ''}>${states[state] ?? '待确认'}</span>`;
+    }
+});
 defineReadingElements();
 definePartElements();
 const pageKey = 'faber.lastPage';
@@ -24,6 +31,7 @@ const alertIcon = 'data:image/svg+xml,' + encodeURIComponent(
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path fill="#ac3e0d" d="M16 2 31 29H1z"/><path stroke="white" stroke-width="3" d="M16 11v8m0 3v3"/></svg>');
 const overviewTopics = ['printer.connection', 'printer.progress', 'printer.job', 'printer.alert', 'printer.cameras'];
 const root = document.querySelector<HTMLElement>('faber-dashboard')!;
+const tools = document.querySelector<HTMLElement>('#device-tools')!;
 const embedded = location.pathname === '/embed';
 if (embedded) document.body.classList.add('dashboard-embed');
 let token = savedToken();
@@ -115,6 +123,7 @@ function stop(preserve = false) {
         titles.clear();
         roster = [];
         tab();
+        render(null, tools);
         render(null, root);
     }
     client?.close();
@@ -222,6 +231,21 @@ function syncOverview(current: FaberClient, topics: string[], reconnect = false)
 function renderPage(current: FaberClient) {
     const device = roster.find(item => item.id === selection);
     updateTab();
+    render(device ? html`
+        <nav aria-label="设备导航">
+            <h1 title=${device.name}>${device.name}</h1>
+            ${roster.length > 1 ? html`
+                <select aria-label="打印机" title=${device.name} @change=${(event: Event) => navigate((event.currentTarget as HTMLSelectElement).value)}>
+                    ${roster.map(item => html`<option value=${item.id} .selected=${item.id === device.id}>${item.name}</option>`)}
+                </select>` : null}
+            <faber-connection .feed=${feed}></faber-connection>
+            ${roster.length > 1 ? html`
+                <button aria-label="多机概览" title="多机概览" @click=${() => navigate('overview')}>
+                    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                        <path d="M2 2h6v6H2zM12 2h6v6h-6zM2 12h6v6H2zM12 12h6v6h-6z"/>
+                    </svg><span>多机概览</span>
+                </button>` : null}
+        </nav>` : null, tools);
     if (!roster.length) {
         notice('尚未登记打印机', html`<p>在运行服务的电脑上查看登记命令，完成登记后重新加载。</p>
             <code>faber printer register --help</code>`);
@@ -236,26 +260,17 @@ function renderPage(current: FaberClient) {
                     .onOpen=${() => navigate(item.id)} .onUnauthorized=${() => revoked(current)}></faber-overview-card>`)}</div>
         </section>`, root);
     } else {
-        render(html`${roster.length > 1 ? html`<nav class="printer-nav" aria-label="设备导航">
-            <button @click=${() => navigate('overview')}>多机概览</button>
-            <label class="printer-select">打印机
-                <select aria-label="打印机" @change=${(event: Event) => navigate((event.currentTarget as HTMLSelectElement).value)}>
-                    ${roster.map(item => html`<option value=${item.id} .selected=${item.id === device.id}>${item.name}</option>`)}
-                </select>
-            </label>
-        </nav>` : null}
-        <faber-alerts .feed=${feed}></faber-alerts>
-        <section class="panel detail">
-            <div class="canvas"><faber-progress .feed=${feed}></faber-progress></div>
-            <article>
-                <div class="badge">${device.driver} · ${device.via}</div>
-                <h1>${device.name}</h1>
-                <faber-readings .feed=${feed}></faber-readings>
-            </article>
-        </section>
-        <faber-parts class="parts-panel" .feed=${feed}></faber-parts>
-        ${feed?.topics.includes('printer.cameras') ? html`<faber-camera .feed=${feed} .client=${current}
-            .onUnauthorized=${() => revoked(current)}></faber-camera>` : null}`, root);
+        render(html`
+            <faber-alerts .feed=${feed}></faber-alerts>
+            <div class="monitor">
+                <section class="task">
+                    <div class="canvas"><faber-progress compact .feed=${feed}></faber-progress></div>
+                    <faber-readings compact .feed=${feed} .device=${device}></faber-readings>
+                </section>
+                ${feed?.topics.includes('printer.cameras') ? html`<faber-camera .feed=${feed} .client=${current}
+                    .onUnauthorized=${() => revoked(current)}></faber-camera>` : null}
+                <faber-parts compact .feed=${feed}></faber-parts>
+            </div>`, root);
     }
 }
 

@@ -476,7 +476,7 @@ async function replayParts(browser, paired, origin, localOnly) {
             assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
             if (process.env.FABER_SCREENSHOTS)
                 await page.screenshot({ path: join(process.env.FABER_SCREENSHOTS, `parts-${width}.png`), fullPage: true });
-            assert.equal(await panel.locator('button, input, select').count(), 0);
+            assert.equal(await panel.locator('button:not(.paging button), input, select').count(), 0);
 
             await panel.evaluate(element => {
                 for (const [kind, id] of [['temperature', 'nozzle-0'], ['fans', 'fans/part'],
@@ -491,7 +491,9 @@ async function replayParts(browser, paired, origin, localOnly) {
             for (const [index, id] of ['nozzle-0', 'fans/part', 'lights/chamber', 'unknown'].entries()) {
                 const single = independent.nth(index).locator('dl');
                 await single.waitFor();
-                assert.equal(await single.innerText(), await card(id).innerText());
+                assert.equal(await single.locator('dt').innerText(), id);
+                assert.equal(await card(id).locator('dt').getAttribute('title'), id);
+                assert.deepEqual(await single.locator('dd').allTextContents(), await card(id).locator('dd').allTextContents());
             }
             assert.equal(commands.filter(op => op === 'subscribe').length, subscriptions + 1);
             send({ temperature: null }, 'update');
@@ -528,7 +530,7 @@ async function replayParts(browser, paired, origin, localOnly) {
                 item('unique-slot', 'filament-slot', { occupied: true, material: 'PETG' }, 'unit-z'),
             ]) });
             for (const name of ['温度', '灯光', '风扇'])
-                await see(panel.getByRole('region', { name }), '不支持');
+                assert.equal(await panel.getByRole('region', { name }).count(), 0);
             await see(card('unique-slot'), '已占用');
             assert.equal(await card('black').count(), 0);
             assert.equal(await page.getByText('Replay.gcode').count(), 0);
