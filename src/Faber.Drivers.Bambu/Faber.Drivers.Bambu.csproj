@@ -15,4 +15,5 @@
     <EmbeddedResource Include="printer.cer" LogicalName="Faber.Drivers.Bambu.printer.cer" />
     <InternalsVisibleTo Include="Faber.Tests" />
   </ItemGroup>
+  <Import Project="../../scripts/Faber.RuntimeNotices.targets" Condition="'$(FaberPluginPackage)' == 'true'" />
 </Project>

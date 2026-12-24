@@ -21,26 +21,6 @@
     <_FaberDriverInput Include="$(_FaberRoot)Directory.Build.props;$(_FaberRoot).editorconfig" />
   </ItemGroup>
 
-  <!-- Use the runtime pack selected for this SDK and RID. The three Microsoft.Extensions
-       packages used by SuperCli ship identical notices alongside their lib/<tfm> trees. -->
-  <Target Name="FaberIncludeRuntimeNotices" AfterTargets="ComputeFilesToPublish"
-          Condition="'$(PublishAot)' == 'true'">
-    <ItemGroup>
-      <_FaberRuntimeNotice Include="%(ResolvedRuntimePack.PackageDirectory)/LICENSE.TXT;%(ResolvedRuntimePack.PackageDirectory)/THIRD-PARTY-NOTICES.TXT"
-                           Condition="'%(ResolvedRuntimePack.FrameworkName)' == 'Microsoft.NETCore.App'" />
-      <ResolvedFileToPublish Include="@(_FaberRuntimeNotice)"
-                             RelativePath="licenses/dotnet/%(_FaberRuntimeNotice.Filename)%(_FaberRuntimeNotice.Extension)"
-                             CopyToPublishDirectory="PreserveNewest" />
-      <_FaberWebNotice Include="%(ResolvedRuntimePack.PackageDirectory)/LICENSE.txt;%(ResolvedRuntimePack.PackageDirectory)/THIRD-PARTY-NOTICES.TXT"
-                       Condition="'%(ResolvedRuntimePack.FrameworkName)' == 'Microsoft.AspNetCore.App'" />
-      <ResolvedFileToPublish Include="@(_FaberWebNotice)"
-                             RelativePath="licenses/aspnetcore/%(_FaberWebNotice.Filename)%(_FaberWebNotice.Extension)"
-                             CopyToPublishDirectory="PreserveNewest" />
-      <ResolvedFileToPublish Include="$(NuGetPackageRoot)/microsoft.extensions.dependencyinjection/10.0.15/THIRD-PARTY-NOTICES.TXT"
-                             RelativePath="licenses/Microsoft.Extensions/THIRD-PARTY-NOTICES.TXT" CopyToPublishDirectory="PreserveNewest" />
-    </ItemGroup>
-  </Target>
-
   <!-- Record the list as well as individual timestamps, so deleting a source triggers a new publish. -->
   <Target Name="_FaberDriverInputs">
     <MakeDir Directories="$(_FaberStage)" />
@@ -63,7 +43,7 @@
   <!-- ContentWithTargetPath is copied on build and publish, including transitively to
        Faber.Tests via its CLI ProjectReference. Evaluate the glob after the first publish. -->
   <Target Name="FaberIncludeDrivers" BeforeTargets="AssignTargetPaths"
-          Condition="'$(DesignTimeBuild)' != 'true' and '$(FaberBuildPlugins)' != 'false'"
+          Condition="'$(DesignTimeBuild)' != 'true'"
           DependsOnTargets="_FaberPublishDriver">
     <ItemGroup>
       <_FaberBundleFile Include="$(_FaberStage)/plugins/**/*"

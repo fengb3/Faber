@@ -353,7 +353,7 @@ faber serve stop
 
 ## 从源码运行
 
-使用 .NET 10 SDK 10.0.405 或更高的 10.0 补丁版本，以及本机的 [Native AOT 构建工具](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites)。首次运行或测试会编译两个原生插件，后续构建复用未变化的产物。
+使用 .NET 10 SDK 10.0.405 或更高的 10.0 补丁版本，以及本机的 [Native AOT 构建工具](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites)。直接构建 `src/Faber.Cli` 只构建核心。需要捆绑驱动布局的仓库测试可加 `-p:FaberBuildPlugins=true`。
 
 向 `main` 提交 PR 时，**Code quality** 会构建解决方案并运行代码分析，任何警告都会使检查失败。原生插件和安装包的三平台验证可在 GitHub Actions 中手动运行 **Driver bundles**，其中裁剪和 AOT 编译警告同样会使验证失败。
 
@@ -361,7 +361,7 @@ faber serve stop
 
 ## 打包和安装
 
-下载或构建与平台对应的原生主包（`win-x64`、`linux-x64` 或 `osx-arm64`），将整个压缩包解压到同一目录。可执行文件和 `plugins/` 需保持相邻。在解压目录内，Windows 运行 `.\faber.exe printer --help`，Linux 和 macOS 运行 `./faber printer --help`。无需另行安装 .NET 运行时。升级时将新版本解压到新目录，切换可执行文件即可。已有登记和凭据保留在原处。
+本地候选包只包含核心。将对应平台的压缩包解压到新目录，用 `faber printer --help` 检查命令。另取可信的本地插件清单和目标平台 ZIP 后，可运行 `faber plugin install bambu --source <catalog.json>`。四渠道构建、本地安装、升级和迁移见[核心与驱动插件](docs/plugin-install.md)。
 
 在对应平台从源码构建本地分发包，需要 Python 3、.NET 10 SDK 和 Native AOT 构建工具。在 Windows x64 上可运行下列命令。Linux 或 macOS 将 `win-x64` 换成本机 RID。
 
@@ -384,7 +384,7 @@ dotnet tool install Faber.Cli --version 0.3.6 --framework net10.0 --add-source .
 python -B -m scripts.rehearse_release --rid win-x64 --output ./artifacts/candidate
 ```
 
-脚本先验证原生包和 .NET Tool，再把同一份原生文件封装到 npm 和 Python 包。它在临时目录离线安装本次生成的包，逐文件核对主程序、驱动、清单和许可，运行回环冒烟测试，最后写入并复核 `SHA256SUMS`。构建工具和依赖还原可能联网。演练不创建标签、Release 或上传包。
+脚本先验证原生核心包和 .NET Tool，再把同一份原生文件封装到 npm 和 Python 包。它在临时目录离线安装本次生成的包，核对主程序和许可文件，验证没有随包驱动，最后写入并复核 `SHA256SUMS`。构建工具和依赖还原可能联网。演练不创建标签、Release 或上传包。
 
 | 渠道 | 候选文件 | 本地安装或检查 |
 | --- | --- | --- |
@@ -412,6 +412,8 @@ CLI、NuGet、GitHub 归档和 npm 使用 `0.2.0-rc.1`，Python 使用 `0.2.0rc1
 预览包未做 Windows 发行者签名或 macOS Developer ID 签名与公证。系统策略可能阻止启动或加载驱动。请保留系统保护，并核对可信来源的校验清单。SHA-256 可比对文件，不能证明发行者身份。
 
 ## 安装第三方驱动
+
+兼容的 SuperCli 插件均可通过[本地清单](docs/plugin-install.md#插件作者)按需安装。现有手装方式也可继续使用。
 
 将同一次发布的原生库、`*.supercli.json` 和随附依赖一起解压到 `~/.faber/plugins/<插件 ID>/`（Windows 为 `%USERPROFILE%\.faber\plugins\<插件 ID>\`）。如果设置了 `FABER_HOME`，则使用 `$FABER_HOME/plugins/<插件 ID>/`。只安装信任的插件，原生库以当前用户的权限运行。插件须匹配 Faber 的 RID 和 SDK 服务契约。
 

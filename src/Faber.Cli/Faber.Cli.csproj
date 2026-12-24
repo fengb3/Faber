@@ -16,7 +16,7 @@
     <Copyright>Copyright (c) 2026 Bohan Feng</Copyright>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <Version>0.3.6</Version>
-    <Description>登记 3D 打印机，通过局域网查询拓竹和 Klipper 打印状态。</Description>
+    <Description>登记 3D 打印机，通过按需安装的驱动查询和管理打印机。</Description>
     <SuperCliInstallSkill>false</SuperCliInstallSkill>
   </PropertyGroup>
   <ItemGroup>
@@ -25,13 +25,21 @@
     <!-- Driver plugins still link the SuperCli dependency outside the host framework. -->
     <PackageDownload Include="Microsoft.Extensions.DependencyInjection" Version="[10.0.15]" />
     <None Include="../../README.md" Pack="true" PackagePath="/" />
-    <None Include="../../LICENSE;$(FaberSourceNotice);../../THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="/"
+    <None Include="../../LICENSE;$(FaberSourceNotice)" Pack="true" PackagePath="/"
           Link="%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
-    <None Include="../../licenses/*.txt" Pack="true" PackagePath="licenses/"
+    <None Include="../../CORE-NOTICES.md" Condition="'$(FaberPreview)' != 'true'" Pack="true" PackagePath="/"
+          Link="%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../../THIRD-PARTY-NOTICES.md" Condition="'$(FaberPreview)' == 'true'" Pack="true" PackagePath="/"
+          Link="%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../../licenses/Faber-MIT.txt;../../licenses/SuperCli-MIT.txt" Pack="true" PackagePath="licenses/"
+          Link="licenses/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../../licenses/MQTTnet.txt;../../licenses/BambuStudio-AGPL-3.0.txt" Condition="'$(FaberPreview)' == 'true'"
+          Pack="true" PackagePath="licenses/"
           Link="licenses/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
     <ProjectReference Include="../Faber.Sdk/Faber.Sdk.csproj" />
     <PackageReference Include="SuperCli" Version="[0.2.2]" />
     <InternalsVisibleTo Include="Faber.Tests" />
   </ItemGroup>
-  <Import Project="../../scripts/Faber.DriverBundles.targets" />
+  <Import Project="../../scripts/Faber.RuntimeNotices.targets" />
+  <Import Project="../../scripts/Faber.DriverBundles.targets" Condition="'$(FaberBuildPlugins)' == 'true'" />
 </Project>

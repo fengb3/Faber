@@ -13,4 +13,5 @@
     <ProjectReference Include="../Faber.Sdk/Faber.Sdk.csproj" />
     <PackageReference Include="SuperCli.PluginSdk" Version="[0.2.2]" />
   </ItemGroup>
+  <Import Project="../../scripts/Faber.RuntimeNotices.targets" Condition="'$(FaberPluginPackage)' == 'true'" />
 </Project>
