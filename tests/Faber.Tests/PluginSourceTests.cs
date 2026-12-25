@@ -149,7 +149,9 @@ public sealed class PluginSourceTests
         try
         {
             await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = certificate }, token);
-            Assert.Fail("A system TLS client must reject the ephemeral untrusted certificate.");
+            // Some TLS stacks finish the server handshake before the client checks trust.
+            // Rejection must precede any HTTP request, even when the alert arrives on read.
+            Assert.Equal(0, await tls.ReadAsync(new byte[1], token));
         }
         catch (Exception ex) when (ex is System.Security.Authentication.AuthenticationException or IOException)
         {
