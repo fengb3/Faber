@@ -131,8 +131,8 @@ internal sealed partial record BambuSlice(int Plate, SliceFilament[] Filaments)
             else if (line == "; HEADER_BLOCK_END") header = false;
             else if (line == "; CONFIG_BLOCK_START") config = true;
             else if (header && line.StartsWith("; filament:", StringComparison.Ordinal))
-                fields.Add("ids", line[11..].Trim());
-            else if (config && line.StartsWith("; ", StringComparison.Ordinal))
+                AddField(fields, "ids", line[11..]);
+            else if (config && line.StartsWith(';'))
                 AddConfig(fields, line);
         }
         if (!complete) throw new InvalidOperationException("缺少完整的切片配置块。");
@@ -146,9 +146,38 @@ internal sealed partial record BambuSlice(int Plate, SliceFilament[] Filaments)
         CheckModel(fields.GetValueOrDefault("printer_model"));
         var types = FieldList(fields, "filament_type");
         var colors = FieldList(fields, "filament_colour");
+        if (plate is not null)
+        {
+            foreach (int index in DedicatedSupportIndices(plate, fields, types, colors.Length)) types[index] = "PLA-S";
+        }
         var filaments = used.Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries)
             .Select(ParseId).Select(id => new SliceFilament(id, types.ElementAtOrDefault(id - 1), colors.ElementAtOrDefault(id - 1))).ToArray();
         return new(1, filaments) { Nozzles = ReadNozzles(fields, filaments, plate) };
+    }
+
+    // Studio can encode PLA-S as PLA plus a dedicated support flag. A filament's
+    // use in a support structure says nothing about its material.
+    private static List<int> DedicatedSupportIndices(XElement plate, Dictionary<string, string> fields, string[] types, int colorCount)
+    {
+        var flags = fields.GetValueOrDefault("filament_is_support")?.Split(',', StringSplitOptions.TrimEntries) ?? [];
+        var models = fields.GetValueOrDefault("filament_ids")?.Split(';', StringSplitOptions.TrimEntries) ?? [];
+        if (flags.Length != types.Length || models.Length != types.Length || colorCount != types.Length
+            || flags.Any(flag => flag is not ("0" or "1")) || models.Any(string.IsNullOrEmpty)) return [];
+
+        // Check the whole selected plate before changing any type. A conflicting
+        // model or misplaced flag makes the positional lists unreliable.
+        List<int> dedicated = [];
+        foreach (var filament in plate.Elements("filament"))
+        {
+            int index = ParseId((string?)filament.Attribute("id")) - 1;
+            string? model = (string?)filament.Attribute("tray_info_idx");
+            if (model is not null && model != models.ElementAtOrDefault(index)) return [];
+            if (types.ElementAtOrDefault(index) != "PLA") continue;
+            if (flags[index] == "0" && models[index] != "GFS05") continue;
+            if (flags[index] != "1" || model != "GFS05" || (string?)filament.Attribute("type") != "PLA-S") return [];
+            dedicated.Add(index);
+        }
+        return dedicated;
     }
 
     private static void RequireToolpath(StreamReader reader)
@@ -170,12 +199,22 @@ internal sealed partial record BambuSlice(int Plate, SliceFilament[] Filaments)
 
     private static void AddConfig(Dictionary<string, string> fields, string line)
     {
-        int equals = line.IndexOf(" = ", StringComparison.Ordinal);
-        if (equals < 2) return;
-        var key = line[2..equals];
-        if (key is not ("printer_model" or "filament_type" or "filament_colour" or "nozzle_diameter" or "nozzle_volume_type"
+        int equals = line.IndexOf('=');
+        var key = line[1..(equals < 0 ? line.Length : equals)].Trim();
+        if (key is not ("printer_model" or "filament_type" or "filament_colour" or "filament_is_support" or "filament_ids"
+            or "nozzle_diameter" or "nozzle_volume_type"
             or "physical_extruder_map" or "filament_map" or "filament_nozzle_map" or "extruder_nozzle_diameter" or "extruder_nozzle_volume_type")) return;
-        if (!fields.TryAdd(key, line[(equals + 3)..].Trim())) throw new InvalidOperationException("切片配置字段重复，无法核实。");
+        if (!line.StartsWith($"; {key} = ", StringComparison.Ordinal))
+        {
+            if (key is "filament_is_support" or "filament_ids") throw new InvalidOperationException("切片耗材配置字段格式无效。");
+            return;
+        }
+        AddField(fields, key, line[(equals + 1)..]);
+    }
+
+    private static void AddField(Dictionary<string, string> fields, string key, string value)
+    {
+        if (!fields.TryAdd(key, value.Trim())) throw new InvalidOperationException("切片配置字段重复，无法核实。");
     }
 
     private static string[] FieldList(Dictionary<string, string> fields, string key) =>

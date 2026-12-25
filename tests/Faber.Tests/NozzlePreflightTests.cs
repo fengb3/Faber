@@ -65,6 +65,30 @@ public sealed class NozzlePreflightTests
         return reports;
     }
 
+    [Fact]
+    public void DedicatedSupportStillRequiresMatchingNozzleAndOccupiedSupportSlot()
+    {
+        var plate = Plate.Replace("type=\"PLA\"", "type=\"PLA-S\" tray_info_idx=\"GFS05\"", StringComparison.Ordinal);
+        var code = Code.Replace("filament_type = PLA", "filament_type = PLA\n; filament_is_support = 1\n; filament_ids = GFS05", StringComparison.Ordinal);
+        var slice = Slice(plate, code);
+        var support = Idle.Replace("PLA", "PLA-S", StringComparison.Ordinal);
+        var reports = Ready(support);
+        var request = Request();
+        Assert.Equal([0], reports.Prepare(slice, request with { AllowColorMismatch = false }));
+        Assert.Throws<InvalidOperationException>(() => Ready().Prepare(slice, request));
+        Assert.Throws<InvalidOperationException>(() => reports.Prepare(slice, request with { Filaments = [new("1", "ams-0/slot-1")] }));
+        Assert.Throws<InvalidOperationException>(() => reports.Prepare(slice, request with { Filaments = [new("2", "ams-0/slot-0")] }));
+        var opaqueMismatch = Ready(support.Replace("112233FF", "11223300", StringComparison.Ordinal));
+        Assert.Throws<InvalidOperationException>(() => opaqueMismatch.Prepare(slice, request with { AllowColorMismatch = false }));
+        Assert.Equal([0], opaqueMismatch.Prepare(slice, request));
+        var wrongNozzle = Ready(support.Replace("HH05", "HS01", StringComparison.Ordinal));
+        Assert.Throws<InvalidOperationException>(() => wrongNozzle.Prepare(slice, request));
+        var wrongTool = Slice(plate, code.Replace("filament_map = 1", "filament_map = 2", StringComparison.Ordinal));
+        Assert.Throws<InvalidOperationException>(() => reports.Prepare(wrongTool, request));
+        Merge(reports, """{"print":{"msg":1,"ams":{"tray_exist_bits":"0"}}}""");
+        Assert.Throws<InvalidOperationException>(() => reports.Prepare(slice, request));
+    }
+
     private static void Merge(BambuReports reports, string message) =>
         Assert.True(reports.Merge(new ReadOnlySequence<byte>(Encoding.UTF8.GetBytes(message)), DateTimeOffset.UtcNow, strict: true));
 
