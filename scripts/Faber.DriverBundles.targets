@@ -13,7 +13,7 @@
   <ItemGroup>
     <_FaberDriverInput Include="$(_FaberRoot)src/Shared/PrinterNameFilter.cs" />
     <_FaberDriver Include="$(_FaberRoot)src/Faber.Drivers.*/Faber.Drivers.*.csproj">
-      <Id>$([System.String]::Copy('%(Filename)').Substring(14).ToLowerInvariant())</Id>
+      <Id>$([System.String]::Copy('%(Filename)').Replace('Faber.Drivers.', '').ToLowerInvariant())</Id>
     </_FaberDriver>
     <_FaberDriverInput Include="$(_FaberRoot)src/Faber.Drivers.*/**/*.cs;$(_FaberRoot)src/Faber.Sdk/**/*.cs;$(_FaberRoot)src/Faber.Drivers.*/**/*.cer"
                        Exclude="$(_FaberRoot)src/*/obj/**/*;$(_FaberRoot)src/*/bin/**/*" />

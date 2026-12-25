@@ -64,6 +64,13 @@ def run_smoke(command, feed, work, fixture):
     packages = json.loads(catalog.read_text(encoding="utf-8"))["packages"]
     moon, = [p for p in packages if p["id"] == "moonraker"]
     bambu, = [p for p in packages if p["id"] == "bambu"]
+    for package in packages:
+        archive = source / package["file"]
+        assert hashlib.sha256(archive.read_bytes()).hexdigest() == package["sha256"]
+        with ZipFile(archive) as contents:
+            assert "LICENSE" in contents.namelist() and "SOURCE.md" in contents.namelist()
+            assert ("licenses/MQTTnet.txt" in contents.namelist()) == (package["id"] == "bambu")
+            assert len([name for name in contents.namelist() if name.endswith(".supercli.json")]) == 1
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith("FABER_")}
     home = work / "home"
     env["FABER_HOME"] = str(home)
@@ -106,6 +113,13 @@ def run_smoke(command, feed, work, fixture):
     assert "moonraker" not in cli("--help").stdout
     cli("moonraker", "server-info", code=1)
     assert not home.exists()
+    assert "faber plugin search" in cli("printer", "register", "absent", code=1).stderr
+    plugin("install", "bambu", "--source", str(catalog), state="installed")
+    assert [item["id"] for item in plugin("list")] == ["bambu"]
+    assert "ams" in cli("bambu", "--help").stdout
+    assert "moonraker" not in cli("--help").stdout
+    assert "faber plugin install" in cli("printer", "register", "moonraker", code=1).stderr
+    plugin("uninstall", "bambu", state="uninstalled")
     with socket.socket() as unused_source:
         unused_source.bind(("127.0.0.1", 0))
         unused_source.listen()
@@ -132,7 +146,7 @@ def run_smoke(command, feed, work, fixture):
     cwd.mkdir()
     (cwd / "catalog.json").write_text("untrusted current directory", encoding="utf-8")
     assert json.loads(cli("plugin", "source").stdout)["source"] == configured["source"]
-    assert {p["id"] for p in plugin("search")} == {"bambu", "moonraker"}
+    assert {p["id"] for p in plugin("search")} == {p["id"] for p in packages}
     env["FABER_PLUGIN_SOURCE"] = str(catalog)
     assert plugin("search", "--driver", "bambu/lan", state="available")[0]["id"] == "bambu"
     env.pop("FABER_PLUGIN_SOURCE")
@@ -162,7 +176,18 @@ def run_smoke(command, feed, work, fixture):
         initial = receipt.read_bytes()
         credentials = (home / "credentials.json").read_bytes()
         good = candidate("upgrade.zip", version="9.0.0")
+        with ZipFile(source / moon["file"]) as archive:
+            manifest, = [json.loads(archive.read(f)) for f in archive.namelist() if f.endswith(".supercli.json")]
+        imports = [{**manifest["imports"][0], "fingerprint": "0" * 64}, *manifest["imports"][1:]]
         attempts = (
+            (candidate("wrong-sdk.zip", version="9.0.0", manifest_change={"imports": imports}), "incompatible_sdk"),
+            (candidate("wrong-export.zip", version="9.0.0", manifest_change={"exports": [
+                {**entry, "fingerprint": "0" * 64} for entry in manifest["exports"]]}), "incompatible_sdk"),
+            (candidate("not-native.zip", version="9.0.0", manifest_change={"library": "release.txt"}), "incompatible_platform"),
+            (candidate("missing-library.zip", version="9.0.0", manifest_change={"library": "absent.dll"}), "invalid_package"),
+            (candidate("wrong-driver.zip", version="9.0.0", drivers=["other/lan"]), "invalid_package"),
+            (candidate("wrong-id.zip", version="9.0.0", manifest_change={"id": "other"}), "identity_conflict"),
+            (candidate("invalid-abi.zip", version="9.0.0", manifest_change={"abiVersion": 2.1}), "incompatible_abi"),
             ({**good, "sha256": "0" * 64}, "checksum_mismatch"),
             (candidate("wrong-abi.zip", version="9.0.0", manifest_change={"abiVersion": 999}), "incompatible_abi"),
             (candidate("wrong-rid.zip", version="9.0.0", manifest_change={"rid": "wrong-platform"}), "incompatible_platform"),

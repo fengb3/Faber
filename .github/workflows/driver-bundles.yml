@@ -54,6 +54,9 @@ jobs:
           node --version
           npm --version
           python -B -m scripts.rehearse_release --rid ${{ matrix.rid }}
+      - name: Test independent driver packages and legacy discovery
+        if: ${{ !inputs.preview }}
+        run: python -B -m tests.plugins.verify_delivery
       - name: Verify preview packages
         if: inputs.preview
         run: python -B -m scripts.preview_release build --rid ${{ matrix.rid }} --output artifacts/preview/${{ matrix.rid }}

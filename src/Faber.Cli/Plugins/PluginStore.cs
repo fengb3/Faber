@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -331,14 +332,40 @@ internal static class PluginStore
             throw new PluginInstallException("incompatible_abi", "原生插件需要 SuperCli 清单及 ABI 版本 2。");
 
         var library = data.GetProperty("library").GetString();
-        if (!PluginPaths.IsComponent(library) || !File.Exists(Path.Combine(payload, library))
-            || new FileInfo(Path.Combine(payload, library)).Length == 0)
+        if (!PluginPaths.IsComponent(library) || !File.Exists(Path.Combine(payload, library)))
             throw new PluginInstallException("invalid_package", "插件 ZIP 中缺少清单指定的原生库。");
+        if (!MatchesPlatform(Path.Combine(payload, library)))
+            throw new PluginInstallException("incompatible_platform", "插件原生库格式或处理器架构与当前平台不匹配。");
         var keys = DriverKeys(path, data);
         if (!keys.SequenceEqual(release.Drivers.Order(StringComparer.Ordinal), StringComparer.Ordinal))
             throw new PluginInstallException("invalid_package", "插件驱动标识与可信清单不符。");
         return new(release.Id, release.Version, release.Rid, release.Sha256, generation, Path.GetFileName(path),
             data.GetProperty("id").GetString()!, keys, Inventory(payload));
+    }
+
+    // Reject obvious mismatches without running any library initializers during installation.
+    private static bool MatchesPlatform(string path)
+    {
+        using var file = File.OpenRead(path);
+        Span<byte> header = stackalloc byte[64];
+        if (file.ReadAtLeast(header, header.Length, throwOnEndOfStream: false) != header.Length)
+            return false;
+
+        if (OperatingSystem.IsWindows())
+        {
+            if (!header.StartsWith("MZ"u8)) return false;
+            file.Position = BinaryPrimitives.ReadUInt32LittleEndian(header[60..]);
+            return file.ReadAtLeast(header, 24, throwOnEndOfStream: false) >= 24
+                && header.StartsWith("PE\0\0"u8) && BinaryPrimitives.ReadUInt16LittleEndian(header[4..]) == 0x8664
+                && (BinaryPrimitives.ReadUInt16LittleEndian(header[22..]) & 0x2000) != 0;
+        }
+        if (OperatingSystem.IsLinux())
+            return header.StartsWith("\u007fELF"u8) && header[4] == 2 && header[5] == 1
+                && BinaryPrimitives.ReadUInt16LittleEndian(header[16..]) == 3
+                && BinaryPrimitives.ReadUInt16LittleEndian(header[18..]) == 62;
+        return OperatingSystem.IsMacOS() && BinaryPrimitives.ReadUInt32LittleEndian(header) == 0xfeedfacf
+            && BinaryPrimitives.ReadUInt32LittleEndian(header[4..]) == 0x0100000c
+            && BinaryPrimitives.ReadUInt32LittleEndian(header[12..]) == 6;
     }
 
     private static string[] DriverKeys(string path, JsonElement data)

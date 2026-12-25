@@ -403,7 +403,7 @@ def check_service(cli, env, run, desk, server):
     assert not manage("status")["running"]
 
 
-def smoke(cli, home, bundle):
+def smoke(cli, home, bundle, catalog=None):
     env = {**os.environ, "FABER_HOME": str(home), "FABER_MOONRAKER_API_KEY": "smoke-key"}
     env.pop("FABER_BAMBU_ACCESS_CODE", None)
 
@@ -446,6 +446,9 @@ def smoke(cli, home, bundle):
             if action == "snapshot":
                 assert "--save" in help_text and "重定向" in help_text, help_text
 
+    if catalog:
+        for plugin in ("bambu", "moonraker"):
+            assert json.loads(run("plugin", "install", plugin, "--source", str(catalog)))["plugins"][0]["state"] == "installed"
     check_camera_help()
     assert "--filament" in run("job", "send", "--help")
     assert "--object-id" in run("job", "skip", "--help")
@@ -496,7 +499,7 @@ def smoke(cli, home, bundle):
             markdown = run(*info_args, "--output", "markdown")
             assert markdown.lstrip().startswith("#") and "ready" in markdown, markdown
             assert "test-version" in markdown and "**ApiVersion**: (none)" in markdown, markdown
-            if bundle:  # Run against the executable directly so a timeout cannot orphan a launcher's child.
+            if bundle or catalog:  # Run against the executable directly so a timeout cannot orphan a launcher's child.
                 check_watch_pipe(server)
                 check_service(cli, env, run, desk, server)
         finally:
@@ -562,6 +565,7 @@ if __name__ == "__main__":
     parser.add_argument("executable", type=Path)
     parser.add_argument("--bundle", action="store_true",
                         help="also exercise discovery and removal on a private copy of this bundle")
+    parser.add_argument("--catalog", type=Path, help="exercise native CLI and service with independently installed drivers")
     parser.add_argument("--core", action="store_true", help="verify a driver-free installation")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="faber-smoke-") as tmp:
@@ -575,5 +579,5 @@ if __name__ == "__main__":
         if args.core:
             smoke_core(cli, root / "home")
         else:
-            smoke(cli, root / "home", bundle)
+            smoke(cli, root / "home", bundle, args.catalog)
     print("Faber package smoke tests passed.")

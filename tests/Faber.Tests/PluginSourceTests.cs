@@ -168,9 +168,18 @@ public sealed class PluginSourceTests
                  "library":"example.dll","catalogId":"{{new string('0', 64)}}","commands":[],"imports":[],"exports":[]}
                 """);
             manifest.Close();
-            // The synthetic library is never loaded. The test exercises staging and activation metadata.
+            // Copy a native runtime library header. Installation must never execute the synthetic plugin.
+            string name = Rid switch
+            {
+                "win-x64" => "clrjit.dll",
+                "osx-arm64" => "libclrjit.dylib",
+                _ => "libclrjit.so"
+            };
+            using var native = File.OpenRead(Path.Combine(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(), name));
             using var library = archive.CreateEntry("example.dll").Open();
-            library.WriteByte(0);
+            byte[] header = new byte[4096];
+            native.ReadExactly(header);
+            library.Write(header);
         }
 
         return zip.ToArray();

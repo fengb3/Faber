@@ -827,6 +827,7 @@ public sealed class PrinterProbeTests : IDisposable
             (host, id, credential, sections, token) => BambuLanReader.ReadObservationAsync(
                 host, id, credential, broker.Port, [broker.Root], sections, token, mqttClient: mqtt)));
         builder.Services.AddKeyedScoped<IPrinterDriver>(key, (sp, _) => sp.GetRequiredService<BambuLanDriver>());
+        builder.Services.AddKeyedScoped<IPrinterStatusPolicy>(key, (sp, _) => sp.GetRequiredService<BambuLanDriver>());
         builder.Services.AddKeyedScoped<IPrinterProbeDriver>(key, (sp, _) => sp.GetRequiredService<BambuLanDriver>());
         return PrinterApplication.Build(builder);
     }

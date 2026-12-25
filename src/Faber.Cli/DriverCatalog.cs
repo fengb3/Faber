@@ -27,15 +27,11 @@ internal sealed record DriverCatalog(IReadOnlySet<string> Keys)
     // SuperCli contract identity consists of the assembly name, public key token and metadata name.
     private const string DriverContract = "Faber.Sdk::Faber.Sdk.IPrinterDriver";
 
-    private const string StorageContract = "Faber.Sdk::Faber.Sdk.IPrinterStorageDriver";
-    private const string JobContract = "Faber.Sdk::Faber.Sdk.IPrinterJobDriver";
-    private const string JobObjectContract = "Faber.Sdk::Faber.Sdk.IPrinterJobObjectDriver";
-    private const string PolicyContract = "Faber.Sdk::Faber.Sdk.IPrinterStatusPolicy";
-    private const string ProbeContract = "Faber.Sdk::Faber.Sdk.IPrinterProbeDriver";
-    private const string WatchContract = "Faber.Sdk::Faber.Sdk.IPrinterWatchDriver";
-    private const string ControlContract = "Faber.Sdk::Faber.Sdk.IPrinterControlDriver";
-    private const string CameraContract = "Faber.Sdk::Faber.Sdk.IPrinterCameraDriver";
-    private const string CameraStreamContract = "Faber.Sdk::Faber.Sdk.IPrinterCameraStreamDriver";
+    // Use SuperCli's generated catalog so the host and installer agree after SDK changes.
+    private static readonly Dictionary<string, string> HostImports = GeneratedServiceCatalog.Create().Imports
+        .ToDictionary(i => i.Metadata.ContractId, i => i.Metadata.Fingerprint, StringComparer.Ordinal);
+    private static readonly Dictionary<string, string> HostExports = GeneratedServiceCatalog.Create().Exports
+        .ToDictionary(e => e.Metadata.ContractId, e => e.Metadata.Fingerprint, StringComparer.Ordinal);
 
     internal static string? UserPlugins(string? home, string profile)
     {
@@ -76,8 +72,10 @@ internal sealed record DriverCatalog(IReadOnlySet<string> Keys)
     private static void IndexManifest(string path, Dictionary<string, string> keys, Dictionary<string, string> commands)
     {
         using var file = File.OpenRead(path);
-        using var doc = JsonDocument.Parse(file);
+        using var doc = JsonDocument.Parse(file, new JsonDocumentOptions { AllowDuplicateProperties = false });
         var data = doc.RootElement;
+        CheckContracts(data.GetProperty("imports"), HostExports, required: true);
+        CheckContracts(data.GetProperty("exports"), HostImports, required: false);
         IndexExports(path, data.GetProperty("exports"), keys);
         foreach (var command in data.GetProperty("commands").EnumerateArray())
         {
@@ -89,6 +87,21 @@ internal sealed record DriverCatalog(IReadOnlySet<string> Keys)
         }
     }
 
+    private static void CheckContracts(JsonElement services, Dictionary<string, string> host, bool required)
+    {
+        foreach (var service in services.EnumerateArray())
+        {
+            string contract = service.GetProperty("contractId").GetString()
+                ?? throw new InvalidOperationException("插件服务缺少契约标识。");
+            if (!contract.StartsWith("Faber.Sdk::", StringComparison.Ordinal))
+                continue;
+            if (!host.TryGetValue(contract, out string? expected) && !required)
+                continue; // A newer plugin can offer optional services this host does not consume.
+            if (expected is null || service.GetProperty("fingerprint").GetString() != expected)
+                throw new PluginInstallException("incompatible_sdk", $"插件的 SDK 服务契约与当前宿主不兼容：{contract}。");
+        }
+    }
+
     internal static void IndexExports(string path, JsonElement exports, Dictionary<string, string> keys)
     {
         var localDrivers = new HashSet<string>(StringComparer.Ordinal);
@@ -96,8 +109,7 @@ internal sealed record DriverCatalog(IReadOnlySet<string> Keys)
         foreach (var export in exports.EnumerateArray())
         {
             var contract = export.GetProperty("contractId").GetString();
-            if (contract is not (DriverContract or PolicyContract or ProbeContract or WatchContract or ControlContract or CameraContract or CameraStreamContract
-                or StorageContract or JobContract or JobObjectContract)) continue;
+            if (contract is null || !HostImports.ContainsKey(contract)) continue;
             string? key = export.TryGetProperty("key", out var field) ? field.GetString() : null;
             if (key is null || key.Split('/') is not [{ Length: > 0 }, { Length: > 0 }]
                 || !string.Equals(key, key.ToLowerInvariant(), StringComparison.Ordinal) || key.Any(char.IsWhiteSpace))
