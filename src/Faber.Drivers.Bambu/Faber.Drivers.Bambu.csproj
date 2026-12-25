@@ -8,10 +8,12 @@
     <SuperCliInstallSkill>false</SuperCliInstallSkill>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../Faber.Cli/PrinterNameFilter.cs" Link="PrinterNameFilter.cs" />
-    <ProjectReference Include="../Faber.Sdk/Faber.Sdk.csproj" />
+    <Compile Include="../Shared/PrinterNameFilter.cs" Link="PrinterNameFilter.cs" />
+    <ProjectReference Include="../Faber.Sdk/Faber.Sdk.csproj" Condition="'$(FaberSdkPackageVersion)' == ''" />
+    <PackageReference Include="Faber.Sdk" Version="[$(FaberSdkPackageVersion)]" Condition="'$(FaberSdkPackageVersion)' != ''" />
     <PackageReference Include="SuperCli.PluginSdk" Version="[0.2.2]" />
     <PackageReference Include="MQTTnet" Version="5.2.0.1603" />
+    <FaberPluginNotice Include="THIRD-PARTY-NOTICES.md;licenses/BambuStudio-AGPL-3.0.txt;licenses/MQTTnet.txt" />
     <EmbeddedResource Include="printer.cer" LogicalName="Faber.Drivers.Bambu.printer.cer" />
     <InternalsVisibleTo Include="Faber.Tests" />
   </ItemGroup>

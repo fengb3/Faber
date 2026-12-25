@@ -7,7 +7,7 @@ using Faber.Sdk;
 
 namespace Faber.Drivers.Moonraker;
 
-public sealed class MoonrakerDriver(ICurrentPrinter current) : IPrinterDriver, IPrinterProbeDriver
+public sealed class MoonrakerDriver(ICurrentPrinter current) : IPrinterDriver, IPrinterProbeDriver, IPrinterStatusPolicy
 {
     public const string DriverKey = "moonraker/lan";
     private const string Query = "printer/objects/query?";
@@ -23,6 +23,9 @@ public sealed class MoonrakerDriver(ICurrentPrinter current) : IPrinterDriver, I
     {
         Timeout = TimeSpan.FromSeconds(10)
     };
+
+    public bool RequiresDeviceId => false;
+    public int TimeoutSeconds => 9;
 
     public CredentialInput CredentialInput { get; } = new("FABER_MOONRAKER_API_KEY",
         "请输入 Moonraker API Key，按回车确认（输入隐藏）：", "Moonraker API Key 不能为空。", null);

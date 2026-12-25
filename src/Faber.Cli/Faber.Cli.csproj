@@ -20,6 +20,7 @@
     <SuperCliInstallSkill>false</SuperCliInstallSkill>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Shared/PrinterNameFilter.cs" Link="PrinterNameFilter.cs" />
     <CompilerVisibleProperty Include="Version" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <!-- Driver plugins still link the SuperCli dependency outside the host framework. -->

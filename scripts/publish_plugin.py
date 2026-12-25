@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import tempfile
 import xml.etree.ElementTree as ET
@@ -12,7 +13,16 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from scripts import publish_bundle as native
 
 
-DRIVERS = {"bambu": "Bambu", "moonraker": "Moonraker"}
+def projects():
+    result = {}
+    for project in sorted((native.ROOT / "src").glob("Faber.Drivers.*/Faber.Drivers.*.csproj")):
+        key = project.stem.removeprefix("Faber.Drivers.").lower()
+        if not re.fullmatch("[a-z][a-z0-9-]{0,63}", key) or key in result:
+            raise ValueError(f"Invalid or duplicate plugin name: {key}")
+        result[key] = project
+    return result
+
+
 LIBRARY_EXTENSIONS = {"win-x64": ".dll", "linux-x64": ".so", "osx-arm64": ".dylib"}
 DRIVER_CONTRACT = "Faber.Sdk::Faber.Sdk.IPrinterDriver"
 
@@ -20,9 +30,12 @@ DRIVER_CONTRACT = "Faber.Sdk::Faber.Sdk.IPrinterDriver"
 def publish(id, rid, output):
     if rid != native.current_rid():
         raise ValueError(f"Build {rid} on its own platform")
-    assembly = f"Faber.Drivers.{DRIVERS[id]}"
-    project = native.ROOT / "src" / assembly / f"{assembly}.csproj"
-    version = ET.parse(project).findtext("PropertyGroup/Version")
+    project = projects()[id]
+    assembly = project.stem
+    metadata = ET.parse(project)
+    version = metadata.findtext("PropertyGroup/Version")
+    if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version or ""):
+        raise ValueError(f"Expected a three-part numeric Version in {project}")
     output.mkdir(parents=True, exist_ok=True)
     filename = f"faber-plugin-{id}-{version}-{rid}.zip"
     catalog = output / "catalog.json"
@@ -48,10 +61,13 @@ def publish(id, rid, output):
                 archive.write(payload / name, name)
             archive.writestr("SOURCE.md", native.source_notice(native.clean_revision()))
             names = ["LICENSE", "licenses/Faber-MIT.txt", "licenses/SuperCli-MIT.txt", "CORE-NOTICES.md"]
-            if id == "bambu":
-                names += ["THIRD-PARTY-NOTICES.md", "licenses/BambuStudio-AGPL-3.0.txt", "licenses/MQTTnet.txt"]
+            for notice in metadata.findall("ItemGroup/FaberPluginNotice"):
+                names.extend(notice.attrib["Include"].split(";"))
             for name in names:
-                archive.write(native.ROOT / name, name)
+                path = (native.ROOT / name).resolve(strict=True)
+                if path.relative_to(native.ROOT).as_posix() != name or not path.is_file():
+                    raise ValueError(f"Invalid plugin notice: {name}")
+                archive.write(path, name)
 
         digest = hashlib.sha256(zip_path.read_bytes()).hexdigest()
         entry = {"id": id, "version": version, "rid": rid, "file": filename, "sha256": digest, "drivers": drivers}
@@ -67,7 +83,7 @@ def publish(id, rid, output):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("driver", choices=DRIVERS)
+    parser.add_argument("driver", choices=projects())
     parser.add_argument("--rid", choices=native.SUPPORTED, default=native.current_rid())
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()

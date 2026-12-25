@@ -326,9 +326,14 @@ internal static class PluginStore
         var data = document.RootElement;
         if (data.GetProperty("rid").GetString() != PluginSource.Rid)
             throw new PluginInstallException("incompatible_platform", "原生插件清单与当前平台不匹配。");
-        if (data.GetProperty("schemaVersion").GetInt32() != 2 || data.GetProperty("abiVersion").GetInt32() != 2)
+        if (!data.GetProperty("schemaVersion").TryGetInt32(out int schema) || schema != 2
+            || !data.GetProperty("abiVersion").TryGetInt32(out int abi) || abi != 2)
             throw new PluginInstallException("incompatible_abi", "原生插件需要 SuperCli 清单及 ABI 版本 2。");
 
+        var library = data.GetProperty("library").GetString();
+        if (!PluginPaths.IsComponent(library) || !File.Exists(Path.Combine(payload, library))
+            || new FileInfo(Path.Combine(payload, library)).Length == 0)
+            throw new PluginInstallException("invalid_package", "插件 ZIP 中缺少清单指定的原生库。");
         var keys = DriverKeys(path, data);
         if (!keys.SequenceEqual(release.Drivers.Order(StringComparer.Ordinal), StringComparer.Ordinal))
             throw new PluginInstallException("invalid_package", "插件驱动标识与可信清单不符。");

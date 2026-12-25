@@ -23,8 +23,11 @@ try
     bool management = route is ["plugin", ..]
         or ["serve", "status" or "stop" or "restart", ..];
     using var pluginLease = management ? null : PluginStore.OpenReadLease();
-    builder.Services.AddSingleton(management ? new DriverCatalog(new HashSet<string>(StringComparer.Ordinal))
-        : DriverCatalog.Load(builder, pluginLease is not null));
+    var catalog = management ? new DriverCatalog(new HashSet<string>(StringComparer.Ordinal))
+        : DriverCatalog.Load(builder, pluginLease is not null);
+    if (catalog.ShowRegistrationHelp(route))
+        return 0;
+    builder.Services.AddSingleton(catalog);
     builder.Services.AddScoped(sp => new PrinterRegistry(sp.GetRequiredService<PrinterDrivers>()));
     var app = PrinterApplication.Build(builder);
     int exitCode = 1;

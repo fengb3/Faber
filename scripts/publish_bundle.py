@@ -71,7 +71,7 @@ def verify_licenses(feed, version, rid, unpacked, revision, *, combined=False, c
                 raise RuntimeError(f"{package} must declare {LICENSE_EXPRESSION} in its nuspec")
             if core:
                 for entry in archive.namelist():
-                    if any(word in entry.lower() for word in ("bambu", "moonraker", "mqttnet", "/plugins/")):
+                    if "plugins" in entry.lower().split("/") or entry.lower().endswith(".supercli.json"):
                         raise RuntimeError(f"Unexpected driver file in {package}: {entry}")
             for name in (PROJECT_NOTICES if package == "Faber.Sdk" else notices):
                 # The common index and SDK may come from a checkout with different line endings.
@@ -132,8 +132,9 @@ def fixture_source(rid):
 
 
 def publish_test_drivers(rid, feed, version, temp):
-    # Only the SDK under test comes from the release feed. The native host and both
-    # official drivers restored the fixture's upstream dependencies on this machine.
+    # Only the SDK under test comes from the release feed. The native host and
+    # fixture restore supply upstream dependencies on this machine.
+    run("dotnet", "restore", ROOT / "tests/fixtures/StatusPlugin", "-r", rid, "--artifacts-path", temp / "upstream")
     global_packages = fixture_source(rid)
     config = ET.Element("configuration")
     sources = ET.SubElement(config, "packageSources")
@@ -257,23 +258,18 @@ def build(rid, output, verify, *, preview_version=None):
         # Exclude it before the SDK packs PublishDir so every wrapper sees the same payload.
         run("dotnet", "pack", CLI, *common, "-r", rid, f"-p:PublishDir={publish}{os.sep}",
             "-p:DebugType=none", "-p:CopyOutputSymbolsToPublishDirectory=false",
-            f"-p:FaberBuildPlugins={'true' if preview_version else 'false'}")
+            "-p:FaberBuildPlugins=false")
         run("dotnet", "pack", CLI, *common, "-p:FaberBuildPlugins=false")
         run("dotnet", "pack", SDK, *common)
         for package in (f"Faber.Cli.{rid}", "Faber.Cli", "Faber.Sdk"):
             if not (feed / f"{package}.{version}.nupkg").is_file():
                 raise RuntimeError(f"Missing {package} package")
-        if preview_version:
-            for brand in ("bambu", "moonraker"):
-                if not list((publish / "plugins" / brand).glob("*.supercli.json")):
-                    raise RuntimeError(f"Missing {brand} manifest in native publication")
-        else:
-            check_core_files(publish, rid)
+        check_core_files(publish, rid)
         archive = shutil.make_archive(str(output / f"faber-{version}-{rid}"),
                                       "zip" if rid.startswith("win-") else "gztar", publish)
         print(f"Bundle: {archive}", flush=True)
         if verify:
-            verify_archive(Path(archive), feed, version, rid, revision, temp, core=not preview_version)
+            verify_archive(Path(archive), feed, version, rid, revision, temp, core=True)
         return Path(archive)
     finally:
         cleanup_publish_directory(directory)

@@ -59,14 +59,14 @@ internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession sessio
 
     internal async Task<ProbeResult> ProbeAsync(RegisteredPrinter printer, CancellationToken token)
     {
-        using var limit = Deadline(printer, token);
+        using var limit = Deadline(token);
         return await session.RunServiceAsync(printer, async (target, ct) =>
         {
             if (target.Driver.CheckConnection(new(printer.Host, printer.DeviceId)).Error is not null)
                 return ProbeResult.Failed(ProbeFailure.Configuration);
             try
             {
-                if (Missing(printer, target) is { } missing) return ProbeResult.Failed(missing);
+                if (Missing(printer, target, limit) is { } missing) return ProbeResult.Failed(missing);
             }
             catch (InvalidOperationException)
             {
@@ -215,17 +215,20 @@ internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession sessio
         return context.Response.WriteAsJsonAsync(PrinterInfo.From(printer), ApiJson.Default.PrinterInfo, contentType: null, cancellationToken: context.RequestAborted);
     }
 
-    private CancellationTokenSource Deadline(RegisteredPrinter printer, CancellationToken token)
+    private CancellationTokenSource Deadline(CancellationToken token)
     {
         var limit = CancellationTokenSource.CreateLinkedTokenSource(token, stopping);
         // Set a deadline before the native drivers collapse transport timeouts into plugin errors.
-        limit.CancelAfter(TimeSpan.FromSeconds(printer.Driver.Equals("moonraker", StringComparison.OrdinalIgnoreCase) ? 9 : 19));
+        limit.CancelAfter(TimeSpan.FromSeconds(19));
         return limit;
     }
 
-    private ProbeFailure? Missing(RegisteredPrinter printer, BoundPrinter target)
+    private ProbeFailure? Missing(RegisteredPrinter printer, BoundPrinter target, CancellationTokenSource limit)
     {
-        if (printer.Driver.Equals("bambu", StringComparison.OrdinalIgnoreCase) && printer.DeviceId is null)
+        var policy = target.StatusPolicy;
+        if (policy?.TimeoutSeconds is int seconds and > 0 and < 19)
+            limit.CancelAfter(TimeSpan.FromSeconds(seconds));
+        if (policy?.RequiresDeviceId == true && printer.DeviceId is null)
             return ProbeFailure.MissingConfiguration;
         var input = target.Driver.CredentialInput;
         if (input?.MissingForStatusMessage is not null && registry.GetSavedAccessCode(printer) is null)
@@ -250,20 +253,20 @@ internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession sessio
             status.RemainingMinutes, status.NozzleCelsius, status.BedCelsius);
     }
 
-    private Task<Sample?> ReadAsync(RegisteredPrinter printer, CancellationToken token) =>
+    private Task<Sample?> ReadAsync(RegisteredPrinter printer, CancellationTokenSource limit) =>
         session.RunServiceAsync(printer, async (target, ct) =>
         {
-            if (Missing(printer, target) is not null) return null;
+            if (Missing(printer, target, limit) is not null) return null;
             return Validate(printer, target, await target.Driver.ReadAsync(new(["status"]), ct));
-        }, token);
+        }, limit.Token);
 
     private async Task StatusAsync(HttpContext context, RegisteredPrinter printer)
     {
-        using var limit = Deadline(printer, context.RequestAborted);
+        using var limit = Deadline(context.RequestAborted);
         Sample? sample;
         try
         {
-            sample = await ReadAsync(printer, limit.Token);
+            sample = await ReadAsync(printer, limit);
         }
         catch (Exception ex) when (ex is TimeoutException || limit.IsCancellationRequested)
         {

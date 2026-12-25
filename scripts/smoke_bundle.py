@@ -552,7 +552,8 @@ def smoke_core(cli, home):
     assert json.loads(run("printer", "status")) == []
     assert json.loads(run("plugin", "list", "--output", "json")) == {"action": "list", "plugins": [], "error": None}
     assert json.loads(run("plugin", "search", code=1))["error"]["code"] == "source_required"
-    run("printer", "register", "bambu", code=1)
+    assert "faber plugin search" in run("printer", "register", "--help")
+    run("printer", "register", "absent", code=1)
     assert not (home / "plugins").exists()
 
 

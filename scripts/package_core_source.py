@@ -12,9 +12,11 @@ FILES = (
     "docs/plugin-install.md", "scripts/Faber.RuntimeNotices.targets",
     "scripts/publish_bundle.py", "scripts/rehearse_release.py", "scripts/smoke_bundle.py",
     "scripts/auditwheel-requirements.txt", "tests/plugins/third_party_smoke.py",
+    "src/Faber.Dashboard/index.html", "src/Faber.Dashboard/package.json", "src/Faber.Dashboard/package-lock.json",
+    "src/Faber.Dashboard/tsconfig.json", "src/Faber.Dashboard/vite.config.js",
     *native.CORE_NOTICES,
 )
-TREES = ("src/Faber.Cli", "src/Faber.Sdk", "tests/fixtures/StatusPlugin")
+TREES = ("src/Faber.Cli", "src/Shared", "src/Faber.Dashboard/src", "src/Faber.Sdk", "tests/fixtures/StatusPlugin")
 
 
 def package(output):
@@ -24,7 +26,7 @@ def package(output):
         source = root / tree
         inputs.extend(path for path in source.rglob("*") if path.is_file()
                       and not {"bin", "obj", ".git"}.intersection(path.relative_to(source).parts)
-                      and path.suffix in (".cs", ".csproj", ".md", ".json"))
+                      and path.suffix in (".cs", ".csproj", ".md", ".json", ".ts", ".css"))
     output.parent.mkdir(parents=True, exist_ok=True)
     with ZipFile(output, "x", compression=ZIP_DEFLATED) as archive:
         for path in sorted(inputs):
