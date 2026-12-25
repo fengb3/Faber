@@ -11,12 +11,12 @@
 
 [安装](#安装) · [连接第一台打印机](#连接第一台打印机) · [发送与控制任务](#单机打印任务) · [命令速查](#当前可用命令) · [路线图](ROADMAP.md)
 
-| 随包驱动 | 可以做什么 |
+| 驱动插件 | 可以做什么 |
 | --- | --- |
 | 拓竹 Bambu LAN | 在 X2D 上查看状态、AMS 和相机画面，调节温度与风扇，发送切片、启动打印、暂停、继续、跳件或终止任务。[实机验证范围](docs/versions/0.2.x-print-jobs.md#x2d-真机验收清单) |
 | Klipper / Moonraker | 只读查询打印状态、进度、温度和工具头信息，持续监看变化。 |
 
-**0.5.0 尚未发布。** [常驻服务和 Dashboard](#常驻服务)已在源码中实现。要试用，请按[本地构建与安装](#打包和安装)操作。下列公开预览包仍为 0.2.0-rc.1。
+**0.5.0 尚未发布。** 该版本的核心不带驱动。使用本地候选包时，请先[安装所需插件](#安装驱动插件)。[常驻服务和 Dashboard](#常驻服务)已在源码中实现。要试用，请按[本地构建与安装](#打包和安装)操作。下列公开预览包仍为 0.2.0-rc.1。
 
 ## 安装
 
@@ -67,6 +67,22 @@ python -m pip install faber-cli==0.2.0rc1
 从含有此目录的本地仓库安装到当前项目，可用 [Vercel Skills CLI](https://github.com/vercel-labs/skills) 运行 `npx skills add ./skills/faber --skill faber --project`。仅在 Skill 合入默认分支后，有仓库读取权限的用户才能使用 `npx skills add fengb3/Faber --skill faber`。
 
 安装 Skill 不会安装 Faber 或登记打印机。请先按上文任选一种方式安装 CLI。截图另需 Node.js 22+ 和 FFmpeg，详见[单帧截图](skills/faber/references/snapshot.md)。
+
+### 安装驱动插件
+
+0.2.0-rc.1 预览包已带两个驱动，可跳过此步。使用 0.5.0 源码或本地候选包时，从可信分发者取得 `catalog.json` 和对应平台的 ZIP，放在同一目录。也可[自行构建](docs/plugin-install.md#本地构建)。首次配置后只安装所需插件。
+
+```sh
+faber plugin source ./feed/catalog.json
+faber plugin search
+faber plugin install bambu
+# 使用 Klipper 时安装 Moonraker
+faber plugin install moonraker
+faber plugin list
+faber printer register --help
+```
+
+从旧版升级时先停服务、备份登记与凭据，把新核心解压到新目录，沿用原用户或原 `FABER_HOME`。兼容的手装驱动会显示为 `unmanaged`。迁移到托管安装前，请把同一驱动的旧文件整套移出搜索目录。没有预设在线源，普通命令不会下载插件。参见[可信 HTTPS 源、离线安装与迁移](docs/plugin-install.md)。
 
 ## 连接第一台打印机
 
@@ -210,7 +226,7 @@ faber printer inspect --printerName home --section fans
 
 **温度目标匹配不代表已经到温。** 用 `printer inspect --printerName home --section temperatures` 对照 `targetCelsius` 和 `celsius`。目标设为 0 表示关闭加热，喷嘴仍可能短暂升温。[X2D 高温实测](docs/versions/0.1.x-printer-routes.md#v015-thermal)中，两只喷嘴先后达到 150°C，舱温设为 60°C 后实际最高读到 37°C。
 
-`notSent`（驱动未发送）、`rejected`（打印机拒绝）和 `unknown`（执行结果未知）写标准错误，退出码为 1。可用 `source`、`command` 和 `fields` 核对来源、命令和原始回码。取消等待或驱动清理失败时也会向标准错误报告已知结果，退出码分别为 130 或 1。**结果未知或等待中断时，请先核对设备，避免重复执行。** 只读驱动（包括随包的 Moonraker）不下发控制指令。
+`notSent`（驱动未发送）、`rejected`（打印机拒绝）和 `unknown`（执行结果未知）写标准错误，退出码为 1。可用 `source`、`command` 和 `fields` 核对来源、命令和原始回码。取消等待或驱动清理失败时也会向标准错误报告已知结果，退出码分别为 130 或 1。**结果未知或等待中断时，请先核对设备，避免重复执行。** 只读驱动（包括 Moonraker）不下发控制指令。
 
 ### 相机
 
@@ -255,7 +271,7 @@ faber printer camera snapshot --printerName home --camera cameras/4 > lens4.h264
 | 查询结果 | 如何处理 |
 |---|---|
 | `complete` 且只有打印机根实体 | 已确认没有相机。默认发现会省略 `cameras`。 |
-| `unsupported` | 驱动未提供相机查询。随包的 Moonraker 驱动也未提供媒体操作。 |
+| `unsupported` | 驱动未提供相机查询。Moonraker 驱动也未提供媒体操作。 |
 | `partial` | 信息不足以确认完整清单。按已返回镜头的 `snapshot`、`live` 和 `reason` 判断可执行的操作。 |
 | 镜头可见但操作受限 | 根据 `reason` 检查当前源、设备实况开关、权限和驱动版本。 |
 
@@ -319,7 +335,7 @@ Dashboard 显示当前打印机的连接状态、任务名、阶段、进度、�
 
 **升级与回退**　升级前先停止旧服务，退出使用相同登记目录的 CLI 和监看进程。在本机安全备份原登记目录和凭据，勿上传备份。新版可沿用旧登记。跟踪打印时，除盘号和上一设备任务号外，还可能写入工程路径摘要 `projectKey` 和任务号缺测时间 `lastNumberGap`。旧 CLI 严格检查登记格式，可能提示“打印机登记文件格式无效或内容损坏”。即使版本号相同，不同验收构建也可能有此差异。
 
-服务、CLI 与驱动请使用同一套构建。试用时另设临时 `FABER_HOME`。回退前先停服务并退出新版 CLI，切回旧构建及升级前备份的配套登记和凭据。没有备份时，用独立空目录重新登记并授权。不要让旧版直接读写新版登记，也不要手工删字段或覆盖新版目录。
+服务应使用同一版 CLI。驱动可独立更新，须与宿主的平台及 SDK 契约兼容。试用时另设临时 `FABER_HOME`。回退前先停服务并退出新版 CLI，切回旧构建及升级前备份的配套登记和凭据。没有备份时，用独立空目录重新登记并授权。不要让旧版直接读写新版登记，也不要手工删字段或覆盖新版目录。
 
 **旧客户端迁移**　新版忽略并保留 `serve/clients.json` 及浏览器原有 `faber.accessToken`，不兑换、不读取、不发送。回退旧版本时这些授权可能重新生效。移除旧脚本中的 `serve pair/clients/revoke`、`POST /api/v1/pair`、Bearer 和 WebSocket `auth`，同时更新页面、SDK 和轮询脚本。旧服务没有网段声明时，用新版重启会退回本机。旧 `FABER_DASHBOARD_ORIGINS` 不会自动启用免配对跨域读取，核对后改用 [受信宿主配置](docs/dashboard-integration.md)。
 
@@ -327,6 +343,12 @@ Dashboard 显示当前打印机的连接状态、任务名、阶段、进度、�
 
 | 命令 | 用途 |
 |---|---|
+| `plugin source [路径或 HTTPS URL] [--sha256 <摘要>]` | 查看或保存默认插件源，可固定清单摘要 |
+| `plugin search [--driver <driver/via>] [--source <清单>]` | 列出当前平台可用插件 |
+| `plugin install <短名> [--version <版本>] [--source <清单>]` | 安装或指定版本回退 |
+| `plugin list` | 列出托管和手装插件 |
+| `plugin update <短名> [--source <清单>]` | 升级已托管插件 |
+| `plugin uninstall <短名>` | 卸载托管插件，保留登记与凭据 |
 | `printer register bambu --printerName home --host <地址> [--device-id <序列号>] [--prompt]` | 登记打印机，保存环境变量或隐藏输入提供的访问码 |
 | `printer register moonraker --printerName klipper --host <地址> [--prompt]` | 登记装有 Moonraker 的 Klipper 打印机，可选保存 API Key |
 | `printer auth set --printerName home` | 为已有登记保存或更新访问码或 API Key |
@@ -368,7 +390,7 @@ Dashboard 显示当前打印机的连接状态、任务名、阶段、进度、�
 
 ## 从源码运行
 
-使用 .NET 10 SDK 10.0.405 或更高的 10.0 补丁版本，以及本机的 [Native AOT 构建工具](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites)。直接构建 `src/Faber.Cli` 只构建核心。需要捆绑驱动布局的仓库测试可加 `-p:FaberBuildPlugins=true`。
+使用 .NET 10 SDK 10.0.405 或更高的 10.0 补丁版本，以及本机的 [Native AOT 构建工具](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites)。直接构建 `src/Faber.Cli` 只构建核心。`dotnet test tests/Faber.Tests` 默认只在测试目录放置原生驱动。
 
 从 0.4.0 起，构建 CLI 还要准备 Node.js 22.13+ 和 npm。首次构建或前端变化时，MSBuild 在 `src/Faber.Dashboard` 执行锁定依赖还原、TypeScript 检查和 Vite 构建，将页面嵌入 CLI。构建后可在仓库根运行 `npm --prefix src/Faber.Dashboard test` 检查共享订阅。浏览器回归命令见[版本计划](docs/versions/0.4.x-dashboard.md#v040)。
 
@@ -434,7 +456,7 @@ CLI、NuGet、GitHub 归档和 npm 使用 `0.2.0-rc.1`，Python 使用 `0.2.0rc1
 
 将同一次发布的原生库、`*.supercli.json` 和随附依赖一起解压到 `~/.faber/plugins/<插件 ID>/`（Windows 为 `%USERPROFILE%\.faber\plugins\<插件 ID>\`）。如果设置了 `FABER_HOME`，则使用 `$FABER_HOME/plugins/<插件 ID>/`。只安装信任的插件，原生库以当前用户的权限运行。插件须匹配 Faber 的 RID 和 SDK 服务契约。
 
-运行 `faber printer register --help` 可查看已安装插件提供的登记命令，运行 `faber --help` 可查看品牌命令。通用查询仍使用 `faber printer status --printerName <别名>`。更新或卸载时退出 Faber，替换或移除整个插件目录。插件缺失期间可以 `list`、`info`、`rename` 或 `remove` 原登记，装回兼容插件即可恢复查询。同一驱动 key 或命令不能在用户目录和随包目录中重复安装。
+运行 `faber printer register --help` 可查看已安装插件提供的登记命令，运行 `faber --help` 可查看品牌命令。通用查询仍使用 `faber printer status --printerName <别名>`。手装插件更新或卸载时退出 Faber，替换或移除整个手装目录。托管插件用 `plugin update` 和 `plugin uninstall`。插件缺失期间可以 `list`、`info`、`rename` 或 `remove` 原登记，装回兼容插件即可恢复查询。同一驱动 key 或命令不能在用户目录和随包目录中重复安装。
 
 升级到 0.1.2 前，将每个现用的第三方插件目录整体移出 `plugins/`。服务指纹随 SDK 更新，第三方插件需引用 Faber.Sdk 0.1.2，为对应 RID 重新编译、发布，再将新版原生库、清单和随附依赖整套装回。已有登记和凭据可继续使用。
 
@@ -458,7 +480,7 @@ Copyright (c) 2026 Bohan Feng。Faber 项目及其原创代码和文档仅采用
 
 各渠道候选包（含工具索引包和 `Faber.Sdk`）附带 `LICENSE`、[对应源码说明](SOURCE.md) 和历史 MIT 声明。从干净 Git 工作区运行打包脚本会将完整提交号和源码归档链接写入 `SOURCE.md`。分发时须提供匹配的完整对应源码。修改版支持网络远程交互时，参见许可第 13 节。
 
-原生程序旁的[第三方声明](THIRD-PARTY-NOTICES.md)和 `licenses/` 保留各组件的条款。SuperCli 0.2.2、SuperCli.PluginSdk 0.2.2 及其生成代码仍采用 MIT。对应源码获取方式见 [SOURCE.md](SOURCE.md)。拓竹机型数据和 CA 证书的单独分发依据仍待核实。
+[核心声明](CORE-NOTICES.md)、[完整源码的第三方声明](THIRD-PARTY-NOTICES.md)和 `licenses/` 保留各组件的条款。SuperCli 0.2.2、SuperCli.PluginSdk 0.2.2 及其生成代码仍采用 MIT。对应源码获取方式见 [SOURCE.md](SOURCE.md)。拓竹机型数据和 CA 证书的单独分发依据仍待核实。
 
 ## 后续版本
 
