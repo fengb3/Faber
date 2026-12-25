@@ -165,6 +165,117 @@ public sealed class BambuSliceTests
         Assert.Equal([new SliceFilament(2, "PLA", "#00000000"), new(1, "PETG", "00ae42ff")], slice.Filaments);
     }
 
+    private const string SupportFilaments = """
+        <filament id="2" type="PLA-S" tray_info_idx="GFS05" color="#ABCDEF40"/>
+        <filament id="4" type="PLA" tray_info_idx="TEST4" color="#123456" used_for_support="true"/>
+        """;
+    private const string SupportGcode = """
+        ; HEADER_BLOCK_START
+        ; filament: 4,2
+        ; HEADER_BLOCK_END
+        ; CONFIG_BLOCK_START
+        ; printer_model = X2D
+        ; filament_type = ABS;PLA;ABS;PLA
+        ; filament_colour = #445566;#abcdef40;#445566;#123456
+        ; filament_is_support = 0,1,0,0
+        ; filament_ids = TEST1;GFS05;TEST3;TEST4
+        ; CONFIG_BLOCK_END
+        G1 X1 E1
+        """;
+
+    [Theory]
+    [InlineData("N6")]
+    [InlineData("")]
+    public void DedicatedSupportUsesFilamentIdAcrossSparseReorderedLists(string model)
+    {
+        using var file = CliPackage(model, X2DProject, SupportGcode, SupportFilaments);
+        var slice = BambuSlice.ReadPackage(file, 2);
+        Assert.Equal([new SliceFilament(2, "PLA-S", "#ABCDEF40"), new(4, "PLA", "#123456")], slice.Filaments);
+    }
+
+    [Theory]
+    [InlineData("; filament_is_support = 0,1,0,0", "")]
+    [InlineData("; filament_is_support = 0,1,0,0", "; used_for_support = 0,1,0,0")]
+    [InlineData("0,1,0,0", "0,1,0,0\n; filament_is_support = 0,1,0,0")]
+    [InlineData("0,1,0,0", "0,1,0,0\n; filament_is_support = 0,0,0,0")]
+    [InlineData("0,1,0,0", "0,1,0,0\n;filament_is_support=0,0,0,0")]
+    [InlineData("0,1,0,0", "0,1,0,0\n; filament_is_support =")]
+    [InlineData("0,1,0,0", "0,0,0,0")]
+    [InlineData("0,1,0,0", "0,0,0,1")]
+    [InlineData("0,1,0,0", "0,1,0,1")]
+    [InlineData("0,1,0,0", "0,1;0,0")]
+    [InlineData("0,1,0,0", "0,1")]
+    [InlineData("0,1,0,0", "0,1,0,0,0")]
+    [InlineData("0,1,0,0", "0,true,0,0")]
+    [InlineData("0,1,0,0", "0,01,0,0")]
+    [InlineData("0,1,0,0", "0,1,,0")]
+    [InlineData("0,1,0,0", "0,1,2,0")]
+    [InlineData("; filament_ids = TEST1;GFS05;TEST3;TEST4", "")]
+    [InlineData("GFS05", "OTHER")]
+    [InlineData("GFS05", "")]
+    [InlineData("TEST1;GFS05", "GFS05;TEST1")]
+    [InlineData("GFS05;TEST3;TEST4", "GFS05")]
+    [InlineData("TEST4", "TEST4\n; filament_ids = TEST1;GFS05;TEST3;TEST4")]
+    [InlineData("TEST4", "OTHER")]
+    [InlineData("TEST4", "TEST4\n; filament_ids=TEST1;OTHER;TEST3;TEST4")]
+    [InlineData("filament: 4,2", "filament: 4,2\n; filament: 2")]
+    [InlineData("filament: 4,2", "filament: 4,1")]
+    [InlineData("filament: 4,2", "filament: 2,2")]
+    [InlineData("ABS;PLA;", "ABS;PETG;")]
+    [InlineData("#123456", "#123456;#789ABC")]
+    [InlineData("#abcdef40", "#abcdef")]
+    [InlineData("#abcdef40", "#abcdef41")]
+    [InlineData("#abcdef40", "#12345640")]
+    [InlineData("X2D", "X1C")]
+    public void DedicatedSupportRejectsUnverifiedGcode(string original, string replacement)
+    {
+        var code = SupportGcode.Replace(original, replacement, StringComparison.Ordinal);
+        using var file = CliPackage("N6", null, code, SupportFilaments);
+        Assert.Throws<InvalidOperationException>(() => BambuSlice.ReadPackage(file, 2));
+    }
+
+    [Theory]
+    [InlineData("tray_info_idx=\"GFS05\"", "")]
+    [InlineData("GFS05", "OTHER")]
+    [InlineData("id=\"2\"", "id=\"4\"")]
+    [InlineData("id=\"2\"", "")]
+    [InlineData("PLA-S", "PETG")]
+    public void DedicatedSupportRejectsUnverifiedManifest(string original, string replacement)
+    {
+        using var file = CliPackage("N6", null, SupportGcode, SupportFilaments.Replace(original, replacement, StringComparison.Ordinal));
+        Assert.Throws<InvalidOperationException>(() => BambuSlice.ReadPackage(file, 2));
+    }
+
+    [Fact]
+    public void MatchingUnrecognizedModelsDoNotAuthorizeTheAlias()
+    {
+        var code = SupportGcode.Replace("GFS05", "TEST2", StringComparison.Ordinal);
+        var manifest = SupportFilaments.Replace("GFS05", "TEST2", StringComparison.Ordinal);
+        using var file = CliPackage("N6", null, code, manifest);
+        Assert.Throws<InvalidOperationException>(() => BambuSlice.ReadPackage(file, 2));
+    }
+
+    [Fact]
+    public void SupportUsageAloneDoesNotChangeOrdinaryPla()
+    {
+        var code = X2DGcode.Replace("PETG", "PLA", StringComparison.Ordinal);
+        const string filament = """<filament id="1" type="PLA" color="#00AE42" used_for_support="true"/>""";
+        using var ordinary = CliPackage("N6", null, code, filament);
+        var slice = BambuSlice.ReadPackage(ordinary, 2);
+        Assert.Equal("PLA", Assert.Single(slice.Filaments).Material);
+        var slots = new Dictionary<string, FilamentSlot>(StringComparer.Ordinal) { ["ams-0/slot-0"] = new(true, "PLA-S", "00AE42FF") };
+        Assert.Throws<InvalidOperationException>(() => slice.Map([new("1", "ams-0/slot-0")], slots, true));
+        using var dedicated = CliPackage("N6", null, code, filament.Replace("PLA", "PLA-S", StringComparison.Ordinal));
+        Assert.Throws<InvalidOperationException>(() => BambuSlice.ReadPackage(dedicated, 2));
+    }
+
+    [Fact]
+    public void BareGcodeCannotEstablishTheManifestSupportAlias()
+    {
+        using var code = new MemoryStream(Encoding.UTF8.GetBytes(SupportGcode));
+        Assert.All(BambuSlice.ReadGcode(code).Filaments, filament => Assert.Equal("PLA", filament.Material));
+    }
+
     private static MemoryStream CliPackage(string modelId, string? project, string secondGcode,
         string filaments = """<filament id="1" type="PETG" color="#00AE42"/>""")
     {
