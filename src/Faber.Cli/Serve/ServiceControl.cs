@@ -1,12 +1,18 @@
 using System.IO.Pipes;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Faber.Credentials;
 using Faber.Registry;
 
 namespace Faber.Serve;
 
-internal sealed record ServiceInfo(bool Running, string? Host = null, int? Port = null, int? Pid = null);
-internal sealed record ControlMessage(string Command, string? Argument = null);
+internal sealed record ServiceInfo(bool Running, string? Host = null, int? Port = null, int? Pid = null, string? ShareLan = null);
+internal sealed record ControlMessage(string Command);
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, AllowDuplicateProperties = false)]
+[JsonSerializable(typeof(ServiceInfo))]
+[JsonSerializable(typeof(ControlMessage))]
+internal sealed partial class ServiceJson : JsonSerializerContext;
 
 internal sealed class ServiceControl
 {
@@ -92,7 +98,7 @@ internal sealed class ServiceControl
         await writer.WriteLineAsync(request.AsMemory(), deadline.Token);
         string? response = await reader.ReadLineAsync(deadline.Token);
         await writer.WriteLineAsync("ok".AsMemory(), deadline.Token);
-        if (string.IsNullOrEmpty(response)) throw new InvalidOperationException("本机管理命令失败，请检查客户端名称、授权 ID 和文件权限。");
+        if (string.IsNullOrEmpty(response)) throw new InvalidOperationException("本机管理命令失败，请检查服务版本和文件权限。");
         if (message.Command is "stop" or "restart")
         {
             while (!Idle() && !Replaced(id))
@@ -115,7 +121,7 @@ internal sealed class ServiceControl
         }
     }
 
-    internal async Task ListenAsync(Guid id, ServiceInfo info, ClientGrants grants, CancellationToken token)
+    internal async Task ListenAsync(Guid id, ServiceInfo info, CancellationToken token)
     {
         using var pipe = new NamedPipeServerStream($"faber-{id:N}", PipeDirection.InOut, 1,
             PipeTransmissionMode.Byte, Options);
@@ -127,7 +133,7 @@ internal sealed class ServiceControl
                 await pipe.WaitForConnectionAsync(token);
                 try
                 {
-                    if (await HandleAsync(pipe, info, grants, token)) return;
+                    if (await HandleAsync(pipe, info, token)) return;
                 }
                 catch (Exception ex) when (ex is IOException or JsonException or ArgumentException
                     or UnauthorizedAccessException or OperationCanceledException)
@@ -146,8 +152,7 @@ internal sealed class ServiceControl
         }
     }
 
-    private static async Task<bool> HandleAsync(NamedPipeServerStream pipe, ServiceInfo info, ClientGrants grants,
-        CancellationToken token)
+    private static async Task<bool> HandleAsync(NamedPipeServerStream pipe, ServiceInfo info, CancellationToken token)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
         limit.CancelAfter(TimeSpan.FromSeconds(5));
@@ -159,9 +164,6 @@ internal sealed class ServiceControl
         {
             "status" or "restart" => JsonSerializer.Serialize(info, ServiceJson.Default.ServiceInfo),
             "stop" => Stopped,
-            "pair" => JsonSerializer.Serialize(grants.Issue(request.Argument ?? ""), ServiceJson.Default.Pairing),
-            "clients" => JsonSerializer.Serialize(grants.Clients(), ServiceJson.Default.ClientInfoArray),
-            "revoke" when Guid.TryParse(request.Argument, out var id) && grants.Revoke(id) => "{\"revoked\":true}",
             _ => ""
         };
         await writer.WriteLineAsync(response.AsMemory(), limit.Token);

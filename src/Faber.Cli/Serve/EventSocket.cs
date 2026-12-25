@@ -4,7 +4,7 @@ using Microsoft.AspNetCore.Http;
 
 namespace Faber.Serve;
 
-internal sealed class EventSocket(StateHub hub, ClientGrants grants)
+internal sealed class EventSocket(StateHub hub)
 {
     private readonly Subscriber client = new();
     private const int MessageLimit = 16 * 1024;
@@ -15,19 +15,9 @@ internal sealed class EventSocket(StateHub hub, ClientGrants grants)
     {
         using var socket = await context.WebSockets.AcceptWebSocketAsync();
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stopping, context.RequestAborted);
-        Action abort = context.Abort;
-        var auth = await AuthenticateAsync(socket, lifetime.Token);
-        if (auth is not { Op: "auth", RequestId.Length: > 0 and <= 128, AccessToken: { } token,
-            Topics: null, PrinterIds: null, SubId: null }
-            || grants.Authorize(token, abort) is not Guid id)
-        {
-            if (socket.State == WebSocketState.Open)
-                await socket.CloseOutputAsync(WebSocketCloseStatus.PolicyViolation, "认证失败", lifetime.Token);
-            return;
-        }
         try
         {
-            client.Offer(new("ready", auth.RequestId, ClientId: id));
+            client.Offer(new("ready"));
             var writer = WriteAsync(socket, lifetime.Token);
             var reader = ReadAsync(socket, lifetime.Token);
             await Task.WhenAny(reader, writer, client.Overflow.Task);
@@ -39,32 +29,6 @@ internal sealed class EventSocket(StateHub hub, ClientGrants grants)
         finally
         {
             hub.Disconnect(client);
-            grants.Release(id, abort);
-        }
-    }
-
-    private async Task<Command?> AuthenticateAsync(WebSocket socket, CancellationToken token)
-    {
-        // Cancelling ReceiveAsync aborts the transport before a policy close can be sent.
-        var pending = ReceiveAsync(socket, token);
-        try
-        {
-            return await pending.WaitAsync(TimeSpan.FromSeconds(5), token);
-        }
-        catch (TimeoutException)
-        {
-            try
-            {
-                await socket.CloseOutputAsync(WebSocketCloseStatus.PolicyViolation, "认证超时", token);
-                // An immediate abort can reset TCP before the client receives 1008.
-                await Task.WhenAny(pending, Task.Delay(TimeSpan.FromSeconds(1), token));
-            }
-            finally
-            {
-                if (!pending.IsCompleted) socket.Abort();
-                await ((Task)pending).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-            }
-            return null;
         }
     }
 

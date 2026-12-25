@@ -30,7 +30,7 @@ let statusSub;
 let progress;
 let phase;
 let color;
-let revoked;
+let deniedAccess;
 let cameraDenied;
 let snapshotFails;
 let snapshotDelay;
@@ -57,6 +57,7 @@ function part(response, frame, kind, cut = false) {
 
 const server = createServer((request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1');
+    if (url.hostname !== 'faber.test') return response.writeHead(404).end();
     const asset = assets[url.pathname];
     if (asset) {
         assert.ok(!request.headers.authorization);
@@ -82,9 +83,9 @@ const server = createServer((request, response) => {
         assert.ok(!request.headers.authorization);
         return response.writeHead(200, { 'Content-Type': 'image/png' }).end(Buffer.from('89504e470d0a1a0a', 'hex'));
     }
-    assert.equal(request.headers.authorization, 'Bearer ' + token);
+    assert.ok(!request.headers.authorization);
     response.setHeader('Cache-Control', 'no-store');
-    if (revoked) return response.writeHead(401).end();
+    if (deniedAccess) return response.writeHead(401).end();
     if (url.pathname === '/api/v1/printers') return json(response, { items: registry });
     if (url.pathname === '/api/v1/topics') return json(response, { items: topics.map(topic => ({ topic })) });
     const [, , , , printer, , lens, operation] = url.pathname.split('/');
@@ -181,6 +182,65 @@ async function picture(page) {
     });
 }
 
+async function exerciseUnsupportedStill(browser, origin) {
+    const page = await browser.newPage({ viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true });
+    page.setDefaultTimeout(10000);
+    await page.addInitScript(id => {
+        localStorage.setItem('faber.lastPage', id);
+        localStorage.setItem('faber.cameraPolicy', 'refresh');
+        const create = URL.createObjectURL.bind(URL);
+        const supports = MediaSource.isTypeSupported.bind(MediaSource);
+        window.rejectBlob = window.rejectCodec = true;
+        URL.createObjectURL = file => create(window.rejectBlob && file instanceof Blob && file.type === 'video/mp4'
+            ? new Blob(['bad']) : file);
+        MediaSource.isTypeSupported = type => !window.rejectCodec && supports(type);
+    }, ids[0]);
+    await page.routeWebSocket('**/api/v1/events', socket => {
+        socket.send(JSON.stringify({ type: 'ready' }));
+        socket.onMessage(message => {
+            const { op, subId } = JSON.parse(message);
+            if (op === 'subscribe') socket.send(JSON.stringify({
+                type: 'snapshot', subId, printerId: ids[0], data: statusData(ids[0]),
+            }));
+        });
+    });
+    calls.length = 0;
+    color = 0;
+    const failure = page.getByText('截图解码失败，请重试', { exact: true });
+    const play = page.getByRole('button', { name: '播放实况' });
+    await page.goto(origin);
+    await failure.waitFor();
+    assert.equal(await picture(page), 'empty');
+    assert.equal(await play.isVisible(), true);
+
+    // A manual retry can now use MediaSource even though the Blob still fails.
+    await page.evaluate(() => { window.rejectCodec = false; });
+    await page.getByRole('button', { name: '刷新截图' }).click();
+    await eventually(() => picture(page), 'red');
+    assert.equal(await failure.count(), 0);
+    await play.click();
+    await page.getByText('实况', { exact: true }).waitFor();
+
+    await page.evaluate(() => { window.rejectCodec = true; });
+    await page.getByRole('button', { name: '返回截图' }).click();
+    await failure.waitFor();
+    assert.equal(await picture(page), 'empty');
+    await eventually(() => active.size, 0);
+    color = 1;
+    await page.evaluate(() => { window.rejectBlob = false; });
+    await eventually(() => picture(page), 'blue', 18000);
+    assert.equal(await failure.count(), 0);
+    assert.deepEqual(calls.map(call => call.operation), ['snapshot', 'snapshot', 'live', 'snapshot', 'snapshot']);
+
+    // Unsupported live playback must still fall back to an independently decodable still.
+    await play.click();
+    await page.getByText('此浏览器无法播放该实况，可查看可用截图').waitFor();
+    await page.getByText('截图', { exact: true }).waitFor();
+    await eventually(() => picture(page), 'blue');
+    await page.close();
+    await eventually(() => active.size, 0);
+}
+
 async function exercise(browser, origin, mobile) {
     const page = await browser.newPage({
         viewport: mobile ? { width: 375, height: 812 } : { width: 1280, height: 800 },
@@ -197,7 +257,6 @@ async function exercise(browser, origin, mobile) {
         return route.abort();
     });
     await page.addInitScript(({ token, mobile }) => {
-        localStorage.setItem('faber.accessToken', token);
         localStorage.setItem('faber.lastPage', '10000000-0000-0000-0000-000000000001');
         let visibility = document.visibilityState;
         Object.defineProperty(document, 'visibilityState', { get: () => visibility });
@@ -206,6 +265,14 @@ async function exercise(browser, origin, mobile) {
             document.dispatchEvent(new Event('visibilitychange'));
         };
         if (mobile) {
+            // Simulate a mobile demuxer rejecting the first still on a fresh page.
+            const original = URL.createObjectURL.bind(URL);
+            URL.createObjectURL = object => {
+                if (!(object instanceof Blob) || object.type !== 'video/mp4') return original(object);
+                URL.createObjectURL = original;
+                window.firstStillRejected = true;
+                return original(new Blob(['bad']));
+            };
             Object.defineProperty(navigator, 'wakeLock', { value: undefined });
             Object.defineProperty(Element.prototype, 'requestFullscreen', { value: undefined });
         } else {
@@ -229,12 +296,10 @@ async function exercise(browser, origin, mobile) {
         statusSocket = socket;
         closed = false;
         socket.onClose(() => { closed = true; });
+        socket.send(JSON.stringify({ type: 'ready' }));
         socket.onMessage(message => {
             const command = JSON.parse(message);
-            if (command.op === 'auth') {
-                assert.equal(command.accessToken, token);
-                socket.send(JSON.stringify({ type: 'ready', requestId: 'auth' }));
-            } else if (command.op === 'subscribe') {
+            if (command.op === 'subscribe') {
                 assert.deepEqual(command.topics, topics);
                 statusSub = command.subId;
                 subscriptions++;
@@ -248,7 +313,7 @@ async function exercise(browser, origin, mobile) {
     progress = 32;
     phase = 'running';
     color = 0;
-    snapshotFails = cameraDenied = refusedLive = invalidUrl = revoked = false;
+    snapshotFails = cameraDenied = refusedLive = invalidUrl = deniedAccess = false;
     snapshotDelay = 0;
     await page.goto(origin);
     assert.equal(await page.evaluate(() => isSecureContext), false);
@@ -257,6 +322,7 @@ async function exercise(browser, origin, mobile) {
     });
     await eventually(() => picture(page), 'red');
     assert.deepEqual(calls.map(call => call.operation), ['snapshot']);
+    if (mobile) assert.equal(await page.evaluate(() => window.firstStillRejected), true);
     assert.equal(subscriptions, 1);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     assert.ok(!(await page.content()).includes(token));
@@ -279,6 +345,42 @@ async function exercise(browser, origin, mobile) {
     await page.getByRole('button', { name: '播放实况' }).click();
     await page.getByText('实况', { exact: true }).waitFor();
     await eventually(() => picture(page), 'red');
+    // The live decoder works on some phones where a video Blob is rejected.
+    await page.evaluate(() => {
+        const original = URL.createObjectURL.bind(URL);
+        window.restoreBlob = () => { URL.createObjectURL = original; };
+        URL.createObjectURL = object => original(object instanceof Blob ? new Blob(['bad']) : object);
+    });
+    for (const next of [1, 0]) {
+        const count = calls.length;
+        color = next;
+        snapshotDelay = 300;
+        await page.getByRole('button', { name: '返回截图' }).click();
+        await page.getByText('正在获取截图…').waitFor();
+        assert.equal(await picture(page), 'empty');
+        await eventually(() => active.size, 0);
+        await page.getByText('截图', { exact: true }).waitFor();
+        await eventually(() => picture(page), next ? 'blue' : 'red');
+        assert.deepEqual(calls.slice(count).map(call => call.operation), ['snapshot']);
+        await page.getByRole('button', { name: '播放实况' }).click();
+        await page.getByText('实况', { exact: true }).waitFor();
+    }
+    await page.evaluate(() => window.restoreBlob());
+    snapshotFails = true;
+    await page.getByRole('button', { name: '返回截图' }).click();
+    await page.getByText('截图获取失败').waitFor();
+    assert.equal(await picture(page), 'empty');
+    snapshotFails = false;
+    await page.getByRole('button', { name: '刷新截图' }).click();
+    await page.getByText('截图', { exact: true }).waitFor();
+    await eventually(() => picture(page), 'red');
+    assert.equal(await page.getByText('截图获取失败').count(), 0);
+    await page.getByRole('button', { name: '刷新截图' }).click();
+    await eventually(() => pendingSnapshots.size, 1);
+    await page.getByRole('button', { name: '播放实况' }).click();
+    await page.getByText('实况', { exact: true }).waitFor();
+    await eventually(() => pendingSnapshots.size, 0);
+    snapshotDelay = 0;
     const player = await page.locator('video').elementHandle();
     const beforeThemes = calls.length;
     const timeBeforeThemes = await player.evaluate(video => video.currentTime);
@@ -353,7 +455,22 @@ async function exercise(browser, origin, mobile) {
     sample(ids[0], 'update', { alert: statusData(ids[0], 321).alert });
     await eventually(() => list.locator('li').count(), 1);
     sample(ids[0], 'update', { alert: statusData(ids[0], null).alert });
-    await page.getByText('无当前告警').waitFor({ state: 'attached' });
+    await list.locator('.alert-panel').waitFor({ state: 'detached' });
+    const missing = { source: 'mc_print_error_code', coverage: 'partial', active: [] };
+    const held = statusData(ids[0], 321).alert.sources[0];
+    held.active[0].confirmed = false;
+    sample(ids[0], 'update', { alert: { sources: [missing, held] } });
+    await page.locator('faber-readings').getByText('告警状态待核实').waitFor({ state: 'attached' });
+    assert.equal(await list.isVisible(), false);
+    assert.equal(await page.locator('.camera-overlay').getByText(/告警/).count(), 0);
+    const real = statusData(ids[0], 987654).alert.sources[0];
+    real.active[0].attr = 0;
+    sample(ids[0], 'update', { alert: { sources: [missing, held, real] } });
+    await page.getByText('告警 hms · 987654 · attr 0', { exact: true }).waitFor();
+    assert.equal(await list.locator('li').count(), 1);
+    await list.getByText('hms · 987654 · attr 0').waitFor({ state: 'attached' });
+    sample(ids[0], 'update', { alert: statusData(ids[0], null).alert });
+    await list.locator('.alert-panel').waitFor({ state: 'detached' });
     await eventually(() => page.title(), '回放甲 · Faber');
     assert.notEqual(await page.locator('link[rel=icon]').getAttribute('href'), warningIcon);
     assert.equal(await page.getByText('告警 hms · 321', { exact: true }).count(), 0);
@@ -465,7 +582,7 @@ async function exercise(browser, origin, mobile) {
     snapshotFails = true;
     await page.getByRole('button', { name: '刷新截图' }).click();
     await page.getByText('截图获取失败').waitFor();
-    await page.getByText('历史画面', { exact: false }).waitFor();
+    assert.equal(await picture(page), 'empty');
     snapshotFails = false;
     await page.getByLabel('加载策略').selectOption('refresh');
     await page.getByText('截图', { exact: true }).waitFor();
@@ -486,16 +603,16 @@ async function exercise(browser, origin, mobile) {
     await page.getByLabel('加载策略').selectOption('live');
     await page.getByText('实况', { exact: true }).waitFor();
     if (mobile) {
-        // A revoked grant also closes the real server's authenticated socket.
+        // Deny the next HTTP request when the socket reconnects.
         await visibility('hidden');
         await eventually(() => active.size, 0);
-        revoked = true;
+        deniedAccess = true;
         statusSocket.close();
     } else {
         cameraDenied = true;
         [...active][0].drop();
     }
-    await page.getByText('授权已失效', { exact: false }).waitFor();
+    await page.getByText('无法访问服务', { exact: false }).waitFor();
     const beforeVisible = calls.length;
     if (mobile) await visibility('visible');
     await eventually(() => active.size, 0);
@@ -510,7 +627,7 @@ async function exercise(browser, origin, mobile) {
 
 async function exerciseOverview(browser, origin) {
     calls.length = 0;
-    revoked = cameraDenied = snapshotFails = invalidUrl = false;
+    deniedAccess = cameraDenied = snapshotFails = invalidUrl = false;
     snapshotDelay = 0;
     phase = 'running';
     progress = 32;
@@ -525,7 +642,7 @@ async function exerciseOverview(browser, origin) {
         const context = await browser.newContext({
             viewport: { width, height }, hasTouch: width < 400, isMobile: width < 400,
             storageState: { cookies: [], origins: [{ origin, localStorage: [
-                { name: 'faber.accessToken', value: token }, { name: 'faber.cameraPolicy', value: 'live' },
+                { name: 'faber.cameraPolicy', value: 'live' },
             ] }] },
         });
         const page = await context.newPage();
@@ -542,9 +659,9 @@ async function exerciseOverview(browser, origin) {
             return route.continue();
         });
         await page.routeWebSocket('**/api/v1/events', socket => {
+            socket.send(JSON.stringify({ type: 'ready' }));
             socket.onMessage(message => {
                 const { op, subId, printerIds, requestId } = JSON.parse(message);
-                if (op === 'auth') socket.send(JSON.stringify({ type: 'ready', requestId }));
                 if (op !== 'subscribe') return;
                 const send = (printerId, data, type = 'update') =>
                     socket.send(JSON.stringify({ type, printerId, subId, data }));
@@ -651,7 +768,7 @@ async function exerciseOverview(browser, origin) {
     assert.equal(await phone.page.title(), '⚠ 2 条告警 · 多机概览 · Faber');
 
     await desktop.page.getByRole('button', { name: '查看 回放甲改名' }).click();
-    await desktop.page.getByText('无当前告警').waitFor();
+    await desktop.page.locator('faber-readings').getByText('无当前告警').waitFor({ state: 'attached' });
     assert.equal(await desktop.page.evaluate(() => localStorage.getItem('faber.lastPage')), newId);
     assert.equal(await desktop.page.locator('faber-alerts li').count(), 0);
     await desktop.page.getByLabel('打印机').selectOption(ids[1]);
@@ -659,7 +776,7 @@ async function exerciseOverview(browser, origin) {
 
     phone.denied = true;
     await phone.filters.at(-1).socket.close();
-    await phone.page.getByText('授权已失效', { exact: false }).waitFor();
+    await phone.page.getByText('无法访问服务', { exact: false }).waitFor();
     assert.equal(await phone.page.locator('faber-overview-card').count(), 0);
     assert.equal(await phone.page.evaluate(() => localStorage.getItem('faber.accessToken')), null);
     desktop.filters.at(-1).send(ids[1], { alert: statusData(ids[1], 812).alert });
@@ -673,9 +790,11 @@ await once(server, 'listening');
 const origin = 'http://faber.test:' + server.address().port;
 const browser = await chromium.launch({
     channel: process.env.FABER_BROWSER_CHANNEL,
-    args: ['--host-resolver-rules=MAP faber.test 127.0.0.1', '--no-proxy-server'],
+    // Keep the insecure test origin while routing every request directly to the loopback fixture.
+    proxy: { server: 'http://127.0.0.1:' + server.address().port },
 });
 try {
+    await exerciseUnsupportedStill(browser, origin);
     await exercise(browser, origin, false);
     await exercise(browser, origin, true);
     await exerciseOverview(browser, origin);

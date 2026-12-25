@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { CameraMp4 } from '../src/camera-mp4.ts';
+import { CameraMp4, snapshotMovie } from '../src/camera-mp4.ts';
 import { liveFrames, snapshotFrame } from '../src/camera-stream.ts';
 
 const observedAt = '2026-12-22T08:00:00.0000000+08:00';
@@ -68,4 +68,18 @@ test('MP4 framing keeps SPS and slice data from nonzero byte offsets', () => {
     assert.equal(fragment.readUInt32BE(payload), 2);
     assert.deepEqual([...fragment.subarray(payload + 4, payload + 6)], [9, 16]);
     assert.equal(fragment[payload + 10], 0x67);
+});
+
+test('single-frame MP4 has a complete seek table and out-of-band parameter sets', () => {
+    const data = readFileSync(new URL('./fixtures/red.h264', import.meta.url));
+    const frame = { data: data.subarray(0, data.indexOf(Buffer.from([0, 0, 0, 1, 9]), 4)), key: true, observedAt };
+    const movie = Buffer.from(snapshotMovie(frame));
+    assert.equal(movie.includes('moof'), false);
+    assert.equal(movie.includes('mvex'), false);
+    assert.equal(movie.includes('avc1'), true);
+    const payload = movie.indexOf('mdat') + 4;
+    assert.equal(movie.readUInt32BE(movie.indexOf('stco') + 12), payload);
+    assert.equal(movie.readUInt32BE(movie.indexOf('stsz') + 8), movie.length - payload);
+    assert.equal(movie.readUInt32BE(movie.indexOf('stts') + 12), 1);
+    assert.throws(() => snapshotMovie({ ...frame, key: false }));
 });

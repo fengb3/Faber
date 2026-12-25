@@ -112,7 +112,7 @@ faber-dashboard { width: min(100%, 932px); min-width: 0 }
     padding: 34px 0;
 }
 .printer { width: 80%; max-width: 332px }
-form, article { min-width: 0; padding: clamp(28px, 5vw, 56px); align-self: center }
+article { min-width: 0; padding: clamp(28px, 5vw, 56px); align-self: center }
 h1 { font-size: clamp(1.6rem, 4vw, 2rem); margin: 0; line-height: 1.35; overflow-wrap: anywhere }
 p { margin: 12px 0 18px; color: var(--muted); font-size: .95rem }
 code {
@@ -135,10 +135,11 @@ button { border: 0; background: var(--accent); color: var(--faber-on-accent); fo
 button span { margin-left: 8px }
 button:hover:not(:disabled) { background: var(--faber-accent-hover) }
 button:disabled { opacity: .65; cursor: wait }
-form small, footer { margin-top: 16px; color: var(--muted); font-size: .81rem }
+footer { margin-top: 16px; color: var(--muted); font-size: .81rem }
 footer { padding-bottom: 20px }
 a { color: inherit; margin-left: .5rem; text-underline-offset: 3px }
 .alert-panel, .overview-card { background:var(--faber-surface); border:1px solid var(--line); border-radius:16px; padding:var(--faber-space) }
+faber-alerts:not(:has(.alert-panel)) { display:none }
 .alert-panel { margin-bottom:1rem }
 .alert-panel[data-warning] { background:var(--warning-surface); border-color:var(--warning-line); color:var(--warning-text) }
 .alert-panel h2, .overview-card h2 { font-size:1.15rem; margin:0; overflow-wrap:anywhere }
@@ -199,7 +200,7 @@ faber-overview-card { display:grid; min-width:0 }
     .panel .canvas { padding: 12px 0 }
     .printer { width: min(45%, 188px) }
     faber-progress { max-width: 212px }
-    form, article { padding: 24px 6% }
+    article { padding: 24px 6% }
     code { font-size: .8rem }
 }
 @media (max-width: 24rem) {

@@ -1,4 +1,4 @@
-import { CameraMp4 } from './camera-mp4';
+import { CameraMp4, snapshotMovie } from './camera-mp4';
 import type { CameraFrame } from './camera-stream';
 
 const Media = globalThis.MediaSource ?? (globalThis as typeof globalThis & {
@@ -39,21 +39,68 @@ function detach(video: HTMLVideoElement, url: string) {
     URL.revokeObjectURL(url);
 }
 
-export async function showSnapshot(frame: CameraFrame, canvas: HTMLCanvasElement, signal: AbortSignal) {
-    const file = new CameraMp4(frame);
+function stillVideo() {
     const video = document.createElement('video');
     video.muted = true;
     video.playsInline = true;
+    video.disableRemotePlayback = true;
     video.preload = 'auto';
-    const url = URL.createObjectURL(new Blob([file.init, file.fragment(frame, 1000)], { type: 'video/mp4' }));
+    return video;
+}
+
+async function draw(video: HTMLVideoElement, canvas: HTMLCanvasElement, signal: AbortSignal) {
+    // Mobile browsers may defer loading a detached video until playback is requested.
+    const loaded = video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA ? waitFor(video, 'loadeddata', signal) : undefined;
+    void video.play().catch(() => {}); // Autoplay policy can still allow preload.
+    if (loaded) await loaded;
+    signal.throwIfAborted();
+    if (!copyPicture(video, canvas)) throw new Error('截图无法解码');
+}
+
+async function drawBlob(frame: CameraFrame, canvas: HTMLCanvasElement, signal: AbortSignal) {
+    const video = stillVideo();
+    const url = URL.createObjectURL(new Blob([snapshotMovie(frame)], { type: 'video/mp4' }));
     try {
-        const loaded = waitFor(video, 'loadeddata', signal);
         video.src = url;
-        await loaded;
-        signal.throwIfAborted();
-        if (!copyPicture(video, canvas)) throw new Error('截图无法解码');
+        await draw(video, canvas, signal);
     } finally {
         detach(video, url);
+    }
+}
+
+async function drawStream(frame: CameraFrame, canvas: HTMLCanvasElement, signal: AbortSignal) {
+    const movie = new CameraMp4(frame);
+    if (!Media?.isTypeSupported(movie.type)) throw new Error('截图无法解码');
+    const video = stillVideo();
+    const source = new Media();
+    const url = URL.createObjectURL(source);
+    try {
+        const opened = waitFor(source, 'sourceopen', signal);
+        video.src = url;
+        await opened;
+        signal.throwIfAborted();
+        const buffer = source.addSourceBuffer(movie.type);
+        for (const bytes of [movie.init, movie.fragment(frame, 1000)]) {
+            buffer.appendBuffer(bytes);
+            await waitFor(buffer, 'updateend', signal);
+        }
+        source.endOfStream();
+        await draw(video, canvas, signal);
+    } finally {
+        detach(video, url);
+    }
+}
+
+export async function showSnapshot(frame: CameraFrame, canvas: HTMLCanvasElement, signal: AbortSignal) {
+    signal.throwIfAborted();
+    try {
+        const deadline = Media ? AbortSignal.any([signal, AbortSignal.timeout(3000)]) : signal;
+        await drawBlob(frame, canvas, deadline);
+    } catch (error) {
+        signal.throwIfAborted();
+        if (!Media) throw error;
+        // Retry the same bytes using the live decoder. Never start a live HTTP stream for a still.
+        await drawStream(frame, canvas, signal);
     }
 }
 

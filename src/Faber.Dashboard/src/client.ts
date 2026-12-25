@@ -22,6 +22,7 @@ export interface PartGroup {
 
 export interface AlertItem {
     alertId: string;
+    attr?: number | null;
     code: number;
     confirmed: boolean;
     observedAt?: string;
@@ -80,21 +81,7 @@ export function serviceOrigin(value: string): string {
     return url.origin;
 }
 
-export async function pair(code: string, signal: AbortSignal, origin = location.origin): Promise<string> {
-    const response = await fetch(serviceOrigin(origin) + '/api/v1/pair', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code }), signal, redirect: 'error', credentials: 'omit',
-    });
-    if (response.status === 401) throw new Unauthorized();
-    if (response.status === 429) throw new RangeError();
-    if (!response.ok) throw new Error();
-    return (await response.json()).accessToken;
-}
-
-// A client owns a single authenticated socket, even for an empty registry:
-// the server aborts it when this browser's grant is revoked.
 export class FaberClient {
-    #token: string;
     #socket?: WebSocket;
     #abort = new AbortController();
     #subscriptions = new Map<string, Subscription>();
@@ -102,8 +89,7 @@ export class FaberClient {
     #ready = false;
     #origin: string;
 
-    constructor(accessToken: string, origin?: string) {
-        this.#token = accessToken;
+    constructor(origin?: string) {
         // The default can be resolved lazily by non-browser callers.
         this.#origin = origin === undefined ? '' : serviceOrigin(origin);
     }
@@ -114,10 +100,9 @@ export class FaberClient {
 
     async #items<T>(path: string): Promise<T[]> {
         const response = await fetch(this.#origin + '/api/v1/' + path, {
-            headers: { Authorization: 'Bearer ' + this.#token },
             signal: this.#abort.signal, redirect: 'error', credentials: 'omit',
         });
-        if (response.status === 401) throw new Unauthorized();
+        if (response.status === 401 || response.status === 403) throw new Unauthorized();
         if (!response.ok) throw new Error();
         return (await response.json()).items;
     }
@@ -135,9 +120,9 @@ export class FaberClient {
         if (!/^[\da-f-]{36}$/i.test(printerId) || !/^[\w.-]{1,128}$/.test(lens) || lens === '.' || lens === '..')
             throw new Error();
         const response = await fetch(this.#origin + `/api/v1/printers/${printerId}/cameras/${lens}/${operation}`, {
-            headers: { Authorization: 'Bearer ' + this.#token },
             signal: AbortSignal.any([signal, this.#abort.signal]), redirect: 'error', cache: 'no-store', credentials: 'omit',
         });
+        // A proxy can restrict a single camera without denying the dashboard.
         if (response.status === 401) throw new Unauthorized();
         if (!response.ok) throw new Error();
         return response;
@@ -154,10 +139,6 @@ export class FaberClient {
             onDisconnect();
         };
         socket.onclose = disconnected;
-        socket.onopen = () => {
-            if (socket === this.#socket)
-                socket.send(JSON.stringify({ op: 'auth', requestId: 'auth', accessToken: this.#token }));
-        };
         socket.onmessage = event => {
             if (socket !== this.#socket) return;
             let frame: Frame;
@@ -169,7 +150,7 @@ export class FaberClient {
             }
             if (!frame || frame.type === 'error') return disconnected();
             if (!this.#ready) {
-                if (frame.type !== 'ready' || frame.requestId !== 'auth') return disconnected();
+                if (frame.type !== 'ready') return disconnected();
                 this.#ready = true;
                 onReady();
                 return;
@@ -240,7 +221,6 @@ export class FaberClient {
         this.#socket = undefined;
         this.#ready = false;
         this.#abort.abort();
-        this.#token = '';
         socket?.close();
         for (const sub of this.#subscriptions.values()) {
             sub.readings.clear();

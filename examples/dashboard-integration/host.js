@@ -1,7 +1,6 @@
 // Configure a trusted service origin here before opening the page.
 const origin = 'http://127.0.0.1:8787';
 const status = document.querySelector('#status');
-const form = document.querySelector('#pair');
 const devices = document.querySelector('#devices');
 const useService = document.querySelector('#service');
 const provider = document.querySelector('faber-provider');
@@ -20,7 +19,6 @@ const sample = {
 };
 
 let session;
-let pending;
 let external = true;
 
 function setExternal(value) {
@@ -39,7 +37,7 @@ function updateStatus() {
         connecting: '正在连接 Faber…',
         ready: '正在监看 Faber。',
         disconnected: '服务连接中断，正在重连。',
-        unauthorized: '授权已失效，请重新配对。',
+        unauthorized: '无法访问服务，请检查查看网段、服务来源和代理权限。',
         closed: '监看已关闭。',
     })[session.state];
     if (session.state === 'unauthorized') {
@@ -54,44 +52,32 @@ try {
     const [{ DashboardSession }] = await Promise.all([import(origin + '/sdk.js'), import(origin + '/integration.js')]);
     document.querySelector('#monitor').src = origin + '/embed';
     setExternal(true);
-    form.addEventListener('submit', async event => {
-        event.preventDefault();
-        if (pending) return;
-        const input = document.querySelector('#code');
-        const request = pending = new AbortController();
-        const code = input.value;
-        input.value = '';
-        const button = form.querySelector('button');
-        button.disabled = true;
+    useService.addEventListener('click', async () => {
+        if (session && session.state !== 'closed') return setExternal(false);
+        const next = session = new DashboardSession(origin);
+        useService.disabled = true;
         try {
-            const next = await DashboardSession.pair(origin, code, request.signal);
-            if (request.signal.aborted) { next.close(); return; }
-            session?.close();
-            session = next;
             const printers = await next.printers();
-            if (request.signal.aborted) return;
+            if (session !== next) return;
             devices.replaceChildren(...printers.map(item => new Option(item.name, item.id)));
             devices.disabled = !printers.length;
             printer.printerId = devices.value || undefined;
-            useService.disabled = !printers.length;
             next.addEventListener('statechange', updateStatus);
             setExternal(false);
         } catch {
-            if (!request.signal.aborted) status.textContent = '配对或读取设备失败，请核对配对码、服务来源和授权。';
+            next.close();
+            if (session === next) status.textContent = '读取设备失败，请核对服务地址和来源。';
         } finally {
-            button.disabled = false;
-            pending = undefined;
+            if (session === next) useService.disabled = false;
         }
     });
     devices.addEventListener('change', () => printer.printerId = devices.value || undefined);
     document.querySelector('#external').addEventListener('click', () => setExternal(true));
-    useService.addEventListener('click', () => setExternal(false));
     document.querySelector('#theme').addEventListener('click', event => {
         const active = document.documentElement.toggleAttribute('data-dark');
         event.currentTarget.setAttribute('aria-pressed', String(active));
     });
     window.addEventListener('pagehide', () => {
-        pending?.abort();
         session?.close();
         session = undefined;
         provider.session = undefined;

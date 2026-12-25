@@ -1,6 +1,7 @@
 import { LitElement, css, html, svg } from 'lit';
 import type { PropertyDeclarations } from 'lit';
 import type { Printer, Readings } from './client';
+import { alertLabel, alertStatus } from './alert-status';
 import { PrinterContextRequest } from './component-context';
 import type { Display, ReadingSource } from './feed';
 
@@ -242,6 +243,12 @@ export class PrinterReadings extends TaskReading {
                         ${this.device ? html`
                             ${row('打印机', this.device.name)}
                             ${row('连接方式', this.device.driver + ' · ' + this.device.via)}` : null}
+                        ${this.device && this.shows('alert') ? html`
+                            ${row('告警状态', alertLabel(alertStatus(this.display)))}
+                            ${sample?.alert?.sources.map(source => row(source.source,
+                                (loss ? '已失效' : source.coverage === 'complete' ? '已上报' : '待核实')
+                                + ' · ' + time(source.observedAt)))}
+                        ` : null}
                         ${job && !idle ? html`
                             ${row('设备原始状态', job.state)}
                             ${row('盘号', job.plate)}

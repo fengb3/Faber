@@ -79,14 +79,16 @@ async function exercise(browser, width, height) {
         }
     });
     let update;
-    await page.routeWebSocket('**/api/v1/events', socket => socket.onMessage(message => {
-        const { op, requestId, subId, printerIds } = JSON.parse(message);
-        if (op === 'auth') socket.send(JSON.stringify({ type: 'ready', requestId }));
-        if (op !== 'subscribe') return;
-        const printerId = printerIds[0];
-        update = (data, type = 'update') => socket.send(JSON.stringify({ type, subId, printerId, data }));
-        update(sample(printerId), 'snapshot');
-    }));
+    await page.routeWebSocket('**/api/v1/events', socket => {
+        socket.send(JSON.stringify({ type: 'ready' }));
+        socket.onMessage(message => {
+            const { op, requestId, subId, printerIds } = JSON.parse(message);
+            if (op !== 'subscribe') return;
+            const printerId = printerIds[0];
+            update = (data, type = 'update') => socket.send(JSON.stringify({ type, subId, printerId, data }));
+            update(sample(printerId), 'snapshot');
+        });
+    });
     const capture = async name => {
         await page.evaluate(() => window.scrollTo(0, 0));
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -97,8 +99,12 @@ async function exercise(browser, width, height) {
     const card = id => page.locator('[data-part-id="' + id + '"]');
     const bottom = async locator => Math.round(await locator.evaluate(node => node.getBoundingClientRect().bottom));
     await page.goto(origin);
+    assert.equal(await page.evaluate(() => localStorage.getItem('faber.accessToken')), 'layout-test');
     await page.getByText('截图', { exact: true }).waitFor();
-    await page.getByText('告警待核实', { exact: true }).waitFor();
+    await page.locator('faber-readings').getByText('告警状态待核实').waitFor({ state: 'attached' });
+    assert.equal(await page.locator('faber-alerts').isVisible(), false);
+    assert.equal(await page.title(), 'Studio · Faber');
+    await capture('no-active-alert');
     await card('ams-0/slot-3').waitFor();
     await capture('dual');
     const camera = await bottom(page.locator('.camera-panel'));
@@ -162,18 +168,29 @@ async function exercise(browser, width, height) {
         assert.ok(await region.evaluate(node => node.scrollLeft > 0 && node.scrollLeft + node.clientWidth >= node.scrollWidth - 1));
     }
     await capture('many');
-    // A full-page screenshot resizes Chromium's layout viewport and can re-snap nested strips.
-    if (process.env.FABER_SCREENSHOTS) await page.locator('faber-parts').screenshot({
-        path: join(process.env.FABER_SCREENSHOTS, 'many-parts-' + width + '.png'),
-    });
+    // Keep the mobile layout viewport fixed while capturing the lower part of the page.
+    if (process.env.FABER_SCREENSHOTS) {
+        await page.locator('faber-parts').evaluate(node => node.scrollIntoView({ block: 'end' }));
+        await page.screenshot({ path: join(process.env.FABER_SCREENSHOTS, 'many-parts-' + width + '.png') });
+    }
     assert.ok(await atEnd());
     await page.getByRole('button', { name: '喷嘴与其他温区上一页' }).click();
     assert.ok(!(await atEnd()));
+    const alert = { sources: [{ source: 'hms', coverage: 'partial', observedAt,
+        active: [{ alertId: 'one', code: 517, confirmed: true }] }] };
+    update({ alert });
+    await page.locator('faber-alerts').getByText('hms · 517').waitFor();
+    await capture('confirmed-alert');
     update({ connection: { state: 'offline' } });
     await page.getByText('部件读数已失效').waitFor();
+    assert.equal(await page.locator('faber-alerts').isVisible(), false);
+    await page.locator('faber-readings').getByText('告警状态未知').waitFor({ state: 'attached' });
+    update({ ...sample(printers[0].id), alert }, 'snapshot');
+    await page.locator('faber-alerts').getByText('hms · 517').waitFor();
     await page.getByLabel('打印机', { exact: true }).selectOption(printers[1].id);
     await page.getByText('截图', { exact: true }).waitFor();
     assert.equal(await card('nozzle-8').count(), 0);
+    assert.equal(await page.locator('faber-alerts').isVisible(), false);
     update({ ...parts(9, 1), cameras: { ...group([]), coverage: 'unsupported' } });
     await page.locator('.camera-panel[data-empty]').waitFor();
     await card('nozzle-8').waitFor();

@@ -21,14 +21,13 @@ function connect(t) {
         delete globalThis.location;
         delete globalThis.WebSocket;
     });
-    const client = new FaberClient('fake');
+    const client = new FaberClient();
     const events = [];
     client.connect(() => events.push('ready'), () => events.push('disconnected'));
     const [socket] = sockets;
-    socket.onopen();
-    assert.deepEqual(sent.shift(), { op: 'auth', requestId: 'auth', accessToken: 'fake' });
+    assert.deepEqual(sent, []);
     assert.throws(() => client.subscribe('desk', ['printer.progress'], () => {}));
-    socket.receive({ type: 'ready', requestId: 'auth' });
+    socket.receive({ type: 'ready' });
     assert.deepEqual(events, ['ready']);
     return { client, socket, events, sent };
 }

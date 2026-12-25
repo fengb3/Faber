@@ -111,6 +111,50 @@ function configuration(sps: Uint8Array[], pps: Uint8Array[]) {
     }
 }
 
+function track(units: ReturnType<typeof nals>) {
+    const sps = units.filter(unit => (unit[0]! & 31) === 7);
+    const pps = units.filter(unit => (unit[0]! & 31) === 8);
+    const avcDecoderConfigRecord = configuration(sps, pps);
+    return { ...dimensions(sps[0]!), timescale: 1000, avcDecoderConfigRecord };
+}
+
+function sample(units: ReturnType<typeof nals>) {
+    const data = new DataStream();
+    for (const unit of units) {
+        data.writeUint32(unit.length);
+        data.mapUint8Array(unit.length).set(unit);
+    }
+    return new Uint8Array(data.buffer);
+}
+
+// A standalone video element needs a seekable movie. Some mobile demuxers
+// accept fragments through MediaSource but reject a one-fragment Blob.
+export function snapshotMovie(frame: CameraFrame) {
+    const units = nals(frame.data);
+    if (!frame.key || !units.some(unit => (unit[0]! & 31) === 5)) throw new Error('截图缺少关键帧');
+    const file = createFile();
+    const id = file.addTrack({ ...track(units), type: 'avc1', brands: ['isom', 'avc1', 'mp42'],
+        duration: 1000, media_duration: 1000 });
+    // avc1 stores the parameter sets only in avcC. Exactly one chunk, one sync sample.
+    const media = new BoxParser.box.mdat();
+    media.data = sample(units.filter(unit => ![7, 8].includes(unit[0]! & 31)));
+    const table = file.getTrackById(id).mdia.minf.stbl;
+    file.moov.boxes = file.moov.boxes!.filter(box => box.type !== 'mvex');
+    table.stts.sample_counts = [1];
+    table.stts.sample_deltas = [1000];
+    table.stsc.first_chunk = [1];
+    table.stsc.samples_per_chunk = [1];
+    table.stsc.sample_description_index = [1];
+    table.stsz.sample_size = media.data.length;
+    table.stsz.sample_sizes = [media.data.length];
+    table.stco.chunk_offsets = [0];
+    // Compute the offset with the complete table, then skip the mdat header.
+    table.stco.chunk_offsets[0] = file.getBuffer().buffer.byteLength + 8;
+    const stream = file.getBuffer();
+    media.write(stream);
+    return stream.buffer;
+}
+
 export class CameraMp4 {
     readonly type: string;
     readonly init: ArrayBuffer;
@@ -123,11 +167,8 @@ export class CameraMp4 {
         if (!first.key) throw new Error();
         const parameterSets = nals(first.data);
         const sps = parameterSets.filter(unit => (unit[0]! & 31) === 7);
-        const pps = parameterSets.filter(unit => (unit[0]! & 31) === 8);
-        const avcDecoderConfigRecord = configuration(sps, pps);
-        const size = dimensions(sps[0]!);
         // avc3 keeps later in-band SPS/PPS updates with the access units.
-        this.#track = this.#file.addTrack({ ...size, type: 'avc3', timescale: 1000, avcDecoderConfigRecord });
+        this.#track = this.#file.addTrack({ ...track(parameterSets), type: 'avc3' });
         this.#description = this.#file.getTrackById(this.#track).mdia.minf.stbl.stsd.entries[0]!;
         this.type = 'video/mp4; codecs="avc3.' + Array.from(sps[0]!.subarray(1, 4),
             byte => byte.toString(16).padStart(2, '0')).join('') + '"';
@@ -135,13 +176,8 @@ export class CameraMp4 {
     }
 
     fragment(frame: CameraFrame, duration: number) {
-        const data = new DataStream();
-        for (const unit of nals(frame.data)) {
-            data.writeUint32(unit.length);
-            data.mapUint8Array(unit.length).set(unit);
-        }
         // Construct one fragment without keeping samples or growing MP4Box's file box list.
-        const payload = new Uint8Array(data.buffer);
+        const payload = sample(nals(frame.data));
         const moof = this.#file.createMoof([{
             number: 0, track_id: this.#track, timescale: 1000, description_index: 0, description: this.#description,
             size: payload.length, duration, offset: 0, dts: this.#timestamp, cts: this.#timestamp, is_sync: frame.key,

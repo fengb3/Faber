@@ -1,7 +1,7 @@
 """Exercise the installed executable with a disposable home and a loopback printer."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
-from http.client import HTTPConnection, RemoteDisconnected
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -79,6 +79,8 @@ class HeartbeatRelay(socketserver.StreamRequestHandler):
                 header = self.rfile.readline(4096)
                 if not header:
                     return
+                if header.lower().startswith(b"host:"):
+                    header = f"Host: 127.0.0.1:{self.server.service_port}\r\n".encode()
                 upstream.sendall(header)
                 if header == b"\r\n":
                     break
@@ -150,15 +152,15 @@ def wait_ready(reader, process, name):
             stages.append(f"ready={round(1000 * (time.monotonic() - started))}ms")
             print(f"{name}: {', '.join(stages)}", flush=True)
             return
-        if line not in ("@stage compile", "@stage input", "@stage pair", "@stage topics",
-                        "@stage upgrade", "@stage auth", "@stage reply"):
+        if line not in ("@stage compile", "@stage topics",
+                        "@stage upgrade", "@stage reply"):
             reason = "unexpected output" if line else "EOF"
             raise AssertionError(f"{name} ready {reason}: {', '.join(stages)}")
         stages.append(f"{line[7:]}={round(1000 * (time.monotonic() - started))}ms")
 
 
-def check_events(port, env, manage, desk, server):
-    """Exercise the X2D acceptance client against two loopback grants when PowerShell is available."""
+def check_events(port, env, desk, server):
+    """Exercise the X2D acceptance client against two loopback sessions when PowerShell is available."""
     if not shutil.which("pwsh"):
         return
     args = ["pwsh", "-NoProfile", "-File", Path(__file__).with_name("serve-check.ps1"),
@@ -186,7 +188,6 @@ def check_events(port, env, manage, desk, server):
         assert line == expected
 
     def start(process, name):
-        send(process, manage("pair", "--client-name", name)["code"])
         wait_ready(reader, process, name)
         receive(process, "subscribed")
         assert receive(process, "snapshot")["percent"] == 70
@@ -238,17 +239,14 @@ def check_events(port, env, manage, desk, server):
         server.progress = 0.88
         for process in (a, b):
             assert receive(process, "update")["percent"] == 88
-        client = next(c for c in manage("clients") if c["clientName"] == "events-a")
-        assert manage("revoke", "--client-id", client["clientId"])["revoked"]
-        assert a.wait(timeout=10) == 1
-        error = a.stderr.read()
-        assert "验收中断" in error and "smoke-key" not in error
+        send(a, "q")
+        assert a.wait(timeout=10) == 0
         server.progress = 0.9
         send(b, "n")
         assert receive(b, "update")["percent"] == 90
         send(b, "q")
         assert b.wait(timeout=10) == 0
-        print("WebSocket solicited Pong, idle input, recovery, resubscription and revocation passed.")
+        print("WebSocket solicited Pong, idle input, recovery, resubscription and independent disconnect passed.")
 
     options = dict(env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8")
     with socketserver.ThreadingTCPServer(("127.0.0.1", 0), HeartbeatRelay) as relay, ThreadPoolExecutor(1) as reader:
@@ -285,24 +283,19 @@ def check_service(cli, env, run, desk, server):
                 print(f"serve {args[0]} failed after {elapsed}ms, endpoint visible={endpoint.is_file()}", flush=True)
             raise
 
-    def request(path, token=None, body=None, expected=200, method="GET"):
+    def request(path, body=None, expected=200, method="GET"):
         connection = HTTPConnection("127.0.0.1", port, timeout=12)
         try:
             headers = {"Content-Type": "application/json"}
-            if token:
-                headers["Authorization"] = "Bearer " + token
             connection.request(method, "/api/v1/" + path, body, headers)
             response = connection.getresponse()
             assert response.getheader("Cache-Control") == "no-store"
             data = response.read().decode()
-            assert "smoke-key" not in data and (not token or token not in data)
+            assert "smoke-key" not in data
             assert response.status in (expected if isinstance(expected, tuple) else (expected,)), response.status
             return json.loads(data)
         finally:
             connection.close()
-
-    def exchange(code):
-        return request("pair", body=json.dumps({"code": code}), expected=(201, 401), method="POST")
 
     assert not manage("status")["running"]
     run("serve", "--port", "0", code=1)
@@ -332,108 +325,78 @@ def check_service(cli, env, run, desk, server):
         info = manage("--host", "127.0.0.1", "--port", str(port))
         assert info == manage("status") and info["port"] == port and info["host"] == "127.0.0.1"
         run("serve", "--foreground", "--port", str(port), code=1)
-        assert request("printers", expected=401)["error"]["code"] == "unauthorized"
-        assert request("pair", body="{", method="POST", expected=400)["error"]["code"] == "invalid_request"
-        code = manage("pair", "--client-name", "phone")["code"]
-        with ThreadPoolExecutor(8) as pool:
-            responses = list(pool.map(exchange, [code] * 8))
-        first, = (item for item in responses if "accessToken" in item)
-        assert sum(item.get("error", {}).get("code") == "invalid_pairing_code" for item in responses) == 7
-        second = exchange(manage("pair", "--client-name", "tablet")["code"])
-        a, b = first["accessToken"], second["accessToken"]
-        clients = manage("clients")
-        assert clients == [{"clientId": first["clientId"], "clientName": "phone"},
-                           {"clientId": second["clientId"], "clientName": "tablet"}]
-        assert a != b
-        for path in (Path(env["FABER_HOME"]) / "serve").iterdir():
-            if path.suffix == ".json":
-                data = path.read_text(encoding="utf-8")
-                assert not any(value in data for value in (a, b, code, "smoke-key"))
+        request("pair", method="POST", expected=404)
+        assert not (Path(env["FABER_HOME"]) / "serve" / "clients.json").exists()
         printer = "printers/" + desk["id"]
-        assert request("printers?driver=moonraker", a)["items"] == [desk]
-        assert not request("printers?driver=missing", a)["items"]
-        assert request(printer, a) == desk
-        assert request("printers/desk", a, expected=400)["error"]["code"] == "invalid_request"
-        assert request("printers/00000000-0000-0000-0000-000000000000", a,
+        assert request("printers?driver=moonraker")["items"] == [desk]
+        assert not request("printers?driver=missing")["items"]
+        assert request(printer) == desk
+        assert request("printers/desk", expected=400)["error"]["code"] == "invalid_request"
+        assert request("printers/00000000-0000-0000-0000-000000000000",
                        expected=404)["error"]["code"] == "printer_not_found"
-        request("printers", a, method="POST", expected=404)
-        request("events", a, expected=400)
-        request("topics", expected=401)
-        request("topics", a, method="POST", expected=404)
-        request("topics?printerId=bad", a, expected=400)
-        request("topics?printerId=00000000-0000-0000-0000-000000000000", a, expected=404)
-        assert request("topics", a) == request("topics?printerId=" + desk["id"], a) == {
+        request("printers", method="POST", expected=404)
+        request("events", expected=400)
+        request("topics", method="POST", expected=404)
+        request("topics?printerId=bad", expected=400)
+        request("topics?printerId=00000000-0000-0000-0000-000000000000", expected=404)
+        assert request("topics") == request("topics?printerId=" + desk["id"]) == {
             "items": [{"topic": "printer.progress"}, {"topic": "printer.connection"}, {"topic": "printer.job"}, {"topic": "printer.alert"},
                       {"topic": "printer.temperature"}, {"topic": "printer.fans"}, {"topic": "printer.lights"},
                       {"topic": "printer.feeders"}, {"topic": "printer.cameras"}]}
-        request(printer + "/connection", expected=401)
-        request(printer + "/connection?key=bad", a, expected=400)
-        request("printers/00000000-0000-0000-0000-000000000000/connection", a, expected=404)
+        request(printer + "/connection?key=bad", expected=400)
+        request("printers/00000000-0000-0000-0000-000000000000/connection", expected=404)
 
-        def wait_state(path, state, token):
+        def wait_state(path, state):
             deadline = time.monotonic() + 12
             while True:
-                current = request(path + "/connection", token)
+                current = request(path + "/connection")
                 if current["state"] == state:
                     return current["error"]
                 assert time.monotonic() < deadline, (state, current)
                 time.sleep(0.1)
 
-        assert wait_state(printer, "online", a) is None
+        assert wait_state(printer, "online") is None
         for key, state in (("wrong-smoke-key", "error"), ("smoke-key", "online")):
             env["FABER_MOONRAKER_API_KEY"] = key
             run("printer", "auth", "set", "--printerName", "desk")
             del env["FABER_MOONRAKER_API_KEY"]
-            error = wait_state(printer, state, a)
+            error = wait_state(printer, state)
             if error:
                 assert error["code"] == "authenticationFailed"
             else:
                 assert state == "online"
-        request(printer + "/status", expected=401)
         for percent in (40, 70):
             server.progress = percent / 100
-            sample = request(printer + "/status", b)
+            sample = request(printer + "/status")
             assert sample["printerId"] == desk["id"] and sample["progressPercent"] == percent
             assert sample["observedAt"].endswith("Z")
         offline = json.loads(run("printer", "register", "bambu", "--host", "127.0.0.1", "--printerName", "offline"))
-        assert offline in request("printers", a)["items"]
-        assert wait_state("printers/" + offline["id"], "unconfigured", b) is None
-        missing = request("printers/" + offline["id"] + "/status", a, expected=409)
+        assert offline in request("printers")["items"]
+        assert wait_state("printers/" + offline["id"], "unconfigured") is None
+        missing = request("printers/" + offline["id"] + "/status", expected=409)
         assert missing["error"]["code"] == "printer_not_configured"
         run("printer", "remove", "--printerName", "offline")
         restarted = manage("restart")
         assert restarted["port"] == port and restarted["pid"] != info["pid"]
-        assert request(printer, a) == request(printer, b)
+        assert request(printer) == desk
         server.filename = "smoke-key.gcode"
-        assert request(printer + "/status", b, expected=503)["error"]["code"] == "printer_unavailable"
+        assert request(printer + "/status", expected=503)["error"]["code"] == "printer_unavailable"
         del server.filename
         server.waiting, server.delay = threading.Event(), threading.Event()
         try:
-            with ThreadPoolExecutor(1) as pool:
-                active = pool.submit(request, printer + "/status", a)
-                assert server.waiting.wait(timeout=8)
-                assert manage("revoke", "--client-id", first["clientId"])["revoked"]
-                try:
-                    active.result(timeout=5)
-                except (RemoteDisconnected, ConnectionResetError):
-                    pass
-                else:
-                    raise AssertionError("revocation did not interrupt the current request")
-            assert request(printer + "/status", b, expected=504)["error"]["code"] == "printer_timeout"
+            assert request(printer + "/status", expected=504)["error"]["code"] == "printer_timeout"
         finally:
             server.delay.set()
             del server.delay
-        assert request(printer, a, expected=401)["error"]["code"] == "unauthorized"
-        assert request(printer + "/status", b)["progressPercent"] == 70
-        assert manage("clients") == clients[1:]
+        assert request(printer + "/status")["progressPercent"] == 70
         # Reset the monitor independently of when it happened to see the rejected report and the delay.
         manage("restart")
-        assert wait_state(printer, "online", b) is None
-        check_events(port, env, manage, desk, server)
+        assert wait_state(printer, "online") is None
+        check_events(port, env, desk, server)
         server.shutdown()
         server.server_close()
-        assert request("printers", b)["items"] == [desk]
-        error = request(printer + "/status", b, expected=503)
+        assert request("printers")["items"] == [desk]
+        error = request(printer + "/status", expected=503)
         assert error["error"]["code"] == "printer_unavailable" and desk["host"] not in str(error)
     finally:
         assert not manage("stop")["running"]
