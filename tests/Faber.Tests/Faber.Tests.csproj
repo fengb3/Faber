@@ -20,4 +20,6 @@
       <Analyzer Remove="@(Analyzer->WithMetadataValue('NuGetPackageId', 'SuperCli'))" />
     </ItemGroup>
   </Target>
+  <!-- Native fixtures belong only in the test output. -->
+  <Import Project="../../scripts/Faber.DriverBundles.targets" Condition="'$(FaberBuildPlugins)' != 'false'" />
 </Project>

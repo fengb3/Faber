@@ -2,7 +2,7 @@
 
 本版 SDK 仅按 GNU AGPL 第 3 版（`AGPL-3.0-only`）提供。许可、历史 MIT 声明和对应源码获取方式见包内 `LICENSE`、`licenses/Faber-MIT.txt` 和 `SOURCE.md`。分发插件时请核实与 SDK 组合后的适用条款。
 
-Faber.Sdk 0.3.6 提供 Faber 打印机驱动的公共接口和组件类型。驱动插件同时引用 `SuperCli.PluginSdk` 0.2.2，按宿主的运行时标识（RID）发布为 Native AOT 原生库。
+Faber.Sdk 0.5.0 提供 Faber 打印机驱动的公共接口和组件类型。驱动插件同时引用 `SuperCli.PluginSdk` 0.2.2，按宿主的运行时标识（RID）发布为 Native AOT 原生库。
 
 实现 `IPrinterDriver`，通过 `CheckConnection` 离线校验登记参数，通过 `ReadAsync` 返回一次观测。在插件服务注册入口导入 `ICurrentPrinter`，将驱动以 `driver/via` 为 key 导出。品牌命令和驱动服务可以解析同一个 scoped 协议客户端。在实际查询时以该 key 调用 `GetTarget`，需要凭据时再调用 `ReadCredential`。
 
@@ -58,6 +58,8 @@ PrinterObservation observation = snapshot.Build();
 - `EndHints` 为可选的同轮结束增量候选。按设备任务号、盘号分组，附标题、工程摘要、已知错误码及 `partialStop`、`partialFinish`、`partialFault`、`partialCancel` 或 `conflict`。不得传原始文件路径。只有增量时，服务可用匹配项排除矛盾结论，不能据此确认结束。完整停止帧缺盘号时，驱动先保守报告冲突。仅在有独立核实的盘号时，服务才可用同轮候选和完整帧本身的证据（`EndEvidenceWithoutHints`）重新核对原因。该数组不写入登记，也不发布到订阅。
 
 ## 0.3.2 可选连接探测
+
+0.5.0 新增可选 [IPrinterStatusPolicy](IPrinterStatusPolicy.cs)。在与基础驱动相同的键上导出后，服务根据 `RequiresDeviceId` 判断是否缺设备标识，并按 `TimeoutSeconds` 提前取消查询，最长 19 秒。缺少该服务的旧驱动仍可使用，默认不额外要求设备标识，超时为 19 秒。插件应自行校验连接和控制实际传输超时。
 
 在基础驱动相同的键上导出 [IPrinterProbeDriver](IPrinterProbeDriver.cs)。`ProbeAsync` 每次主动读取当前目标。成功返回已核实身份的全新 `status` 观测，失败只返回 `ProbeFailure` 类别。即使读数相同也要返回新的报告。宿主统一处理退避和脱敏。未导出此服务的插件继续使用 `IPrinterDriver.ReadAsync`，宿主无法从原生异常文字可靠判断认证等具体原因。
 

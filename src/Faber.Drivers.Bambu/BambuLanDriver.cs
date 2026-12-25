@@ -6,7 +6,7 @@ using Faber.Sdk;
 
 namespace Faber.Drivers.Bambu;
 
-public sealed class BambuLanDriver : IPrinterDriver, IPrinterProbeDriver
+public sealed class BambuLanDriver : IPrinterDriver, IPrinterProbeDriver, IPrinterStatusPolicy
 {
     public const string DriverKey = "bambu/lan";
     private readonly ICurrentPrinter current;
@@ -22,6 +22,9 @@ public sealed class BambuLanDriver : IPrinterDriver, IPrinterProbeDriver
         this.current = current;
         this.read = read;
     }
+
+    public bool RequiresDeviceId => true;
+    public int TimeoutSeconds => 19;
 
     public CredentialInput CredentialInput { get; } = new(
         "FABER_BAMBU_ACCESS_CODE",

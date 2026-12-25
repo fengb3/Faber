@@ -604,6 +604,11 @@ async function replayJobs(page, capture) {
 
 let browser, running;
 try {
+    if (process.argv[3]) {
+        for (const id of ['moonraker', 'bambu']) {
+            assert.equal(run('plugin', 'install', id, '--source', resolve(process.argv[3])).plugins[0].state, 'installed');
+        }
+    }
     mkdirSync(join(home, 'serve'));
     const legacy = join(home, 'serve', 'clients.json');
     writeFileSync(legacy, 'legacy data left intact');

@@ -322,6 +322,11 @@ async function exercise(browser, host, width, replayCamera) {
 
 let browser, running;
 try {
+    if (process.argv[3]) {
+        for (const id of ['moonraker']) {
+            assert.equal(run('plugin', 'install', id, '--source', resolve(process.argv[3])).plugins[0].state, 'installed');
+        }
+    }
     const [allowPort, denyPort] = await Promise.all([listen(allowedHost), listen(deniedHost)]);
     const ports = await Promise.all(printers.map(printer => listen(printer.server)));
     for (const [index, port] of ports.entries()) {

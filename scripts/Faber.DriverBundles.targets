@@ -1,6 +1,5 @@
 <Project>
   <PropertyGroup>
-    <_FaberVersionArg Condition="'$(FaberPreview)' == 'true'">-p:Version=$(Version)</_FaberVersionArg>
     <_FaberRoot>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..'))</_FaberRoot>
     <_FaberRid Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</_FaberRid>
     <_FaberRid Condition="'$(_FaberRid)' == ''">$(NETCoreSdkPortableRuntimeIdentifier)</_FaberRid>
@@ -12,34 +11,15 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <_FaberDriverInput Include="$(_FaberRoot)src/Faber.Cli/PrinterNameFilter.cs" />
-    <_FaberDriver Include="Bambu" Id="bambu" />
-    <_FaberDriver Include="Moonraker" Id="moonraker" />
+    <_FaberDriverInput Include="$(_FaberRoot)src/Shared/PrinterNameFilter.cs" />
+    <_FaberDriver Include="$(_FaberRoot)src/Faber.Drivers.*/Faber.Drivers.*.csproj">
+      <Id>$([System.String]::Copy('%(Filename)').Replace('Faber.Drivers.', '').ToLowerInvariant())</Id>
+    </_FaberDriver>
     <_FaberDriverInput Include="$(_FaberRoot)src/Faber.Drivers.*/**/*.cs;$(_FaberRoot)src/Faber.Sdk/**/*.cs;$(_FaberRoot)src/Faber.Drivers.*/**/*.cer"
                        Exclude="$(_FaberRoot)src/*/obj/**/*;$(_FaberRoot)src/*/bin/**/*" />
     <_FaberDriverInput Include="$(_FaberRoot)src/Faber.Drivers.*/*.csproj;$(_FaberRoot)src/Faber.Sdk/*.csproj;$(_FaberRoot)global.json;$(MSBuildThisFileFullPath)" />
     <_FaberDriverInput Include="$(_FaberRoot)Directory.Build.props;$(_FaberRoot).editorconfig" />
   </ItemGroup>
-
-  <!-- Use the runtime pack selected for this SDK and RID. The three Microsoft.Extensions
-       packages used by SuperCli ship identical notices alongside their lib/<tfm> trees. -->
-  <Target Name="FaberIncludeRuntimeNotices" AfterTargets="ComputeFilesToPublish"
-          Condition="'$(PublishAot)' == 'true'">
-    <ItemGroup>
-      <_FaberRuntimeNotice Include="%(ResolvedRuntimePack.PackageDirectory)/LICENSE.TXT;%(ResolvedRuntimePack.PackageDirectory)/THIRD-PARTY-NOTICES.TXT"
-                           Condition="'%(ResolvedRuntimePack.FrameworkName)' == 'Microsoft.NETCore.App'" />
-      <ResolvedFileToPublish Include="@(_FaberRuntimeNotice)"
-                             RelativePath="licenses/dotnet/%(_FaberRuntimeNotice.Filename)%(_FaberRuntimeNotice.Extension)"
-                             CopyToPublishDirectory="PreserveNewest" />
-      <_FaberWebNotice Include="%(ResolvedRuntimePack.PackageDirectory)/LICENSE.txt;%(ResolvedRuntimePack.PackageDirectory)/THIRD-PARTY-NOTICES.TXT"
-                       Condition="'%(ResolvedRuntimePack.FrameworkName)' == 'Microsoft.AspNetCore.App'" />
-      <ResolvedFileToPublish Include="@(_FaberWebNotice)"
-                             RelativePath="licenses/aspnetcore/%(_FaberWebNotice.Filename)%(_FaberWebNotice.Extension)"
-                             CopyToPublishDirectory="PreserveNewest" />
-      <ResolvedFileToPublish Include="$(NuGetPackageRoot)/microsoft.extensions.dependencyinjection/10.0.15/THIRD-PARTY-NOTICES.TXT"
-                             RelativePath="licenses/Microsoft.Extensions/THIRD-PARTY-NOTICES.TXT" CopyToPublishDirectory="PreserveNewest" />
-    </ItemGroup>
-  </Target>
 
   <!-- Record the list as well as individual timestamps, so deleting a source triggers a new publish. -->
   <Target Name="_FaberDriverInputs">
@@ -47,7 +27,7 @@
     <WriteLinesToFile File="$(_FaberStage)/inputs.txt" Lines="@(_FaberDriverInput);$(NETCoreSdkVersion)"
                       WriteOnlyWhenDifferent="true" Overwrite="true" />
     <Delete Files="$(_FaberStage)/%(_FaberDriver.Id).stamp"
-            Condition="!Exists('$(_FaberStage)/plugins/%(_FaberDriver.Id)/Faber.Drivers.%(_FaberDriver.Identity).supercli.json') or !Exists('$(_FaberStage)/plugins/%(_FaberDriver.Id)/Faber.Drivers.%(_FaberDriver.Identity)$(_FaberLibraryExt)')" />
+            Condition="!Exists('$(_FaberStage)/plugins/%(_FaberDriver.Id)/%(_FaberDriver.Filename).supercli.json') or !Exists('$(_FaberStage)/plugins/%(_FaberDriver.Id)/%(_FaberDriver.Filename)$(_FaberLibraryExt)')" />
   </Target>
 
   <!-- Each driver gets isolated intermediate files. Solution builds can build the managed test
@@ -56,14 +36,13 @@
           Inputs="@(_FaberDriverInput);$(_FaberStage)/inputs.txt"
           Outputs="$(_FaberStage)/%(_FaberDriver.Id).stamp">
     <Exec WorkingDirectory="$(_FaberRoot)" EnvironmentVariables="FaberStrictBuild=$(FaberStrictBuild)"
-          Command="dotnet publish &quot;src/Faber.Drivers.%(_FaberDriver.Identity)/Faber.Drivers.%(_FaberDriver.Identity).csproj&quot; -c Release -r $(_FaberRid) --artifacts-path &quot;$(_FaberStage)/build/%(_FaberDriver.Id)&quot; -o &quot;$(_FaberStage)/plugins/%(_FaberDriver.Id)&quot; -p:SuperCliInstallSkill=false -p:CopyOutputSymbolsToPublishDirectory=false $(_FaberVersionArg)" />
+          Command="dotnet publish &quot;%(_FaberDriver.FullPath)&quot; -c Release -r $(_FaberRid) --artifacts-path &quot;$(_FaberStage)/build/%(_FaberDriver.Id)&quot; -o &quot;$(_FaberStage)/plugins/%(_FaberDriver.Id)&quot; -p:SuperCliInstallSkill=false -p:CopyOutputSymbolsToPublishDirectory=false" />
     <Touch Files="$(_FaberStage)/%(_FaberDriver.Id).stamp" AlwaysCreate="true" />
   </Target>
 
-  <!-- ContentWithTargetPath is copied on build and publish, including transitively to
-       Faber.Tests via its CLI ProjectReference. Evaluate the glob after the first publish. -->
+  <!-- Evaluate the test fixture glob after the first publish. -->
   <Target Name="FaberIncludeDrivers" BeforeTargets="AssignTargetPaths"
-          Condition="'$(DesignTimeBuild)' != 'true' and '$(FaberBuildPlugins)' != 'false'"
+          Condition="'$(DesignTimeBuild)' != 'true'"
           DependsOnTargets="_FaberPublishDriver">
     <ItemGroup>
       <_FaberBundleFile Include="$(_FaberStage)/plugins/**/*"

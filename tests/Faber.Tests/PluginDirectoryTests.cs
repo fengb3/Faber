@@ -14,6 +14,8 @@ public sealed class PluginDirectoryTests
     }
 
     [Theory]
+    [InlineData("IPrinterStatusPolicy", "foreign/lan", false)]
+    [InlineData("IPrinterStatusPolicy", "fixture/lan", true)]
     [InlineData("IPrinterStorageDriver", "foreign/lan", false)]
     [InlineData("IPrinterStorageDriver", "fixture/lan", true)]
     [InlineData("IPrinterJobDriver", "foreign/lan", false)]

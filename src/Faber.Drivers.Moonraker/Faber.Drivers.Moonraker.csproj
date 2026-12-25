@@ -3,14 +3,16 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>0.4.7</Version>
+    <Version>0.5.0</Version>
     <PublishAot>true</PublishAot>
     <SuperCliInstallSkill>false</SuperCliInstallSkill>
     <SuperCliPluginId>moonraker</SuperCliPluginId>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../Faber.Cli/PrinterNameFilter.cs" Link="PrinterNameFilter.cs" />
-    <ProjectReference Include="../Faber.Sdk/Faber.Sdk.csproj" />
+    <Compile Include="../Shared/PrinterNameFilter.cs" Link="PrinterNameFilter.cs" />
+    <ProjectReference Include="../Faber.Sdk/Faber.Sdk.csproj" Condition="'$(FaberSdkPackageVersion)' == ''" />
+    <PackageReference Include="Faber.Sdk" Version="[$(FaberSdkPackageVersion)]" Condition="'$(FaberSdkPackageVersion)' != ''" />
     <PackageReference Include="SuperCli.PluginSdk" Version="[0.2.2]" />
   </ItemGroup>
+  <Import Project="../../scripts/Faber.RuntimeNotices.targets" Condition="'$(FaberPluginPackage)' == 'true'" />
 </Project>

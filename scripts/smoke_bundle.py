@@ -403,7 +403,7 @@ def check_service(cli, env, run, desk, server):
     assert not manage("status")["running"]
 
 
-def smoke(cli, home, bundle):
+def smoke(cli, home, bundle, catalog=None):
     env = {**os.environ, "FABER_HOME": str(home), "FABER_MOONRAKER_API_KEY": "smoke-key"}
     env.pop("FABER_BAMBU_ACCESS_CODE", None)
 
@@ -446,6 +446,9 @@ def smoke(cli, home, bundle):
             if action == "snapshot":
                 assert "--save" in help_text and "重定向" in help_text, help_text
 
+    if catalog:
+        for plugin in ("bambu", "moonraker"):
+            assert json.loads(run("plugin", "install", plugin, "--source", str(catalog)))["plugins"][0]["state"] == "installed"
     check_camera_help()
     assert "--filament" in run("job", "send", "--help")
     assert "--object-id" in run("job", "skip", "--help")
@@ -496,7 +499,7 @@ def smoke(cli, home, bundle):
             markdown = run(*info_args, "--output", "markdown")
             assert markdown.lstrip().startswith("#") and "ready" in markdown, markdown
             assert "test-version" in markdown and "**ApiVersion**: (none)" in markdown, markdown
-            if bundle:  # Run against the executable directly so a timeout cannot orphan a launcher's child.
+            if bundle or catalog:  # Run against the executable directly so a timeout cannot orphan a launcher's child.
                 check_watch_pipe(server)
                 check_service(cli, env, run, desk, server)
         finally:
@@ -536,11 +539,34 @@ def smoke(cli, home, bundle):
         assert not credentials.exists() or key not in json.loads(credentials.read_text(encoding="utf-8"))
 
 
+def smoke_core(cli, home):
+    env = {**os.environ, "FABER_HOME": str(home)}
+    env.pop("FABER_PLUGIN_SOURCE", None)
+
+    def run(*args, code=0):
+        result = subprocess.run([cli, *args], env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, encoding="utf-8", timeout=30)
+        assert result.returncode == code, (args, result.returncode, result.stdout, result.stderr)
+        return result.stdout
+
+    help_text = run("--help")
+    assert "printer" in help_text and "plugin" in help_text
+    assert "bambu" not in help_text and "moonraker" not in help_text
+    assert json.loads(run("printer", "status")) == []
+    assert json.loads(run("plugin", "list", "--output", "json")) == {"action": "list", "plugins": [], "error": None}
+    assert json.loads(run("plugin", "search", code=1))["error"]["code"] == "source_required"
+    assert "faber plugin search" in run("printer", "register", "--help")
+    run("printer", "register", "absent", code=1)
+    assert not (home / "plugins").exists()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("executable", type=Path)
     parser.add_argument("--bundle", action="store_true",
                         help="also exercise discovery and removal on a private copy of this bundle")
+    parser.add_argument("--catalog", type=Path, help="exercise native CLI and service with independently installed drivers")
+    parser.add_argument("--core", action="store_true", help="verify a driver-free installation")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="faber-smoke-") as tmp:
         cli = args.executable.resolve(strict=True)
@@ -550,5 +576,8 @@ if __name__ == "__main__":
         if bundle:
             shutil.copytree(cli.parent, bundle)
             cli = bundle / cli.name
-        smoke(cli, root / "home", bundle)
+        if args.core:
+            smoke_core(cli, root / "home")
+        else:
+            smoke(cli, root / "home", bundle, args.catalog)
     print("Faber package smoke tests passed.")

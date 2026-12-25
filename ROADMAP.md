@@ -116,9 +116,13 @@
 
 <a id="v05"></a>
 
-## 0.5.x · 待规划
+## 0.5.x · 核心与插件独立交付
 
-[0.5.x 系列文档](docs/versions/0.5.x.md)
+[0.5.x 系列文档](docs/versions/0.5.x-plugins.md)
+
+### 0.5.0 · 按需安装插件
+
+开发版将核心和驱动分包，支持本地清单、可信 HTTPS 源和旧版迁移。尚未发布。[交付范围与验收](docs/versions/0.5.x-plugins.md#v050)
 
 <a id="v06"></a>
 

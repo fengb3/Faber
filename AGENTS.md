@@ -2,13 +2,13 @@
 
 ## Project Structure
 
-Faber registers printers and reads status through Native AOT driver plugins. In `src/Faber.Cli/`, `Program.cs` starts SuperCli, `DriverCatalog.cs` discovers bundled and user plugins, `PrinterDrivers.cs` resolves keyed drivers, and `PrinterCommands.cs` defines the generic commands. Use `Registry/` for registration and `Credentials/` for credential storage. `src/Faber.Sdk/` defines the driver contracts and component model. `src/Faber.Drivers.Bambu/` implements Bambu LAN via MQTT and embeds `printer.cer`. `src/Faber.Drivers.Moonraker/` reads Klipper status through the Moonraker HTTP API. Both are published as plugins and own their brand commands.
+Faber registers printers and reads status through Native AOT driver plugins. In `src/Faber.Cli/`, `Program.cs` starts SuperCli, `DriverCatalog.cs` discovers managed and manual plugins (including legacy bundles), `PrinterDrivers.cs` resolves keyed drivers, and `PrinterCommands.cs` defines the generic commands. Use `Registry/` for registration and `Credentials/` for credential storage. `src/Faber.Sdk/` defines the driver contracts and component model. `src/Faber.Drivers.Bambu/` implements Bambu LAN via MQTT and embeds `printer.cer`. `src/Faber.Drivers.Moonraker/` reads Klipper status through the Moonraker HTTP API. Each builds as a separate plugin and owns its protocol commands. See [plugin packaging](docs/plugin-install.md).
 
 ## Documentation and Roadmap
 
 - Keep installation, available commands and migration instructions in [README.md](README.md). Link to the roadmap for planned work. Keep historical design and implementation records in `docs/superpowers/` accurate for the version they describe.
 - Use [ROADMAP.md](ROADMAP.md) as the index through the first 1.0 release. Give each series a level-two heading, such as `## 0.1.x`, and each agreed patch a level-three heading under its series, such as `### 0.1.3`. Link each series to its plan and each listed patch to its scope. Leave a series without patch headings until its split is agreed.
-- Keep one plan per series in `docs/versions/`. Start the filename with the series and add a short topic when known, as in [0.1.x printer routes](docs/versions/0.1.x-printer-routes.md) and [0.2.x print jobs](docs/versions/0.2.x-print-jobs.md). Use a version-only filename for a reserved series, as in [0.5.x](docs/versions/0.5.x.md) or [1.0](docs/versions/1.0.md). State the series in the document title, identify agreed patches in the text or headings, and link back to the roadmap.
+- Keep one plan per series in `docs/versions/`. Start the filename with the series and add a short topic when known, as in [0.1.x printer routes](docs/versions/0.1.x-printer-routes.md) and [0.2.x print jobs](docs/versions/0.2.x-print-jobs.md). Use a version-only filename for a reserved series, as in [0.6.x](docs/versions/0.6.x.md) or [1.0](docs/versions/1.0.md). State the series in the document title, identify agreed patches in the text or headings, and link back to the roadmap.
 - Maintain detailed scope, proposed command or API examples, and acceptance criteria in the owning series plan. Distinguish planned, implemented and verified behavior. For hardware claims, identify what was observed on the printer, what was checked by replay or simulation, and what still needs verification.
 - Keep ideas without an agreed version in [unscheduled.md](docs/versions/unscheduled.md). Once scheduled, move the detail into the owning plan and update the roadmap. If scope moves between releases, update both affected sections or plans and their roadmap entries together.
 - When moving or renaming a document, update incoming references and relative links inside the moved file. Check that local links and section anchors resolve, including those in the README, roadmap and historical records.
@@ -59,7 +59,7 @@ From the root, use the .NET 10 SDK selected by `global.json` (10.0.405 or later 
 - `dotnet test tests/Faber.Tests` runs xUnit tests.
 - `python -B -m unittest discover -s tests/release -v` tests release eligibility and hooks (Python 3, Git, PowerShell 7.4+).
 - `dotnet run --project src/Faber.Cli -- printer --help` shows printer commands.
-- `python -B scripts/publish_bundle.py --rid win-x64 --verify` builds and checks the native CLI bundle and the platform-specific .NET tool packages. Use the matching RID on Linux and macOS.
+- `python -B scripts/publish_bundle.py --rid win-x64 --verify` builds and checks the native CLI bundle and the platform-specific .NET tool packages. Use the matching RID on Linux and macOS. Run `python -B -m scripts.rehearse_release --rid win-x64` followed by `python -B -m tests.plugins.verify_delivery` for core and plugin installation tests.
 
 The **Driver bundles** workflow runs the native checks on all three platforms by manual dispatch. Both .NET workflows set `FaberStrictBuild=true` so build warnings, including trimming and AOT diagnostics during a native publish, fail the job.
 

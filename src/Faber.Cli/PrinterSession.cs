@@ -16,6 +16,7 @@ internal sealed class BoundPrinter(IServiceProvider provider, PrinterDriverRegis
     public IPrinterJobObjectDriver? Objects => provider.GetKeyedService<IPrinterJobObjectDriver>(key);
     public IPrinterControlDriver? Control => provider.GetKeyedService<IPrinterControlDriver>(key);
     public CurrentPrinter Current => provider.GetRequiredService<CurrentPrinter>();
+    public IPrinterStatusPolicy? StatusPolicy => provider.GetKeyedService<IPrinterStatusPolicy>(key);
     public IPrinterProbeDriver? Probe => provider.GetKeyedService<IPrinterProbeDriver>(key);
     public IPrinterWatchDriver? Watch => provider.GetKeyedService<IPrinterWatchDriver>(key);
     public IPrinterCameraDriver? Camera => provider.GetKeyedService<IPrinterCameraDriver>(key);

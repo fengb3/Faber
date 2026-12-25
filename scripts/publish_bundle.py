@@ -22,6 +22,7 @@ CLI_NOTICES = PROJECT_NOTICES + (
     "THIRD-PARTY-NOTICES.md", "licenses/MQTTnet.txt", "licenses/Lit.txt", "licenses/MP4Box.txt",
     "licenses/BambuStudio-AGPL-3.0.txt", "licenses/SuperCli-MIT.txt",
 )
+CORE_NOTICES = PROJECT_NOTICES + ("CORE-NOTICES.md", "licenses/SuperCli-MIT.txt", "licenses/Lit.txt", "licenses/MP4Box.txt")
 RUNTIME_NOTICES = ("licenses/dotnet/LICENSE.TXT", "licenses/dotnet/THIRD-PARTY-NOTICES.TXT",
                    "licenses/aspnetcore/LICENSE.txt", "licenses/aspnetcore/THIRD-PARTY-NOTICES.TXT",
                    "licenses/Microsoft.Extensions/THIRD-PARTY-NOTICES.TXT")
@@ -51,11 +52,12 @@ def source_notice(revision):
     return data
 
 
-def verify_licenses(feed, version, rid, unpacked, revision, *, combined=False):
+def verify_licenses(feed, version, rid, unpacked, revision, *, combined=False, core=False):
     def expected(name):
         return source_notice(revision) if name == "SOURCE.md" else (ROOT / name).read_bytes()
 
-    for name in CLI_NOTICES:
+    notices = CORE_NOTICES if core else CLI_NOTICES
+    for name in notices:
         if (unpacked / name).read_bytes() != expected(name):
             raise RuntimeError(f"Bundle does not match repository: {name}")
     for name in RUNTIME_NOTICES:
@@ -67,7 +69,11 @@ def verify_licenses(feed, version, rid, unpacked, revision, *, combined=False):
             spec = ET.fromstring(archive.read(f"{package}.nuspec"))
             if spec.findtext("{*}metadata/{*}license[@type='expression']") != LICENSE_EXPRESSION:
                 raise RuntimeError(f"{package} must declare {LICENSE_EXPRESSION} in its nuspec")
-            for name in (PROJECT_NOTICES if package == "Faber.Sdk" else CLI_NOTICES):
+            if core:
+                for entry in archive.namelist():
+                    if "plugins" in entry.lower().split("/") or entry.lower().endswith(".supercli.json"):
+                        raise RuntimeError(f"Unexpected driver file in {package}: {entry}")
+            for name in (PROJECT_NOTICES if package == "Faber.Sdk" else notices):
                 # The common index and SDK may come from a checkout with different line endings.
                 actual, wanted = archive.read(name), expected(name)
                 if combined and package in ("Faber.Cli", "Faber.Sdk"):
@@ -76,7 +82,7 @@ def verify_licenses(feed, version, rid, unpacked, revision, *, combined=False):
                 if actual != wanted:
                     raise RuntimeError(f"{package} does not match repository: {name}")
             if package == f"Faber.Cli.{rid}":
-                for name in CLI_NOTICES + RUNTIME_NOTICES:
+                for name in notices + RUNTIME_NOTICES:
                     if archive.read(f"tools/any/{rid}/{name}") != (unpacked / name).read_bytes():
                         raise RuntimeError(f"{package} does not match bundle: {name}")
 
@@ -126,8 +132,9 @@ def fixture_source(rid):
 
 
 def publish_test_drivers(rid, feed, version, temp):
-    # Only the SDK under test comes from the release feed. The native host and both
-    # official drivers restored the fixture's upstream dependencies on this machine.
+    # Only the SDK under test comes from the release feed. The native host and
+    # fixture restore supply upstream dependencies on this machine.
+    run("dotnet", "restore", ROOT / "tests/fixtures/StatusPlugin", "-r", rid, "--artifacts-path", temp / "upstream")
     global_packages = fixture_source(rid)
     config = ET.Element("configuration")
     sources = ET.SubElement(config, "packageSources")
@@ -166,7 +173,7 @@ def cleanup_publish_directory(directory):
     directory.cleanup()
 
 
-def verify_archive(archive, feed, version, rid, revision, temp, *, combined=False):
+def verify_archive(archive, feed, version, rid, revision, temp, *, combined=False, core=False):
     framework = ET.parse(CLI).findtext("PropertyGroup/TargetFramework")
     exe = "faber.exe" if rid.startswith("win-") else "faber"
     unpacked = temp / "unpacked"
@@ -174,13 +181,13 @@ def verify_archive(archive, feed, version, rid, revision, temp, *, combined=Fals
         shutil.unpack_archive(archive, unpacked)
     else:
         shutil.unpack_archive(archive, unpacked, filter="data")
-    verify_licenses(feed, version, rid, unpacked, revision, combined=combined)
+    verify_licenses(feed, version, rid, unpacked, revision, combined=combined, core=core)
     actual = subprocess.check_output([unpacked / exe, "--version"], text=True,
                                      env={**os.environ, "FABER_HOME": str(temp / "version-home")})
     if actual.strip() != version:
         raise RuntimeError(f"CLI reports {actual.strip()!r}, expected {version}")
     smoke = ROOT / "scripts/smoke_bundle.py"
-    run(sys.executable, "-B", smoke, unpacked / exe, "--bundle")
+    run(sys.executable, "-B", smoke, unpacked / exe, "--core" if core else "--bundle")
     tools = temp / "installed-tools"
     config = temp / "NuGet.Config"
     config.write_text("<configuration><packageSources><clear/></packageSources></configuration>",
@@ -195,7 +202,7 @@ def verify_archive(archive, feed, version, rid, revision, temp, *, combined=Fals
     launcher = shutil.which("faber", path=str(tools))
     if not launcher:
         raise RuntimeError(f"dotnet tool install did not create a faber launcher in {tools}")
-    run(sys.executable, "-B", smoke, launcher)
+    run(sys.executable, "-B", smoke, launcher, *(("--core",) if core else ()))
     installed, = tools.rglob(f"tools/any/{rid}/{exe}")
     for path in unpacked.rglob("*"):
         if path.is_file() and (installed.parent / path.relative_to(unpacked)).read_bytes() != path.read_bytes():
@@ -204,6 +211,18 @@ def verify_archive(archive, feed, version, rid, revision, temp, *, combined=Fals
     run(sys.executable, "-B", ROOT / "tests/plugins/third_party_smoke.py", unpacked / exe, *fixtures)
 
     return unpacked
+
+
+def check_core_files(bundle, rid):
+    exe = "faber.exe" if rid == "win-x64" else "faber"
+    required = set(CORE_NOTICES + RUNTIME_NOTICES) | {exe}
+    actual = {p.relative_to(bundle).as_posix() for p in bundle.rglob("*") if p.is_file()}
+    optional = {"Faber.Sdk.xml"}
+    if rid == "win-x64":
+        optional.add("aspnetcorev2_inprocess.dll")  # Included by the ASP.NET Core runtime pack.
+    extra = actual - required - optional
+    if extra or required - actual or (bundle / "plugins").exists():
+        raise RuntimeError(f"Invalid core inventory: extra={sorted(extra)}, missing={sorted(required - actual)}")
 
 
 def build(rid, output, verify, *, preview_version=None):
@@ -238,20 +257,19 @@ def build(rid, output, verify, *, preview_version=None):
         # Apple's Native AOT linker can produce a .dSYM directory even with DebugType=none.
         # Exclude it before the SDK packs PublishDir so every wrapper sees the same payload.
         run("dotnet", "pack", CLI, *common, "-r", rid, f"-p:PublishDir={publish}{os.sep}",
-            "-p:DebugType=none", "-p:CopyOutputSymbolsToPublishDirectory=false")
+            "-p:DebugType=none", "-p:CopyOutputSymbolsToPublishDirectory=false",
+            "-p:FaberBuildPlugins=false")
         run("dotnet", "pack", CLI, *common, "-p:FaberBuildPlugins=false")
         run("dotnet", "pack", SDK, *common)
         for package in (f"Faber.Cli.{rid}", "Faber.Cli", "Faber.Sdk"):
             if not (feed / f"{package}.{version}.nupkg").is_file():
                 raise RuntimeError(f"Missing {package} package")
-        for brand in ("bambu", "moonraker"):
-            if not list((publish / "plugins" / brand).glob("*.supercli.json")):
-                raise RuntimeError(f"Missing {brand} manifest in native publication")
+        check_core_files(publish, rid)
         archive = shutil.make_archive(str(output / f"faber-{version}-{rid}"),
                                       "zip" if rid.startswith("win-") else "gztar", publish)
         print(f"Bundle: {archive}", flush=True)
         if verify:
-            verify_archive(Path(archive), feed, version, rid, revision, temp)
+            verify_archive(Path(archive), feed, version, rid, revision, temp, core=True)
         return Path(archive)
     finally:
         cleanup_publish_directory(directory)
