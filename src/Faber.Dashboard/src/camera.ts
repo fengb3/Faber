@@ -5,7 +5,7 @@ import type { Display, ReadingSource } from './feed';
 import type { CameraAccess } from './component-context';
 import { liveFrames, snapshotFrame } from './camera-stream';
 import { CameraPlayer, copyPicture, showSnapshot, supportsLive, UnsupportedLive } from './camera-player';
-import { alertStatus } from './alerts';
+import { alertCode, alertStatus } from './alert-status';
 
 const icons = {
     refresh: 'M20 11a8 8 0 1 0-2 7 M20 4v7h-7',
@@ -443,7 +443,7 @@ export class CameraPanel extends LitElement {
         if (!this.feed?.topics.includes('printer.cameras')) return nothing;
         const sample = this.#display?.loss ? undefined : this.#display?.sample;
         const progress = sample?.job?.phase === 'idle' ? null : sample?.progress;
-        const { active: alerts, partial } = alertStatus(this.#display);
+        const { active: alerts } = alertStatus(this.#display);
         const printer = this.feed.printerId;
         const snapshot = this.#lens && lensPath(this.#lens, printer, 'snapshot');
         const live = this.#lens && lensPath(this.#lens, printer, 'live');
@@ -463,9 +463,8 @@ export class CameraPanel extends LitElement {
                     ${this.#full && this.#overlay ? html`<div class="camera-overlay">
                         ${progress?.percent == null ? '暂无打印进度' : '进度 ' + progress.percent + '%'}
                         ${progress?.remainingMinutes == null ? nothing : ' · 剩余 ' + progress.remainingMinutes + ' 分钟'}
-                        ${alerts.slice(0, 3).map(item => html`<div>告警 ${item.source} · ${item.code}${item.confirmed ? '' : ' · 待核实'}</div>`)}
+                        ${alerts.slice(0, 3).map(item => html`<div>告警 ${alertCode(item)}</div>`)}
                         ${alerts.length > 3 ? html`<div>另有 ${alerts.length - 3} 条告警</div>` : nothing}
-                        ${partial ? html`<div>告警清单待核实</div>` : nothing}
                     </div>` : nothing}
                 </div>
                 ${this.#full ? html`<button class="camera-reveal" ?hidden=${!this.#hidden}

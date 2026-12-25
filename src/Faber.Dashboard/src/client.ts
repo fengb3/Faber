@@ -22,6 +22,7 @@ export interface PartGroup {
 
 export interface AlertItem {
     alertId: string;
+    attr?: number | null;
     code: number;
     confirmed: boolean;
     observedAt?: string;

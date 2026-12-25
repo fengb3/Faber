@@ -2,7 +2,8 @@ import { html, render } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
 import { FaberClient, Unauthorized } from './client';
 import type { Printer } from './client';
-import { alertStatus } from './alerts';
+import './alerts';
+import { alertStatus } from './alert-status';
 import { Feed } from './feed';
 import { defineReadingElements, ReadingElement, states } from './readings';
 import { definePartElements } from './parts';
@@ -61,10 +62,10 @@ function rememberPage(page: string) {
     }
 }
 
-function tab(title = homeTitle, count = 0, partial = false) {
-    const text = count ? '⚠ ' + count + ' 条告警 · ' + title : partial ? '⚠ 告警待核实 · ' + title : title;
+function tab(title = homeTitle, count = 0) {
+    const text = count ? '⚠ ' + count + ' 条告警 · ' + title : title;
     if (document.title !== text) document.title = text;
-    const favicon = count || partial ? alertIcon : normalIcon;
+    const favicon = count ? alertIcon : normalIcon;
     if (icon.getAttribute('href') !== favicon) icon.setAttribute('href', favicon);
 }
 
@@ -73,7 +74,7 @@ function updateTab() {
     const count = values.reduce((total, value) => total + value.active.length, 0);
     const device = roster.find(item => item.id === selection);
     const label = device?.name ?? (overview.size ? '多机概览' : '');
-    tab(label ? label + ' · Faber' : homeTitle, count, values.some(value => value.partial));
+    tab(label ? label + ' · Faber' : homeTitle, count);
 }
 
 function watchTitle(next: Feed) {

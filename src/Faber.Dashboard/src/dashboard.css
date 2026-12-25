@@ -139,6 +139,7 @@ footer { margin-top: 16px; color: var(--muted); font-size: .81rem }
 footer { padding-bottom: 20px }
 a { color: inherit; margin-left: .5rem; text-underline-offset: 3px }
 .alert-panel, .overview-card { background:var(--faber-surface); border:1px solid var(--line); border-radius:16px; padding:var(--faber-space) }
+faber-alerts:not(:has(.alert-panel)) { display:none }
 .alert-panel { margin-bottom:1rem }
 .alert-panel[data-warning] { background:var(--warning-surface); border-color:var(--warning-line); color:var(--warning-text) }
 .alert-panel h2, .overview-card h2 { font-size:1.15rem; margin:0; overflow-wrap:anywhere }

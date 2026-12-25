@@ -351,7 +351,22 @@ async function exercise(browser, origin, mobile) {
     sample(ids[0], 'update', { alert: statusData(ids[0], 321).alert });
     await eventually(() => list.locator('li').count(), 1);
     sample(ids[0], 'update', { alert: statusData(ids[0], null).alert });
-    await page.getByText('无当前告警').waitFor({ state: 'attached' });
+    await list.locator('.alert-panel').waitFor({ state: 'detached' });
+    const missing = { source: 'mc_print_error_code', coverage: 'partial', active: [] };
+    const held = statusData(ids[0], 321).alert.sources[0];
+    held.active[0].confirmed = false;
+    sample(ids[0], 'update', { alert: { sources: [missing, held] } });
+    await page.locator('faber-readings').getByText('告警状态待核实').waitFor({ state: 'attached' });
+    assert.equal(await list.isVisible(), false);
+    assert.equal(await page.locator('.camera-overlay').getByText(/告警/).count(), 0);
+    const real = statusData(ids[0], 987654).alert.sources[0];
+    real.active[0].attr = 0;
+    sample(ids[0], 'update', { alert: { sources: [missing, held, real] } });
+    await page.getByText('告警 hms · 987654 · attr 0', { exact: true }).waitFor();
+    assert.equal(await list.locator('li').count(), 1);
+    await list.getByText('hms · 987654 · attr 0').waitFor({ state: 'attached' });
+    sample(ids[0], 'update', { alert: statusData(ids[0], null).alert });
+    await list.locator('.alert-panel').waitFor({ state: 'detached' });
     await eventually(() => page.title(), '回放甲 · Faber');
     assert.notEqual(await page.locator('link[rel=icon]').getAttribute('href'), warningIcon);
     assert.equal(await page.getByText('告警 hms · 321', { exact: true }).count(), 0);
@@ -649,7 +664,7 @@ async function exerciseOverview(browser, origin) {
     assert.equal(await phone.page.title(), '⚠ 2 条告警 · 多机概览 · Faber');
 
     await desktop.page.getByRole('button', { name: '查看 回放甲改名' }).click();
-    await desktop.page.getByText('无当前告警').waitFor();
+    await desktop.page.locator('faber-readings').getByText('无当前告警').waitFor({ state: 'attached' });
     assert.equal(await desktop.page.evaluate(() => localStorage.getItem('faber.lastPage')), newId);
     assert.equal(await desktop.page.locator('faber-alerts li').count(), 0);
     await desktop.page.getByLabel('打印机').selectOption(ids[1]);
