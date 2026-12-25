@@ -272,21 +272,22 @@ faber printer watch --printerName home --output markdown
 
 ## 常驻服务
 
-配对客户端可以读取本机登记和当前打印状态，从 0.3.1 起还可以订阅进度。0.3.2 起服务启动后会主动读取所有登记设备，包括空闲设备。退出全部客户端后仍会读取，停止服务才会结束监看。原有 CLI 仍可独立运行，登记、凭据更新、部件和任务控制继续使用本机命令。升级时可沿用原登记和凭据。
+默认只有本机能查看。执行 `faber serve` 后，直接打开 <http://127.0.0.1:8787/>。新浏览器、无痕窗口和刷新页面都无需配对。服务在后台监看全部登记设备，关闭页面后仍会读取，停止服务才会结束。加 `--foreground` 可在前台运行，按 Ctrl+C 停止。每个登记目录只运行一个实例，不注册开机自启。
 
 ```sh
-faber serve                                  # 后台启动，默认 127.0.0.1:8787
+faber serve
 faber serve status
-faber serve pair --client-name "工作台手机"    # 配对码仅交给对应客户端，5 分钟内兑换一次
-faber serve clients
-faber serve restart                          # 在原监听地址后台重启
-faber serve revoke --client-id <客户端UUID>
 faber serve stop
+# 明确共享给本机指定私有 IPv4 所在的受信网段，按实际网络替换两项
+faber serve --host 192.168.1.10 --share-lan 192.168.1.0/24 --port 8787
+faber serve restart                          # 重新校验并沿用当前共享范围
+faber serve stop
+faber serve                                  # 关闭共享后仅限本机
 ```
 
-每个登记目录只运行一个实例。前台可用 `faber serve --foreground`，按 Ctrl+C 停止。需要另一台电脑访问时，先停止旧实例，再用 `faber serve --host 192.168.1.10 --port 8787` 指定本机的局域网 IP。HTTP 明文传输配对码、令牌和读数，仅限本机或受信局域网。后台模式不注册开机自启。
+**共享范围**　上例同时保留本机入口和手机入口 `http://192.168.1.10:8787/`。指定处于启用状态的单个接口地址，网段须为规范的 RFC 1918 私有 IPv4 CIDR，包含该地址且不大于接口子网。仅填写非回环 `--host`、通配地址、公网地址或跨网段范围都会被拒绝。服务按连接对端和 Host 校验，忽略转发头。防火墙也应仅放行所选接口、端口和受信网段。切换网络前停止共享。
 
-**打开 Dashboard**　在本机访问 `http://127.0.0.1:8787/`。若按上例监听局域网地址，在同一受信网络的手机上打开 `http://192.168.1.10:8787/`，按实际地址替换。页面随 CLI 分发，不需要外网或 Node.js。输入上面 `serve pair` 返回的 `code` 后，浏览器在该站点的本地存储中保存授权令牌。请勿在共享浏览器上保存授权。清除站点数据后需要重新配对，撤销服务端授权请用 `serve revoke`。
+**谁能看**　本机进程及共享范围内所有能连上的设备均可查看全部登记名称、设备标识与地址、任务、告警、部件、截图和实况。没有逐台浏览器授权或撤销。只在可信环境使用明文 HTTP，不要直接暴露到公网、转发端口或无认证代理。需要远程访问时，部署方须在反向代理等外层对页面、API、WebSocket 和媒体统一认证并终止 TLS，后端保持回环，代理设置与后端匹配的 Host，仅显式信任受控浏览器来源。打印机 LAN 访问码、驱动认证和本地凭据存储不变。设备登记、配置、凭据管理与打印控制仍仅通过本机 CLI。
 
 Dashboard 显示当前打印机的连接状态、任务名、阶段、进度、层数、预计剩余时间和结束结果。展开「任务详情」可查看原始状态、盘号、已跳打印件和错误码。进度达到 100% 仍需等待服务确认结束结果。列表为空时先用本机 CLI [登记打印机](#连接第一台打印机)，再点「重新加载」。
 
@@ -294,7 +295,7 @@ Dashboard 显示当前打印机的连接状态、任务名、阶段、进度、�
 
 在任务下方查看温区、风扇、灯光和耗材料槽。登记多台设备时，可用页面顶部的「打印机」列表切换。部件读数按设备上报能力显示，耗材色块保留报告的颜色。断线时保留带观测时间且标记失效的读数，恢复后以新快照替换。[部件与耗材验收清单](docs/versions/0.4.x-dashboard.md#v042)
 
-浏览器与服务断开或打印机失联时，页面标明中断位置，将最后的任务和进度读数淡化并标为失效。观测时间按浏览器本地时间显示。旧读数仅保留在当前页面内存中，重连后按首份快照刷新。确认授权失效时清空读数并返回配对页。
+浏览器与服务断开或打印机失联时，页面标明中断位置，将最后的任务和进度读数淡化并标为失效。观测时间按浏览器本地时间显示。旧读数仅保留在当前页面内存中，重连后按首份快照刷新。服务拒绝访问时清空读数并提示检查范围。
 
 支持取帧的相机默认获取一帧截图，点「播放实况」进入连续观看。可在「加载策略」中选定时截图、自动实况或仅打印中自动实况。相机全屏可叠加进度、剩余时间和活动告警，闲置后可用触摸、鼠标或键盘唤回控件。实况中断时标注历史画面并重试，仍可切回截图。屏幕常亮依赖浏览器和当前地址支持，受信 LAN 的普通 HTTP 地址可使用设备的屏幕超时设置。[相机与联合验收](docs/versions/0.4.x-dashboard.md#v043)
 
@@ -302,9 +303,9 @@ Dashboard 显示当前打印机的连接状态、任务名、阶段、进度、�
 
 服务只使用为当前登记和连接目标保存的凭据，前台、后台、自动监看和 HTTP 单次查询遵循同一规则。需要认证时用 `faber printer auth set --printerName <别名>` 为指定设备保存凭据。独立 CLI 查询仍可在没有已保存凭据时使用驱动指定的环境变量。
 
-客户端向 `POST /api/v1/pair` 提交 JSON `{"code":"PAIRING_CODE"}`，保存返回的 `clientId` 和 `accessToken`。后续请求在请求头中携带 `Authorization: Bearer CLIENT_TOKEN`。用 `GET /api/v1/printers` 获取列表，再用登记 UUID 查询 `GET /api/v1/printers/{id}` 和 `GET /api/v1/printers/{id}/status`。列表包含离线设备。状态每次重新采样，失败时返回[明确的错误码](docs/proposals/serve-api.md#http-查询)。请勿将密钥写进 URL 或日志。
+用 `GET /api/v1/printers` 获取列表，再用登记 UUID 查询 `GET /api/v1/printers/{id}` 和 `GET /api/v1/printers/{id}/status`。列表包含离线设备。状态每次重新采样，失败时返回[明确的错误码](docs/proposals/serve-api.md#http-查询)。请勿将密钥写进 URL 或日志。
 
-用 `GET /api/v1/topics?printerId=<UUID>` 发现主题，连接 `ws://127.0.0.1:8787/api/v1/events`，在 5 秒内用 `auth` 帧认证，再订阅 `printer.progress`。同机共享采样，先收快照，后按主题替换。重连时重新认证和订阅。参见[协议示例](docs/proposals/serve-api.md#websocket-消息)、[PowerShell 客户端](scripts/serve-check.ps1)和[X2D 双客户端验收](docs/versions/x2d-serve-acceptance.md#v031)。
+用 `GET /api/v1/topics?printerId=<UUID>` 发现主题，连接 `ws://127.0.0.1:8787/api/v1/events`，收到 `ready` 后直接订阅 `printer.progress`。同机共享采样，先收快照，后按主题替换。重连时重新等待就绪并订阅。参见[协议示例](docs/proposals/serve-api.md#websocket-消息)、[PowerShell 客户端](scripts/serve-check.ps1)和[X2D 双客户端验收](docs/versions/x2d-serve-acceptance.md#v031)。
 
 0.3.2 新增 `GET /api/v1/printers/{id}/connection` 和 `printer.connection`。可与 `printer.progress` 一起订阅。失联时进度为 `null`，恢复时用新快照替换全部订阅读数。[连接状态和错误码](docs/proposals/serve-api.md#连接异常) · [X2D 断线恢复验收](docs/versions/x2d-serve-acceptance.md#v032)
 
@@ -314,13 +315,13 @@ Dashboard 显示当前打印机的连接状态、任务名、阶段、进度、�
 
 0.3.5 增加[五个部件主题](docs/proposals/serve-api.md#部件状态)。在 PowerShell 中给脚本加 `-Parts temperature,fans,lights,feeders,cameras`，或单选 `-Parts cameras`。需更新同版拓竹插件，镜头状态订阅不会启动视频。
 
-0.3.6 增加[授权相机接口](docs/proposals/serve-api.md#camera-urls)。从 `printer.cameras` 的 `items[].values` 读取 `snapshotUrl` 或 `liveUrl`，向同一服务发送带 Bearer 请求头的 GET。截图返回一个 H.264 关键帧，实况是逐帧 `multipart/mixed`。同一镜头共享实况，断流后自动重新取流。只在受信网络使用，不把令牌放进链接。
+0.3.6 增加[只读相机接口](docs/proposals/serve-api.md#camera-urls)。从 `printer.cameras` 的 `items[].values` 读取 `snapshotUrl` 或 `liveUrl`，向同一服务直接发送 GET。截图返回一个 H.264 关键帧，实况是逐帧 `multipart/mixed`。同一镜头共享实况，断流后自动重新取流。只在受信网络使用。
 
 **升级与回退**　升级前先停止旧服务，退出使用相同登记目录的 CLI 和监看进程。在本机安全备份原登记目录和凭据，勿上传备份。新版可沿用旧登记。跟踪打印时，除盘号和上一设备任务号外，还可能写入工程路径摘要 `projectKey` 和任务号缺测时间 `lastNumberGap`。旧 CLI 严格检查登记格式，可能提示“打印机登记文件格式无效或内容损坏”。即使版本号相同，不同验收构建也可能有此差异。
 
 服务、CLI 与驱动请使用同一套构建。试用时另设临时 `FABER_HOME`。回退前先停服务并退出新版 CLI，切回旧构建及升级前备份的配套登记和凭据。没有备份时，用独立空目录重新登记并授权。不要让旧版直接读写新版登记，也不要手工删字段或覆盖新版目录。
 
-本机管理命令和 HTTP 接口输出 JSON。授权记录保存在登记目录的 `serve/clients.json`，其中只存客户端 ID、名称及令牌摘要。令牌跨重启有效，未兑换的配对码在服务退出后失效。丢失令牌时撤销原授权，重新配对。
+**旧客户端迁移**　新版忽略并保留 `serve/clients.json` 及浏览器原有 `faber.accessToken`，不兑换、不读取、不发送。回退旧版本时这些授权可能重新生效。移除旧脚本中的 `serve pair/clients/revoke`、`POST /api/v1/pair`、Bearer 和 WebSocket `auth`，同时更新页面、SDK 和轮询脚本。旧服务没有网段声明时，用新版重启会退回本机。旧 `FABER_DASHBOARD_ORIGINS` 不会自动启用免配对跨域读取，核对后改用 [受信宿主配置](docs/dashboard-integration.md)。
 
 ## 当前可用命令
 

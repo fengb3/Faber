@@ -125,12 +125,9 @@ function Receive-EventFrame([string]$Expected, [string]$RequestId) {
                 if ($Expected -in 'update', 'unsubscribed') { continue }
                 throw '数据顺序不匹配'
             }
-            if ($frame.type -cne $Expected -or $frame.requestId -isnot [string] -or $frame.requestId -cne $RequestId) {
-                throw '响应不匹配'
-            }
-            if ($Expected -eq 'ready') {
-                if ($frame.clientId -ne $grant.clientId) { throw '授权不匹配' }
-            } elseif ($frame.subId -cne 'screen') { throw '订阅不匹配' }
+            if ($frame.type -cne $Expected) { throw '响应不匹配' }
+            if ($Expected -ne 'ready' -and ($frame.requestId -isnot [string] -or
+                $frame.requestId -cne $RequestId -or $frame.subId -cne 'screen')) { throw '订阅不匹配' }
             [Console]::WriteLine($frame.type)
             return
         } while ($true)
@@ -155,14 +152,9 @@ function Close-EventConnection {
 }
 
 try {
-    Write-ReadyStage 'input'
-    $code = if ($inputPipe) { [Console]::ReadLine() } else { Read-Host '一次性配对码' -MaskInput }
-    Write-ReadyStage 'pair'
     $options = @{NoProxy=$true; MaximumRedirection=0; TimeoutSec=10}
-    $grant = Invoke-RestMethod "$api/pair" -Method Post -Body (@{code=$code} | ConvertTo-Json) -ContentType 'application/json' @options
-    $headers = @{Authorization="Bearer $($grant.accessToken)"}
     Write-ReadyStage 'topics'
-    $topics = Invoke-RestMethod "$api/topics?printerId=$PrinterId" -Headers $headers @options
+    $topics = Invoke-RestMethod "$api/topics?printerId=$PrinterId" @options
     if ('printer.progress' -notin $topics.items.topic) { throw '缺少进度主题' }
     if ($Connection -and 'printer.connection' -notin $topics.items.topic) { throw '缺少连接主题' }
     if ($Job -and 'printer.job' -notin $topics.items.topic) { throw '缺少任务主题' }
@@ -181,18 +173,15 @@ try {
                 $limit = [Threading.CancellationTokenSource]::new(10000)
                 try { $socket.ConnectAsync($events, $limit.Token).GetAwaiter().GetResult() | Out-Null }
                 finally { $limit.Dispose() }
-                Write-ReadyStage 'auth'
                 $inbox = [FaberEventInbox]::new($socket)
-                $request = (++$sequence).ToString()
-                Send-EventCommand @{op='auth'; requestId=$request; accessToken=$grant.accessToken}
                 Write-ReadyStage 'reply'
-                Receive-EventFrame 'ready' $request
+                Receive-EventFrame 'ready'
                 Start-ProgressSubscription
             }
             'n' { Receive-EventFrame 'update' }
             'f' { Receive-EventFrame 'frame' }
             'h' {
-                $reading = Invoke-RestMethod "$api/printers/$PrinterId/connection" -Headers $headers @options
+                $reading = Invoke-RestMethod "$api/printers/$PrinterId/connection" @options
                 [Console]::WriteLine(($reading | ConvertTo-Json -Depth 4 -Compress))
             }
             'u' {
@@ -209,7 +198,7 @@ try {
         if ($null -eq $action) { return }
     }
 } catch {
-    [Console]::Error.WriteLine('验收中断，请核对地址、配对、设备 ID、连接及命令顺序。等待更新最多 120 秒。')
+    [Console]::Error.WriteLine('验收中断，请核对地址、查看范围、设备 ID、连接及命令顺序。等待更新最多 120 秒。')
     exit 1
 } finally {
     Close-EventConnection

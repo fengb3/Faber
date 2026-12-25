@@ -16,11 +16,11 @@ internal sealed record ProgressReading(DateTime ObservedAt, int? Percent, int? L
         && Layer == other.Layer && TotalLayers == other.TotalLayers && RemainingMinutes == other.RemainingMinutes;
 }
 
-internal sealed record Command(string Op, string RequestId, string? AccessToken = null, string? SubId = null,
+internal sealed record Command(string Op, string RequestId, string? SubId = null,
     string[]? Topics = null, Guid[]? PrinterIds = null);
 
 internal sealed record Frame(string Type, string? RequestId = null, string? SubId = null, Guid? PrinterId = null,
-    Dictionary<string, JsonElement?>? Data = null, Guid? ClientId = null, string? Code = null, string? Message = null);
+    Dictionary<string, JsonElement?>? Data = null, string? Code = null, string? Message = null);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, AllowDuplicateProperties = false,
     UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
@@ -128,8 +128,7 @@ internal sealed class StateHub(Func<IReadOnlyList<RegisteredPrinter>> registered
     {
         lock (gate)
         {
-            if (command is not { SubId: { Length: > 0 and <= 128 } key, RequestId: { Length: > 0 and <= 128 } id }
-                || command.AccessToken is not null)
+            if (command is not { SubId: { Length: > 0 and <= 128 } key, RequestId: { Length: > 0 and <= 128 } id })
             {
                 Invalid(client, command);
                 return;

@@ -14,7 +14,7 @@ class ReadyTests(unittest.TestCase):
     def test_stage_notifications_do_not_restart_the_deadline(self):
         reader, process = MagicMock(), MagicMock()
         result = reader.submit.return_value.result
-        result.side_effect = ["@stage pair\n", "@stage topics\n", TimeoutError()]
+        result.side_effect = ["@stage compile\n", "@stage topics\n", TimeoutError()]
         with patch("smoke_bundle.time.monotonic", side_effect=[0, 0, 5, 5, 11, 11]):
             with self.assertRaisesRegex(TimeoutError, "events-a.*topics"):
                 wait_ready(reader, process, "events-a")
@@ -24,11 +24,11 @@ class ReadyTests(unittest.TestCase):
         reader, process = MagicMock(), MagicMock()
         result = reader.submit.return_value.result
         for line in ("", "@stage secret", "secret", "subscribed"):
-            result.side_effect = ["@stage auth\n", line]
-            with self.assertRaisesRegex(AssertionError, "events-b.*auth") as failure:
+            result.side_effect = ["@stage upgrade\n", line]
+            with self.assertRaisesRegex(AssertionError, "events-b.*upgrade") as failure:
                 wait_ready(reader, process, "events-b")
             self.assertNotIn("secret", str(failure.exception))
-        result.side_effect = ["@stage auth\n", "ready\n"]
+        result.side_effect = ["@stage upgrade\n", "ready\n"]
         wait_ready(reader, process, "events-b")
 
 

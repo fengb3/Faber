@@ -19,7 +19,7 @@ try
     if (Console.IsOutputRedirected)
         builder.Services.AddSingleton<Func<TextWriter>>(WatchOutput.Open);
     // Local service administration must remain available even if a plugin has since broken.
-    bool management = args is ["serve", "status" or "stop" or "clients" or "revoke" or "pair" or "restart", ..];
+    bool management = args is ["serve", "status" or "stop" or "restart", ..];
     builder.Services.AddSingleton(management ? new DriverCatalog(new HashSet<string>(StringComparer.Ordinal)) : DriverCatalog.Load(builder));
     builder.Services.AddScoped(sp => new PrinterRegistry(sp.GetRequiredService<PrinterDrivers>()));
     var app = PrinterApplication.Build(builder);

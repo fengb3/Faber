@@ -14,7 +14,7 @@ internal sealed class DashboardOrigins
         foreach (string entry in (configured ?? "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
         {
             if (entry != Canonical(entry))
-                throw new InvalidOperationException("FABER_DASHBOARD_ORIGINS 必须填写规范的 HTTP(S) 来源，不含路径或通配符。");
+                throw new InvalidOperationException("FABER_DASHBOARD_TRUSTED_ORIGINS 必须填写规范的 HTTP(S) 来源，不含路径或通配符。");
             origins.Add(entry);
         }
     }
@@ -26,7 +26,9 @@ internal sealed class DashboardOrigins
         var request = context.Request;
         var headers = context.Response.Headers;
         headers.Vary = "Origin";
-        if (!request.Headers.TryGetValue("Origin", out var values)) return !HttpMethods.IsOptions(request.Method);
+        if (!request.Headers.TryGetValue("Origin", out var values))
+            return !HttpMethods.IsOptions(request.Method)
+                && request.Headers["Sec-Fetch-Site"].ToString() is "" or "none" or "same-origin";
         if (values.Count != 1 || values[0] is not string origin || origin != Canonical(origin)) return false;
         if (origin == Canonical(request.Scheme + "://" + request.Host)) return !HttpMethods.IsOptions(request.Method);
         if (!origins.Contains(origin)) return false;
@@ -38,8 +40,8 @@ internal sealed class DashboardOrigins
             return true;
         }
 
-        headers.AccessControlAllowMethods = "GET, POST";
-        headers.AccessControlAllowHeaders = "Authorization, Content-Type";
+        if (request.Headers.AccessControlRequestMethod != "GET") return false;
+        headers.AccessControlAllowMethods = "GET";
         context.Response.StatusCode = StatusCodes.Status204NoContent;
         return true;
     }

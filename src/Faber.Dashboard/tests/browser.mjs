@@ -66,34 +66,13 @@ async function exercise(browser, origin) {
         if (process.env.FABER_SCREENSHOTS)
             await page.screenshot({ path: join(process.env.FABER_SCREENSHOTS, name + '.png'), fullPage: true });
     };
-    const pair = async () => {
-        const { code } = run('serve', 'pair', '--client-name', 'browser-test');
-        await page.locator('#code').fill(code);
-        await page.locator('form button').click();
-    };
-    const revoke = async (offline = false) => {
-        const [{ clientId }] = run('serve', 'clients');
-        run('serve', 'revoke', '--client-id', clientId);
-        if (offline) await page.context().setOffline(false);
-        await page.getByText('授权已失效', { exact: false }).waitFor();
-        assert.equal(await page.locator('faber-readings, faber-progress, faber-parts, faber-camera, faber-alerts').count(), 0);
-        assert.equal(await page.evaluate(() => localStorage.getItem('faber.accessToken')), null);
-        assert.ok(!(await page.content()).includes('Demo'));
-    };
-
     await page.goto(origin);
-    await page.locator('#code').waitFor();
-    await capture('desktop-pair');
-    await page.setViewportSize({ width: 375, height: 812 });
-    await capture('mobile-pair');
-    await page.locator('#code').fill('0000000000000000');
-    await page.locator('form button').click();
-    await page.getByText('配对码无效', { exact: false }).waitFor();
-    await pair();
     await page.getByText('尚未登记打印机').waitFor();
+    assert.equal(await page.locator('#code').count(), 0);
+    await capture('desktop-empty');
+    await page.setViewportSize({ width: 375, height: 812 });
     await capture('mobile-empty');
-    await revoke();
-    await pair();
+    await page.reload();
     await page.getByText('尚未登记打印机').waitFor();
     run('printer', 'register', 'moonraker', '--printerName', 'Demo', '--host', '127.0.0.1:' + printer.address().port);
     await page.reload();
@@ -132,7 +111,7 @@ async function exercise(browser, origin) {
     progress = 0.30;
     await dial.getByText('30%').waitFor();
     // A second browser stays online so we know the service has sampled 65% before reconnect.
-    const witness = await browser.newPage({ storageState: await page.context().storageState() });
+    const witness = await browser.newPage();
     await witness.route('**/*', localOnly);
     await witness.goto(origin);
     await witness.locator('faber-progress').getByText('30%').waitFor();
@@ -143,7 +122,7 @@ async function exercise(browser, origin) {
     progress = 0.65;
     await witness.locator('faber-progress').getByText('65%').waitFor();
     await list.getByText('30%').waitFor();
-    assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).sort()), ['faber.accessToken', 'faber.lastPage']);
+    assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).sort()), ['faber.lastPage']);
     frames.length = 0;
     await page.context().setOffline(false);
     await dial.getByText('65%').waitFor();
@@ -177,23 +156,22 @@ async function exercise(browser, origin) {
         replacement.close();
         await witness.close();
     }
-    await revoke();
     // No device ID or credential. The service can report this before any LAN I/O.
     run('printer', 'remove', '--printerName', 'Demo');
     run('printer', 'register', 'bambu', '--printerName', 'Incomplete', '--host', '127.0.0.1');
-    await pair();
+    await page.reload();
     await list.getByText('未配置', { exact: true }).waitFor();
     assert.ok(frames.some(frame => frame.type === 'snapshot' && frame.state === 'unconfigured'));
-    await revoke();
     run('printer', 'remove', '--printerName', 'Incomplete');
     run('printer', 'register', 'moonraker', '--printerName', 'Demo', '--host', '127.0.0.1:' + printer.address().port);
-    await pair();
+    await page.reload();
     await list.getByText('88%').waitFor();
     await replayParts(browser, page, origin, localOnly);
     await replayJobs(page, capture);
     await page.context().setOffline(true);
     await list.getByText(/服务连接中断.*已失效/).waitFor();
-    await revoke(true);
+    await page.context().setOffline(false);
+    assert.ok(!commands.includes('auth'));
     assert.deepEqual(failures, []);
     console.log(browser.version(), 'desktop and mobile viewport checks passed');
 }
@@ -378,8 +356,8 @@ async function exerciseThemes(browser, origin, width) {
 }
 
 // Replay the 0.3.5 service frames while retaining actual static asset hosting and CSP.
-async function replayParts(browser, paired, origin, localOnly) {
-    const page = await browser.newPage({ storageState: await paired.context().storageState() });
+async function replayParts(browser, previous, origin, localOnly) {
+    const page = await browser.newPage({ storageState: await previous.context().storageState() });
     page.setDefaultTimeout(12000);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
@@ -387,10 +365,10 @@ async function replayParts(browser, paired, origin, localOnly) {
         if (/Content Security Policy/i.test(message.text())) errors.push('CSP');
     });
     await page.route('**/*', localOnly);
-    let revoked = false;
+    let denied = false;
     const devices = [{ id: 'first', name: 'Dual nozzle', driver: 'bambu', via: 'lan' },
         { id: 'second', name: 'Single slot', driver: 'demo', via: 'lan' }];
-    await page.route('**/api/v1/printers', route => revoked
+    await page.route('**/api/v1/printers', route => denied
         ? route.fulfill({ status: 401 }) : route.fulfill({ json: { items: devices } }));
     await page.route('**/api/v1/topics?*', route => {
         const id = new URL(route.request().url()).searchParams.get('printerId');
@@ -400,10 +378,10 @@ async function replayParts(browser, paired, origin, localOnly) {
     const events = new EventEmitter();
     const commands = [];
     await page.routeWebSocket('**/api/v1/events', route => {
+        route.send(JSON.stringify({ type: 'ready' }));
         route.onMessage(message => {
             const { op, requestId, subId, printerIds, topics } = JSON.parse(message);
             commands.push(op);
-            if (op === 'auth') route.send(JSON.stringify({ type: 'ready', requestId }));
             if (op !== 'subscribe') return;
             const [id] = printerIds;
             assert.deepEqual(topics, id === 'first' ? dashboardTopics
@@ -535,9 +513,9 @@ async function replayParts(browser, paired, origin, localOnly) {
             assert.equal(await card('black').count(), 0);
             assert.equal(await page.getByText('Replay.gcode').count(), 0);
         }
-        revoked = true;
+        denied = true;
         await socket.close();
-        await page.getByText(/授权已失效/).waitFor();
+        await page.getByText(/无法访问服务/).waitFor();
         assert.equal(await panel.count(), 0);
         assert.equal(await independent.locator('dl').count(), 0);
         assert.equal(await page.evaluate(() => localStorage.getItem('faber.accessToken')), null);
@@ -547,7 +525,7 @@ async function replayParts(browser, paired, origin, localOnly) {
     }
 }
 
-// Replay job evidence unavailable from Moonraker. HTTP auth and device discovery remain real.
+// Replay job evidence unavailable from Moonraker. HTTP and device discovery remain real.
 async function replayJobs(page, capture) {
     const list = page.locator('faber-readings');
     const dial = page.locator('faber-progress');
@@ -561,9 +539,9 @@ async function replayJobs(page, capture) {
     const events = new EventEmitter();
     let socket, send;
     await page.routeWebSocket('**/api/v1/events', route => {
+        route.send(JSON.stringify({ type: 'ready' }));
         route.onMessage(message => {
             const { op, requestId, subId, printerIds, topics } = JSON.parse(message);
-            if (op === 'auth') route.send(JSON.stringify({ type: 'ready', requestId }));
             if (op !== 'subscribe') return;
             assert.deepEqual(topics, dashboardTopics);
             events.emit('subscribe', route, (data, type = 'snapshot') =>
@@ -626,6 +604,9 @@ async function replayJobs(page, capture) {
 
 let browser, running;
 try {
+    mkdirSync(join(home, 'serve'));
+    const legacy = join(home, 'serve', 'clients.json');
+    writeFileSync(legacy, 'legacy data left intact');
     await listen(printer);
     const reservation = createServer();
     const port = await listen(reservation);
@@ -636,6 +617,7 @@ try {
     await exercise(browser, 'http://127.0.0.1:' + port);
     await exerciseThemes(browser, 'http://127.0.0.1:' + port, 1280);
     await exerciseThemes(browser, 'http://127.0.0.1:' + port, 375);
+    assert.equal(readFileSync(legacy, 'utf8'), 'legacy data left intact');
 } finally {
     await browser?.close();
     if (running) run('serve', 'stop');

@@ -30,7 +30,7 @@ let statusSub;
 let progress;
 let phase;
 let color;
-let revoked;
+let deniedAccess;
 let cameraDenied;
 let snapshotFails;
 let snapshotDelay;
@@ -57,6 +57,7 @@ function part(response, frame, kind, cut = false) {
 
 const server = createServer((request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1');
+    if (url.hostname !== 'faber.test') return response.writeHead(404).end();
     const asset = assets[url.pathname];
     if (asset) {
         assert.ok(!request.headers.authorization);
@@ -82,9 +83,9 @@ const server = createServer((request, response) => {
         assert.ok(!request.headers.authorization);
         return response.writeHead(200, { 'Content-Type': 'image/png' }).end(Buffer.from('89504e470d0a1a0a', 'hex'));
     }
-    assert.equal(request.headers.authorization, 'Bearer ' + token);
+    assert.ok(!request.headers.authorization);
     response.setHeader('Cache-Control', 'no-store');
-    if (revoked) return response.writeHead(401).end();
+    if (deniedAccess) return response.writeHead(401).end();
     if (url.pathname === '/api/v1/printers') return json(response, { items: registry });
     if (url.pathname === '/api/v1/topics') return json(response, { items: topics.map(topic => ({ topic })) });
     const [, , , , printer, , lens, operation] = url.pathname.split('/');
@@ -197,7 +198,6 @@ async function exercise(browser, origin, mobile) {
         return route.abort();
     });
     await page.addInitScript(({ token, mobile }) => {
-        localStorage.setItem('faber.accessToken', token);
         localStorage.setItem('faber.lastPage', '10000000-0000-0000-0000-000000000001');
         let visibility = document.visibilityState;
         Object.defineProperty(document, 'visibilityState', { get: () => visibility });
@@ -229,12 +229,10 @@ async function exercise(browser, origin, mobile) {
         statusSocket = socket;
         closed = false;
         socket.onClose(() => { closed = true; });
+        socket.send(JSON.stringify({ type: 'ready' }));
         socket.onMessage(message => {
             const command = JSON.parse(message);
-            if (command.op === 'auth') {
-                assert.equal(command.accessToken, token);
-                socket.send(JSON.stringify({ type: 'ready', requestId: 'auth' }));
-            } else if (command.op === 'subscribe') {
+            if (command.op === 'subscribe') {
                 assert.deepEqual(command.topics, topics);
                 statusSub = command.subId;
                 subscriptions++;
@@ -248,7 +246,7 @@ async function exercise(browser, origin, mobile) {
     progress = 32;
     phase = 'running';
     color = 0;
-    snapshotFails = cameraDenied = refusedLive = invalidUrl = revoked = false;
+    snapshotFails = cameraDenied = refusedLive = invalidUrl = deniedAccess = false;
     snapshotDelay = 0;
     await page.goto(origin);
     assert.equal(await page.evaluate(() => isSecureContext), false);
@@ -486,16 +484,16 @@ async function exercise(browser, origin, mobile) {
     await page.getByLabel('加载策略').selectOption('live');
     await page.getByText('实况', { exact: true }).waitFor();
     if (mobile) {
-        // A revoked grant also closes the real server's authenticated socket.
+        // Deny the next HTTP request when the socket reconnects.
         await visibility('hidden');
         await eventually(() => active.size, 0);
-        revoked = true;
+        deniedAccess = true;
         statusSocket.close();
     } else {
         cameraDenied = true;
         [...active][0].drop();
     }
-    await page.getByText('授权已失效', { exact: false }).waitFor();
+    await page.getByText('无法访问服务', { exact: false }).waitFor();
     const beforeVisible = calls.length;
     if (mobile) await visibility('visible');
     await eventually(() => active.size, 0);
@@ -510,7 +508,7 @@ async function exercise(browser, origin, mobile) {
 
 async function exerciseOverview(browser, origin) {
     calls.length = 0;
-    revoked = cameraDenied = snapshotFails = invalidUrl = false;
+    deniedAccess = cameraDenied = snapshotFails = invalidUrl = false;
     snapshotDelay = 0;
     phase = 'running';
     progress = 32;
@@ -525,7 +523,7 @@ async function exerciseOverview(browser, origin) {
         const context = await browser.newContext({
             viewport: { width, height }, hasTouch: width < 400, isMobile: width < 400,
             storageState: { cookies: [], origins: [{ origin, localStorage: [
-                { name: 'faber.accessToken', value: token }, { name: 'faber.cameraPolicy', value: 'live' },
+                { name: 'faber.cameraPolicy', value: 'live' },
             ] }] },
         });
         const page = await context.newPage();
@@ -542,9 +540,9 @@ async function exerciseOverview(browser, origin) {
             return route.continue();
         });
         await page.routeWebSocket('**/api/v1/events', socket => {
+            socket.send(JSON.stringify({ type: 'ready' }));
             socket.onMessage(message => {
                 const { op, subId, printerIds, requestId } = JSON.parse(message);
-                if (op === 'auth') socket.send(JSON.stringify({ type: 'ready', requestId }));
                 if (op !== 'subscribe') return;
                 const send = (printerId, data, type = 'update') =>
                     socket.send(JSON.stringify({ type, printerId, subId, data }));
@@ -659,7 +657,7 @@ async function exerciseOverview(browser, origin) {
 
     phone.denied = true;
     await phone.filters.at(-1).socket.close();
-    await phone.page.getByText('授权已失效', { exact: false }).waitFor();
+    await phone.page.getByText('无法访问服务', { exact: false }).waitFor();
     assert.equal(await phone.page.locator('faber-overview-card').count(), 0);
     assert.equal(await phone.page.evaluate(() => localStorage.getItem('faber.accessToken')), null);
     desktop.filters.at(-1).send(ids[1], { alert: statusData(ids[1], 812).alert });
@@ -673,7 +671,8 @@ await once(server, 'listening');
 const origin = 'http://faber.test:' + server.address().port;
 const browser = await chromium.launch({
     channel: process.env.FABER_BROWSER_CHANNEL,
-    args: ['--host-resolver-rules=MAP faber.test 127.0.0.1', '--no-proxy-server'],
+    // Keep the insecure test origin while routing every request directly to the loopback fixture.
+    proxy: { server: 'http://127.0.0.1:' + server.address().port },
 });
 try {
     await exercise(browser, origin, false);

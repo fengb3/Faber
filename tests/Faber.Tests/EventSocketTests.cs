@@ -14,22 +14,17 @@ namespace Faber.Tests;
 
 public sealed class EventSocketTests : IAsyncLifetime, IDisposable
 {
-    private readonly DirectoryInfo home = Directory.CreateTempSubdirectory("faber-events-");
     private readonly CancellationTokenSource limit = new(TimeSpan.FromSeconds(30));
     private readonly TestClock clock = new();
     private readonly StateHub hub;
     private RegisteredPrinter[] printers = [];
     private readonly RegisteredPrinter desk = new(Guid.NewGuid(), "desk", "moonraker", "lan", "127.0.0.1", null);
-    private readonly ClientGrants grants;
     private readonly WebApplication app;
-    private readonly Authorization phone;
     private readonly TaskCompletionSource blocked = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public EventSocketTests()
     {
         hub = new(() => printers, clock);
-        grants = new(home.FullName, TimeProvider.System);
-        phone = Pair("phone");
         var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions());
         builder.Logging.ClearProviders();
         builder.WebHost.UseKestrelCore().UseSockets().ConfigureKestrel(o => o.Listen(IPAddress.Loopback, 0));
@@ -43,7 +38,7 @@ public sealed class EventSocketTests : IAsyncLifetime, IDisposable
         {
             if (context.Request.Path == "/blocked")
                 context.Features.Set<IHttpWebSocketFeature>(new BlockedWrites(context.Features.Get<IHttpWebSocketFeature>()!, blocked));
-            return new EventSocket(hub, grants).RunAsync(context, app.Lifetime.ApplicationStopping);
+            return new EventSocket(hub).RunAsync(context, app.Lifetime.ApplicationStopping);
         });
     }
 
@@ -53,27 +48,25 @@ public sealed class EventSocketTests : IAsyncLifetime, IDisposable
     {
         await app.StopAsync(CancellationToken.None);
         await app.DisposeAsync();
-        home.Delete(recursive: true);
     }
 
     public void Dispose() => limit.Dispose();
 
-    [Theory]
-    [InlineData(null)]
-    [InlineData("{\"op\":\"subscribe\",\"requestId\":\"1\"}")]
-    [InlineData("{\"op\":\"auth\",\"requestId\":\"1\",\"accessToken\":\"wrong\"}")]
-    public async Task Missing_late_or_incorrect_authentication_ends_with_policy_close(string? command)
+    [Fact]
+    public async Task Ready_is_immediate_and_legacy_auth_cannot_change_the_connection()
     {
         using var socket = await ConnectAsync();
-        if (command is not null) await SendAsync(socket, command);
-        await ExpectPolicyCloseAsync(socket);
+        var ready = await ReadAsync(socket, "ready");
+        Assert.False(ready.TryGetProperty("clientId", out _));
+        await SendAsync(socket, """{"op":"auth","requestId":"1","accessToken":"private-secret"}""");
+        Assert.DoesNotContain("private-secret", (await ReadAsync(socket, "error")).GetRawText(), StringComparison.Ordinal);
     }
 
     [Fact]
     public async Task Undecodable_request_id_is_local_to_the_command()
     {
         using var socket = await ConnectAsync();
-        await SubscribeAsync(socket, phone);
+        await SubscribeAsync(socket);
         await PublishAsync(30);
         await ReadAsync(socket, "snapshot");
         await SendAsync(socket, """{"op":"unsubscribe","requestId":"\uD800","subId":"x"}""");
@@ -84,14 +77,6 @@ public sealed class EventSocketTests : IAsyncLifetime, IDisposable
         Assert.Equal(31, await ReadPercentAsync(socket, "update"));
     }
 
-    [Fact]
-    public async Task Undecodable_auth_request_id_ends_with_policy_close()
-    {
-        using var socket = await ConnectAsync();
-        await SendAsync(socket, $$"""{"op":"auth","requestId":"\uD800","accessToken":"{{phone.AccessToken}}"}""");
-        await ExpectPolicyCloseAsync(socket);
-    }
-
     [Theory]
     [InlineData(false, 16384)]
     [InlineData(true, 16384)]
@@ -100,7 +85,6 @@ public sealed class EventSocketTests : IAsyncLifetime, IDisposable
     public async Task Text_limit_counts_payload_bytes_across_fragments_including_empty_fin(bool fragmented, int length)
     {
         using var socket = await ConnectAsync();
-        await AuthenticateAsync(socket, phone);
         await ReadAsync(socket, "ready");
         const string subscribe = """{"op":"subscribe","requestId":"2","subId":"x","topics":["printer.progress"]}""";
         string message = subscribe.PadRight(length);
@@ -128,10 +112,10 @@ public sealed class EventSocketTests : IAsyncLifetime, IDisposable
     }
 
     [Fact]
-    public async Task Fragmented_auth_and_bad_commands_do_not_leak_secrets_or_cancel_valid_subscription()
+    public async Task Bad_commands_do_not_leak_secrets_or_cancel_valid_subscription()
     {
         using var socket = await ConnectAsync();
-        await SubscribeAsync(socket, phone);
+        await SubscribeAsync(socket);
         foreach (var invalid in new[]
         {
             "{",
@@ -160,7 +144,7 @@ public sealed class EventSocketTests : IAsyncLifetime, IDisposable
     {
         using var a = await ConnectAsync();
         using var b = await ConnectAsync();
-        await SubscribeAsync(a, phone);
+        await SubscribeAsync(a);
         await PublishAsync(10);
         await ReadAsync(a, "snapshot");
         var other = desk with { Id = Guid.NewGuid() };
@@ -168,7 +152,6 @@ public sealed class EventSocketTests : IAsyncLifetime, IDisposable
         Poll([desk, other], (p, ct) => p.Id == desk.Id ? pending.Task.WaitAsync(ct)
             : Task.FromResult<ProgressReading?>(new(DateTime.UtcNow, 90, 10, 12, null)), limit.Token);
         Assert.Equal(90, await ReadPercentAsync(a, "snapshot"));
-        await AuthenticateAsync(b, Pair("filtered"));
         await ReadAsync(b, "ready");
         await SendAsync(b, $$"""{"op":"subscribe","requestId":"2","subId":"x","printerIds":["{{desk.Id}}"],"topics":["printer.progress"]}""");
         await ReadAsync(b, "subscribed");
@@ -183,7 +166,6 @@ public sealed class EventSocketTests : IAsyncLifetime, IDisposable
     public async Task Mixed_and_connection_only_subscriptions_clear_after_one_removal_and_follow_new_id()
     {
         using var socket = await ConnectAsync();
-        await AuthenticateAsync(socket, phone);
         await ReadAsync(socket, "ready");
         await PublishAsync(20);
         await SendAsync(socket, """{"op":"subscribe","requestId":"1","subId":"both","topics":["printer.connection","printer.progress"]}""");
@@ -224,7 +206,7 @@ public sealed class EventSocketTests : IAsyncLifetime, IDisposable
         var stalled = new Subscriber();
         hub.Apply(stalled, new("subscribe", "1", SubId: "slow", Topics: ["printer.progress"]));
         using var socket = await ConnectAsync();
-        await SubscribeAsync(socket, phone);
+        await SubscribeAsync(socket);
         for (int i = 0; i < 70; i++)
         {
             await PublishAsync(i);
@@ -241,7 +223,7 @@ public sealed class EventSocketTests : IAsyncLifetime, IDisposable
     public async Task Overflow_ends_a_blocked_socket_without_cancelling_the_shared_read()
     {
         using var slow = await ConnectAsync("/blocked");
-        await SubscribeAsync(slow, phone);
+        await SubscribeAsync(slow);
         await PublishAsync(30);
         await blocked.Task.WaitAsync(limit.Token);
         var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -262,18 +244,18 @@ public sealed class EventSocketTests : IAsyncLifetime, IDisposable
         release.SetResult();
         await hub.DrainAsync().WaitAsync(TimeSpan.FromSeconds(5), limit.Token);
         using var replacement = await ConnectAsync();
-        await SubscribeAsync(replacement, phone);
+        await SubscribeAsync(replacement);
         await PublishAsync(80);
         Assert.Equal(80, await ReadPercentAsync(replacement, "snapshot"));
     }
 
     [Fact]
-    public async Task Disconnect_reconnect_and_live_revocation_are_isolated_by_grant()
+    public async Task Disconnect_and_reconnect_are_isolated_per_socket()
     {
         using var a = await ConnectAsync();
         using var b = await ConnectAsync();
-        await SubscribeAsync(a, phone);
-        await SubscribeAsync(b, Pair("tablet"));
+        await SubscribeAsync(a);
+        await SubscribeAsync(b);
         await PublishAsync(30);
         Assert.Equal(await ReadPercentAsync(a, "snapshot"), await ReadPercentAsync(b, "snapshot"));
         await a.CloseAsync(WebSocketCloseStatus.NormalClosure, null, limit.Token);
@@ -281,20 +263,15 @@ public sealed class EventSocketTests : IAsyncLifetime, IDisposable
         Assert.Equal(65, await ReadPercentAsync(b, "update"));
 
         using var back = await ConnectAsync();
-        await SubscribeAsync(back, phone);
+        await SubscribeAsync(back);
         Assert.Equal(65, await ReadPercentAsync(back, "snapshot"));
-        Assert.True(grants.Revoke(phone.ClientId));
-        await Assert.ThrowsAnyAsync<WebSocketException>(async () =>
-            await back.ReceiveAsync(new byte[256].AsMemory(), limit.Token));
-        using var revoked = await ConnectAsync();
-        await AuthenticateAsync(revoked, phone);
-        await ExpectPolicyCloseAsync(revoked);
+        await back.CloseAsync(WebSocketCloseStatus.NormalClosure, null, limit.Token);
         await PublishAsync(68);
         Assert.Equal(68, await ReadPercentAsync(b, "update"));
     }
 
     [Fact]
-    public async Task Job_only_peers_share_reading_recover_and_revoke_independently()
+    public async Task Job_only_peers_share_reading_recover_and_disconnect_independently()
     {
         printers = [desk];
         using var a = await ConnectAsync();
@@ -319,8 +296,8 @@ public sealed class EventSocketTests : IAsyncLifetime, IDisposable
             await hub.DrainAsync();
         }
 
-        await JoinJobAsync(a, phone);
-        await JoinJobAsync(b, Pair("tablet"));
+        await JoinJobAsync(a);
+        await JoinJobAsync(b);
         await SampleAsync("running");
         Assert.Equal(1, reads);
         foreach (var socket in new[] { a, b })
@@ -340,9 +317,7 @@ public sealed class EventSocketTests : IAsyncLifetime, IDisposable
         foreach (var socket in new[] { a, b })
             Assert.Equal("job-b", (await ReadAsync(socket, "update")).GetProperty("data").GetProperty("job").GetProperty("jobId").GetString());
         Assert.Equal(5, reads);
-        Assert.True(grants.Revoke(phone.ClientId));
-        await Assert.ThrowsAnyAsync<WebSocketException>(async () =>
-            await a.ReceiveAsync(new byte[256].AsMemory(), limit.Token));
+        await a.CloseAsync(WebSocketCloseStatus.NormalClosure, null, limit.Token);
         await SampleAsync("", fail: true);
         Assert.Equal(JsonValueKind.Null, (await ReadAsync(b, "update")).GetProperty("data").GetProperty("job").ValueKind);
         await SampleAsync("ended");
@@ -361,15 +336,12 @@ public sealed class EventSocketTests : IAsyncLifetime, IDisposable
         }
     }
 
-    private async Task JoinJobAsync(ClientWebSocket socket, Authorization grant)
+    private async Task JoinJobAsync(ClientWebSocket socket)
     {
-        await AuthenticateAsync(socket, grant);
         await ReadAsync(socket, "ready");
         await SendAsync(socket, """{"op":"subscribe","requestId":"2","subId":"j","topics":["printer.job"]}""");
         await ReadAsync(socket, "subscribed");
     }
-
-    private Authorization Pair(string name) => grants.Exchange(grants.Issue(name).Code, out _)!;
 
     private async Task<ClientWebSocket> ConnectAsync(string path = "/api/v1/events")
     {
@@ -380,23 +352,9 @@ public sealed class EventSocketTests : IAsyncLifetime, IDisposable
         return socket;
     }
 
-    private async Task ExpectPolicyCloseAsync(ClientWebSocket socket)
+    private async Task SubscribeAsync(ClientWebSocket socket)
     {
-        var message = await socket.ReceiveAsync(new byte[256].AsMemory(), limit.Token);
-        Assert.Equal(WebSocketMessageType.Close, message.MessageType);
-        Assert.Equal(WebSocketCloseStatus.PolicyViolation, socket.CloseStatus);
-    }
-
-    private async Task AuthenticateAsync(ClientWebSocket socket, Authorization auth)
-    {
-        await SendAsync(socket, """{"op":"auth","requestId":"1","accessToken":""", false);
-        await SendAsync(socket, "\"" + auth.AccessToken + "\"}");
-    }
-
-    private async Task SubscribeAsync(ClientWebSocket socket, Authorization auth)
-    {
-        await AuthenticateAsync(socket, auth);
-        Assert.Equal(auth.ClientId, (await ReadAsync(socket, "ready")).GetProperty("clientId").GetGuid());
+        await ReadAsync(socket, "ready");
         await SendAsync(socket, """{"op":"subscribe","requestId":"2","subId":"x","topics":["printer.progress"]}""");
         await ReadAsync(socket, "subscribed");
     }
@@ -410,7 +368,6 @@ public sealed class EventSocketTests : IAsyncLifetime, IDisposable
         var result = await socket.ReceiveAsync(bytes.AsMemory(), limit.Token);
         Assert.True(result.EndOfMessage);
         string json = Encoding.UTF8.GetString(bytes, 0, result.Count);
-        Assert.DoesNotContain(phone.AccessToken, json, StringComparison.Ordinal);
         var frame = JsonSerializer.Deserialize<JsonElement>(json);
         Assert.Equal(expected, frame.GetProperty("type").GetString());
         return frame;
@@ -425,7 +382,7 @@ public sealed class EventSocketTests : IAsyncLifetime, IDisposable
         return hub.DrainAsync();
     }
 
-    // Stall only the outbound data path after authentication and subscription.
+    // Stall only the outbound data path after ready and subscription.
     // The real Kestrel receive loop and EventSocket teardown still run.
     private sealed class BlockedWrites(IHttpWebSocketFeature inner, TaskCompletionSource started) : IHttpWebSocketFeature
     {

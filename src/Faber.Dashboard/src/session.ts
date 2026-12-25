@@ -1,4 +1,4 @@
-import { FaberClient, pair, serviceOrigin, Unauthorized } from './client';
+import { FaberClient, serviceOrigin, Unauthorized } from './client';
 import { Feed } from './feed';
 import type { ReadingSource } from './feed';
 
@@ -9,7 +9,6 @@ export type SessionState = 'idle' | 'connecting' | 'ready' | 'disconnected' | 'u
 
 export class DashboardSession extends EventTarget {
     #origin: string;
-    #token: string;
     #state: SessionState = 'idle';
     #client?: FaberClient;
     #sources = new Map<string, { feed: Feed; leases: number }>();
@@ -18,28 +17,24 @@ export class DashboardSession extends EventTarget {
     #online?: AbortController;
     #lookups = new Set<FaberClient>();
 
-    constructor(origin: string, accessToken: string) {
+    constructor(origin: string) {
         super();
         this.#origin = serviceOrigin(origin);
-        this.#token = accessToken;
     }
 
-    static async pair(origin: string, code: string, signal: AbortSignal) {
-        return new DashboardSession(origin, await pair(code, signal, origin));
-    }
-
+    get #ended() { return this.#state === 'closed' || this.#state === 'unauthorized'; }
     get state() { return this.#state; }
     get ready() { return this.#state === 'ready'; }
     get origin() { return this.#origin; }
 
     async printers() {
-        if (!this.#token) throw new Unauthorized();
-        const client = new FaberClient(this.#token, this.origin);
+        if (this.#ended) throw new Unauthorized();
+        const client = new FaberClient(this.origin);
         this.#lookups.add(client);
         try {
             return await client.printers();
         } catch (error) {
-            if (error instanceof Unauthorized && this.#token) this.#stop('unauthorized');
+            if (error instanceof Unauthorized && !this.#ended) this.#stop('unauthorized');
             throw error;
         } finally {
             this.#lookups.delete(client);
@@ -51,14 +46,14 @@ export class DashboardSession extends EventTarget {
         return {
             printerId, topics,
             watch: listener => {
-                if (!this.#token) {
+                if (this.#ended) {
                     listener({});
                     return () => {};
                 }
                 const first = this.#sources.size === 0;
                 let entry = this.#sources.get(printerId);
                 if (!entry) {
-                    const client = this.#client ??= new FaberClient(this.#token, this.origin);
+                    const client = this.#client ??= new FaberClient(this.origin);
                     entry = { feed: new Feed(client, printerId, [...topics], false, false), leases: 0 };
                     this.#sources.set(printerId, entry);
                 }
@@ -106,10 +101,10 @@ export class DashboardSession extends EventTarget {
 
     async #start() {
         window.clearTimeout(this.#retry);
-        const client = this.#client ??= new FaberClient(this.#token, this.origin);
+        const client = this.#client ??= new FaberClient(this.origin);
         this.#setState('connecting');
         try {
-            // The server aborts the socket on revoke. Recheck the grant over HTTP before reconnecting.
+            // HTTP exposes a denied origin or network scope that WebSocket cannot report.
             await client.printers();
             if (client !== this.#client) return;
             client.connect(() => {
@@ -128,21 +123,20 @@ export class DashboardSession extends EventTarget {
         if (client !== this.#client) return;
         this.#client = undefined;
         client.close();
-        if (!this.#sources.size || !this.#token) return;
+        if (!this.#sources.size || this.#ended) return;
         this.#retry = window.setTimeout(() => void this.#start(), this.#delay);
         this.#delay = Math.min(15000, this.#delay * 2);
         this.#setState('disconnected');
     }
 
     #stop(state: 'idle' | 'unauthorized' | 'closed') {
-        if (state === 'idle' && !this.#token) return;
+        if (state === 'idle' && this.#ended) return;
         window.clearTimeout(this.#retry);
         this.#online?.abort();
         this.#online = undefined;
         const client = this.#client;
         this.#client = undefined;
         if (state !== 'idle') {
-            this.#token = '';
             for (const lookup of this.#lookups) lookup.close();
             this.#lookups.clear();
         }

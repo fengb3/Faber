@@ -12,7 +12,7 @@ const home = mkdtempSync(join(tmpdir(), 'faber-integration-'));
 const env = { ...process.env, FABER_HOME: home };
 delete env.FABER_MOONRAKER_API_KEY;
 delete env.FABER_BAMBU_ACCESS_CODE;
-delete env.FABER_DASHBOARD_ORIGINS;
+delete env.FABER_DASHBOARD_TRUSTED_ORIGINS;
 const loopback = '127.0.0.1';
 const listen = (server, address = loopback) => new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -31,6 +31,7 @@ const mime = { '/': 'text/html', '/host.js': 'text/javascript', '/host.css': 'te
 let service;
 const hostPage = (request, response) => {
     const path = request.url;
+    if (path === '/sdk-test') return emptyPage(request, response);
     if (!Object.hasOwn(mime, path)) return response.writeHead(404).end();
     const source = readFileSync(new URL(path === '/' ? 'index.html' : path.slice(1), example), 'utf8');
     response.writeHead(200, { 'Content-Type': mime[path] });
@@ -55,13 +56,9 @@ function observe(page, allowed) {
     const commands = [];
     const requests = [];
     const errors = [];
-    const codes = [];
-    const tokens = new Set();
-    const sensitive = value => codes.some(code => value.includes(code)) || [...tokens].some(token => value.includes(token));
-    let leaked = false;
+
     const receive = request => {
         const url = new URL(request.url());
-        leaked ||= sensitive(url.href);
         if (request.frame() === page.mainFrame()) requests.push(url.pathname);
         if (!allowed.includes(url.origin)) {
             errors.push('request outside loopback fixture');
@@ -70,22 +67,19 @@ function observe(page, allowed) {
         return true;
     };
     page.on('pageerror', () => errors.push('page error'));
-    page.on('console', message => { leaked ||= sensitive(message.text()); });
     page.route('**/*', route => receive(route.request()) ? route.continue() : route.abort());
     page.on('websocket', socket => {
         assert.equal(socket.url(), service.replace('http:', 'ws:') + '/api/v1/events');
         socket.on('framesent', frame => {
             const incoming = JSON.parse(frame.payload);
+            assert.notEqual(incoming.op, 'auth');
             commands.push(incoming.op);
-            if (incoming.op === 'auth') tokens.add(incoming.accessToken);
         });
     });
     return {
-        commands, requests, errors, codes,
+        commands, requests, errors,
         async check() {
             assert.deepEqual(errors, []);
-            assert.equal(leaked, false);
-            for (const frame of page.frames()) assert.equal(sensitive(await frame.content()), false);
         },
     };
 }
@@ -120,26 +114,25 @@ async function exerciseSdk(browser, host, width) {
     const page = await browser.newPage({ viewport: { width, height: 812 } });
     const commands = [];
     const sockets = [];
-    const { code } = run('serve', 'pair', '--client-name', 'duplicate-watch-' + width);
     try {
         page.on('websocket', socket => {
             sockets.push(socket);
             socket.on('framesent', frame => commands.push(JSON.parse(frame.payload).op));
             socket.on('close', () => commands.push('closed'));
         });
-        await page.goto(host);
-        await page.evaluate(async ({ origin, code }) => {
+        await page.goto(host + '/sdk-test');
+        await page.evaluate(async ({ origin }) => {
             const { DashboardSession } = await import(origin + '/sdk.js');
-            const session = await DashboardSession.pair(origin, code, AbortSignal.timeout(5000));
+            const session = new DashboardSession(origin);
             const printers = await session.printers();
             const printer = printers.find(item => item.name === 'Loop-0');
             const samples = [];
             const callback = display => samples.push(display.sample?.progress?.percent);
             const releases = [session.source(printer.id).watch(callback), session.source(printer.id).watch(callback)];
             window.sdkCheck = { session, samples, releases };
-        }, { origin: service, code });
+        }, { origin: service });
         await page.waitForFunction(() => window.sdkCheck.samples.filter(value => value === 42).length === 2);
-        assert.deepEqual(commands, ['auth', 'subscribe']);
+        assert.deepEqual(commands, ['subscribe']);
         const first = width >= 500 ? 0 : 1;
         await page.evaluate(index => {
             window.sdkCheck.releases[index]();
@@ -148,7 +141,7 @@ async function exerciseSdk(browser, host, width) {
         printers[0].progress = 0.43;
         await page.waitForFunction(() => window.sdkCheck.samples.includes(43));
         assert.equal(await page.evaluate(() => window.sdkCheck.samples.filter(value => value === 43).length), 1);
-        assert.deepEqual(commands, ['auth', 'subscribe']);
+        assert.deepEqual(commands, ['subscribe']);
 
         assert.equal(sockets.length, 1);
         const closed = sockets[0].waitForEvent('close');
@@ -158,27 +151,19 @@ async function exerciseSdk(browser, host, width) {
         }, 1 - first);
         await closed;
         assert.equal(await page.evaluate(() => window.sdkCheck.session.state), 'idle');
-        assert.deepEqual(commands, ['auth', 'subscribe', 'unsubscribe', 'closed']);
+        assert.deepEqual(commands, ['subscribe', 'unsubscribe', 'closed']);
         assert.equal(sockets.length, 1);
-        const grant = run('serve', 'clients').find(item => item.clientName === 'duplicate-watch-' + width);
-        run('serve', 'revoke', '--client-id', grant.clientId);
     } finally {
         await page.close();
         printers[0].progress = 0.42;
     }
 }
 
-async function exerciseRoot(browser, origin, name) {
+async function exerciseRoot(browser, origin) {
     const page = await browser.newPage();
     try {
         await page.goto(origin);
-        const { code } = run('serve', 'pair', '--client-name', name);
-        await page.locator('#code').fill(code);
-        await page.getByRole('button', { name: /配对并查看/ }).click();
         await page.locator('faber-overview-card').getByText('42%').waitFor();
-        const grant = run('serve', 'clients').find(item => item.clientName === name);
-        run('serve', 'revoke', '--client-id', grant.clientId);
-        await page.getByText('授权已失效', { exact: false }).waitFor();
     } finally {
         await page.close();
     }
@@ -221,7 +206,7 @@ async function exercise(browser, host, width, replayCamera) {
         await page.route('**/cameras/replay/snapshot', async route => {
             if (route.request().frame() !== page.mainFrame()) return route.continue();
             if (route.request().method() === 'OPTIONS') return route.continue();
-            assert.ok((await route.request().headerValue('authorization'))?.startsWith('Bearer '));
+            assert.equal(await route.request().headerValue('authorization'), null);
             replayedFrames++;
             return route.fulfill({ status: 200, body: red, headers: {
                 'Content-Type': 'video/h264', 'X-Observed-At': new Date().toISOString(),
@@ -230,12 +215,6 @@ async function exercise(browser, host, width, replayCamera) {
             } });
         });
     }
-    const pair = async (scope, client, name) => {
-        const { code } = run('serve', 'pair', '--client-name', client);
-        trace.codes.push(code);
-        await scope.locator('#code').fill(code);
-        await scope.getByRole('button', { name }).click();
-    };
     const picture = async () => {
         await camera.locator('canvas:not([hidden])').waitFor();
         const color = await camera.locator('canvas:not([hidden])').evaluate(canvas => {
@@ -246,13 +225,9 @@ async function exercise(browser, host, width, replayCamera) {
     };
     try {
         await page.goto(host);
-        await iframe.locator('#code').waitFor();
+        await iframe.locator('faber-overview-card').first().waitFor();
         assert.equal(await iframe.locator('body > header').isVisible(), false);
         assert.equal(await page.locator('#monitor').evaluate(frame => frame.contentDocument === null), true);
-        await page.evaluate(() => document.querySelector('iframe').contentWindow.postMessage({
-            type: 'pair', code: '0000000000000000', accessToken: 'untrusted',
-        }, '*'));
-        await iframe.locator('#code').waitFor();
         await meter.getByText('68%').waitFor();
         await page.locator('faber-job').getByText('宿主演示.gcode').waitFor();
         await page.locator('faber-parts').getByText('54 °C', { exact: true }).waitFor();
@@ -267,13 +242,11 @@ async function exercise(browser, host, width, replayCamera) {
         await camera.getByText('宿主未提供画面。').waitFor();
         assert.equal(await camera.locator('canvas').count(), 0);
         assert.ok(!trace.requests.some(path => path.startsWith('/api/')));
-        assert.deepEqual(trace.commands, []);
         const accent = await page.locator('faber-progress strong').evaluate(node => getComputedStyle(node).color);
         await page.locator('#theme').click();
         assert.notEqual(await page.locator('faber-progress strong').evaluate(node => getComputedStyle(node).color), accent);
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 
-        await pair(iframe, 'iframe-' + width, /配对并查看/);
         await iframe.getByText('多机概览', { exact: true }).waitFor();
         await iframe.locator('faber-overview-card').getByText('Loop-0', { exact: true }).waitFor();
         const before = trace.commands.filter(op => op === 'subscribe').length;
@@ -281,7 +254,7 @@ async function exercise(browser, host, width, replayCamera) {
         await iframe.locator('#appearance-mode').selectOption('dark');
         assert.equal(await iframe.locator('html').getAttribute('data-color-mode'), 'dark');
         assert.equal(trace.commands.filter(op => op === 'subscribe').length, before);
-        await pair(page, 'widgets-' + width, '配对组件');
+        await page.locator('#service').click();
         await meter.getByText('42%').waitFor();
         await page.locator('faber-job').getByText('Loop-0.gcode').waitFor();
         await page.locator('faber-progress').evaluate(node => node.value = 0);
@@ -336,20 +309,9 @@ async function exercise(browser, host, width, replayCamera) {
         await meter.getByText('87%').waitFor();
         if (replayCamera) await picture();
 
-        const grants = run('serve', 'clients');
-        const grant = grants.find(item => item.clientName === 'widgets-' + width);
-        const iframeGrant = grants.find(item => item.clientName === 'iframe-' + width);
-        assert.ok(grant && iframeGrant);
-        run('serve', 'revoke', '--client-id', grant.clientId);
-        await status.getByText('授权已失效，请重新配对。').waitFor();
-        assert.equal(await meter.getByText('87%').count(), 0);
-        assert.equal(await camera.locator('canvas:not([hidden]), video[data-playing]').count(), 0);
         if (replayCamera) assert.ok(replayedFrames > 1);
         printers[0].progress = 0.57;
         await iframe.locator('faber-overview-card').getByText('57%').waitFor();
-        run('serve', 'revoke', '--client-id', iframeGrant.clientId);
-        await iframe.getByText('授权已失效', { exact: false }).waitFor();
-        assert.equal(await iframe.locator('faber-overview-card').count(), 0);
         assert.equal(await iframe.locator('body').evaluate(() => localStorage.getItem('faber.accessToken')), null);
         await trace.check();
     } finally {
@@ -369,13 +331,14 @@ try {
     await close(secondHost);
     service = originFor(port);
     const start = () => run('serve', '--host', loopback, '--port', String(port));
+    env.FABER_DASHBOARD_ORIGINS = originFor(allowPort); // Legacy embed permissions do not grant anonymous access.
     start();
     running = true;
     const defaultFrame = await fetch(service + '/embed', { method: 'HEAD' });
     assert.match(defaultFrame.headers.get('content-security-policy'), /frame-ancestors 'none'$/);
     run('serve', 'stop');
     running = false;
-    env.FABER_DASHBOARD_ORIGINS = originFor(allowPort);
+    env.FABER_DASHBOARD_TRUSTED_ORIGINS = originFor(allowPort);
     start();
     running = true;
     const main = await fetch(service, { method: 'HEAD' });
@@ -393,11 +356,11 @@ try {
     ]);
     await close(secondHost);
     service = ipv6Origin(servicePort);
-    env.FABER_DASHBOARD_ORIGINS = ipv6Origin(allowedPort);
+    env.FABER_DASHBOARD_TRUSTED_ORIGINS = ipv6Origin(allowedPort);
     run('serve', '--host', '::1', '--port', String(servicePort));
     running = true;
-    await exerciseRoot(browser, service, 'same-origin-ipv6');
-    await exerciseRoot(browser, 'http://localhost:' + servicePort, 'same-origin-hostname');
+    await exerciseRoot(browser, service);
+    await exerciseRoot(browser, 'http://localhost:' + servicePort);
     await exerciseSdk(browser, ipv6Origin(allowedPort), 375);
     const refused = await browser.newPage();
     try {

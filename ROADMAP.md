@@ -88,7 +88,7 @@
 
 ### 0.4.0 · Dashboard 基础框架
 
-由 `faber serve` 托管前端。浏览器完成配对后，通过共享客户端在单机页面查看状态。[配对与状态同步](docs/versions/0.4.x-dashboard.md#v040)
+由 `faber serve` 托管前端。浏览器在本机或显式共享的受信网段内通过共享客户端在单机页面查看状态。[查看范围与状态同步](docs/versions/0.4.x-dashboard.md#v040)
 
 ### 0.4.1 · 打印任务与设备状态
 

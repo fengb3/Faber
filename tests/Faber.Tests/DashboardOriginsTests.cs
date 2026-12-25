@@ -57,10 +57,15 @@ public sealed class DashboardOriginsTests
         Assert.False(new DashboardOrigins(null).AllowApi(Request("GET", origin)));
         Assert.Equal("'none'", new DashboardOrigins(null).Ancestors);
         var preflight = Request("OPTIONS", origin);
+        preflight.Request.Headers.AccessControlRequestMethod = "GET";
         Assert.True(new DashboardOrigins(origin).AllowApi(preflight));
         Assert.Equal(204, preflight.Response.StatusCode);
         Assert.Equal(origin, preflight.Response.Headers.AccessControlAllowOrigin.ToString());
-        Assert.Equal("Authorization, Content-Type", preflight.Response.Headers.AccessControlAllowHeaders.ToString());
+        Assert.Equal("GET", preflight.Response.Headers.AccessControlAllowMethods.ToString());
+        Assert.Equal(0, preflight.Response.Headers.AccessControlAllowHeaders.Count);
+        var post = Request("OPTIONS", origin);
+        post.Request.Headers.AccessControlRequestMethod = "POST";
+        Assert.False(new DashboardOrigins(origin).AllowApi(post));
         Assert.Equal(0, preflight.Response.Headers.AccessControlAllowCredentials.Count);
     }
 

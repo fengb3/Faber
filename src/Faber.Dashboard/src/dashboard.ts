@@ -1,6 +1,6 @@
 import { html, render } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
-import { FaberClient, pair, Unauthorized } from './client';
+import { FaberClient, Unauthorized } from './client';
 import type { Printer } from './client';
 import { alertStatus } from './alerts';
 import { Feed } from './feed';
@@ -12,7 +12,6 @@ import './appearance';
 import { partKinds } from './parts-model';
 import { printer } from './printer';
 
-const storageKey = 'faber.accessToken';
 customElements.define('faber-connection', class extends ReadingElement {
     protected override createRenderRoot() { return this; }
     protected override render() {
@@ -34,10 +33,8 @@ const root = document.querySelector<HTMLElement>('faber-dashboard')!;
 const tools = document.querySelector<HTMLElement>('#device-tools')!;
 const embedded = location.pathname === '/embed';
 if (embedded) document.body.classList.add('dashboard-embed');
-let token = savedToken();
 let client: FaberClient | undefined;
 let feed: Feed | undefined;
-let request: AbortController | undefined;
 let retry: number | undefined;
 let selection = savedPage();
 let roster: Printer[] = [];
@@ -87,35 +84,10 @@ function watchTitle(next: Feed) {
     });
 }
 
-function savedToken() {
-    if (embedded) return null;
-    try {
-        return localStorage.getItem(storageKey);
-    } catch {
-        return null;
-    }
-}
-
-function remember(value: string | null) {
-    if (embedded) {
-        token = value;
-        return;
-    }
-    try {
-        if (value) localStorage.setItem(storageKey, value);
-        else if (savedToken() === token) localStorage.removeItem(storageKey);
-    } catch {
-        // With browser storage disabled the grant is limited to this tab's lifetime.
-    }
-    token = value;
-}
-
 function stop(preserve = false) {
     window.clearInterval(registryTimer);
     window.clearTimeout(retry);
     retry = undefined;
-    request?.abort();
-    request = undefined;
     if (!preserve) {
         feed?.retire();
         feed = undefined;
@@ -128,49 +100,6 @@ function stop(preserve = false) {
     }
     client?.close();
     client = undefined;
-}
-
-function pairing(message = '') {
-    render(html`
-        <section class="panel">
-            <div class="canvas">${printer}</div>
-            <form @submit=${submit} autocomplete="off">
-                <h1>配对浏览器</h1>
-                <p>在运行 Faber 的电脑上执行以下命令，获取五分钟内有效的一次性配对码。</p>
-                <code>faber serve pair --client-name web</code>
-                <label for="code">配对码</label>
-                <input id="code" type="password" autocomplete="off" placeholder="输入 16 位配对码"
-                    required pattern="[0-9a-fA-F]{16}" maxlength="16" autocapitalize="off" spellcheck="false">
-                ${message ? html`<p role="alert">${message}</p>` : null}
-                <button>配对并查看 <span aria-hidden="true">→</span></button>
-                <small>${embedded ? '授权只保留在当前嵌入页。' : '此浏览器将保存授权。'}仅在可信设备和网络上配对。</small>
-            </form>
-        </section>`, root);
-}
-
-async function submit(event: SubmitEvent) {
-    event.preventDefault();
-    if (request) return;
-    const form = event.currentTarget as HTMLFormElement;
-    const input = form.querySelector('input')!;
-    const button = form.querySelector('button')!;
-    button.disabled = true;
-    const pending = request = new AbortController();
-    const code = input.value.toUpperCase();
-    input.value = '';
-    try {
-        const grant = await pair(code, pending.signal);
-        if (pending.signal.aborted) return;
-        remember(grant);
-        start();
-    } catch (error) {
-        if (pending.signal.aborted) return;
-        button.disabled = false;
-        request = undefined;
-        pairing(error instanceof Unauthorized ? '配对码无效或已过期，请重新获取。'
-            : error instanceof RangeError ? '尝试次数过多，请稍后再试。' : '无法连接服务，请检查网络后重试。');
-        input.focus();
-    }
 }
 
 function notice(title: string, content: unknown) {
@@ -187,11 +116,10 @@ function disconnected(current: FaberClient, delay: number) {
     retry = window.setTimeout(() => start(Math.min(delay * 2, 15000)), delay);
 }
 
-function revoked(current: FaberClient) {
+function denied(current: FaberClient) {
     if (current !== client) return;
     stop();
-    remember(null);
-    pairing('授权已失效，请重新配对。');
+    notice('无法访问服务', html`<p>请检查查看网段、服务来源和代理权限。</p>`);
 }
 
 function navigate(page: string) {
@@ -257,7 +185,7 @@ function renderPage(current: FaberClient) {
             <h1>多机概览</h1>
             <div class="overview-grid">${repeat(cards, item => item.id, item => html`
                 <faber-overview-card .printerName=${item.name} .feed=${overview.get(item.id)} .client=${current}
-                    .onOpen=${() => navigate(item.id)} .onUnauthorized=${() => revoked(current)}></faber-overview-card>`)}</div>
+                    .onOpen=${() => navigate(item.id)} .onUnauthorized=${() => denied(current)}></faber-overview-card>`)}</div>
         </section>`, root);
     } else {
         render(html`
@@ -268,7 +196,7 @@ function renderPage(current: FaberClient) {
                     <faber-readings compact .feed=${feed} .device=${device}></faber-readings>
                 </section>
                 ${feed?.topics.includes('printer.cameras') ? html`<faber-camera .feed=${feed} .client=${current}
-                    .onUnauthorized=${() => revoked(current)}></faber-camera>` : null}
+                    .onUnauthorized=${() => denied(current)}></faber-camera>` : null}
                 <faber-parts compact .feed=${feed}></faber-parts>
             </div>`, root);
     }
@@ -288,7 +216,7 @@ async function refreshRegistry(current: FaberClient) {
             renderPage(current);
         }
     } catch (error) {
-        if (error instanceof Unauthorized) revoked(current);
+        if (error instanceof Unauthorized) denied(current);
     } finally {
         if (refreshPending === current) refreshPending = undefined;
     }
@@ -297,8 +225,7 @@ async function refreshRegistry(current: FaberClient) {
 async function start(retryDelay?: number) {
     stop(retryDelay !== undefined);
     const delay = retryDelay ?? 500;
-    if (!token) return pairing();
-    const current = client = new FaberClient(token);
+    const current = client = new FaberClient();
     if (!feed && !overview.size) render(html`<p role="status">正在连接 Faber…</p>`, root);
     try {
         const printers = await current.printers();
@@ -331,7 +258,7 @@ async function start(retryDelay?: number) {
         }, () => disconnected(current, delay));
     } catch (error) {
         if (current !== client) return;
-        if (error instanceof Unauthorized) revoked(current);
+        if (error instanceof Unauthorized) denied(current);
         else disconnected(current, delay);
     }
 }
@@ -344,15 +271,6 @@ window.addEventListener('online', () => {
 });
 window.addEventListener('pagehide', () => stop());
 window.addEventListener('pageshow', event => {
-    if (event.persisted) {
-        token = savedToken();
-        start();
-    }
-});
-window.addEventListener('storage', event => {
-    if (!embedded && (event.key === storageKey || event.key === null)) {
-        token = savedToken();
-        start();
-    }
+    if (event.persisted) start();
 });
 start();

@@ -1,6 +1,6 @@
 import { html } from 'lit';
 
-// Isometric printer on the pairing and registration screens.
+// Isometric printer on the service notices and registration screen.
 export const printer = html`
 <svg class="printer" viewBox="0 0 320 300" aria-hidden="true" fill="none" stroke-linejoin="round">
     <g stroke="#80b8ae" stroke-dasharray="4 5">

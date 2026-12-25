@@ -79,14 +79,16 @@ async function exercise(browser, width, height) {
         }
     });
     let update;
-    await page.routeWebSocket('**/api/v1/events', socket => socket.onMessage(message => {
-        const { op, requestId, subId, printerIds } = JSON.parse(message);
-        if (op === 'auth') socket.send(JSON.stringify({ type: 'ready', requestId }));
-        if (op !== 'subscribe') return;
-        const printerId = printerIds[0];
-        update = (data, type = 'update') => socket.send(JSON.stringify({ type, subId, printerId, data }));
-        update(sample(printerId), 'snapshot');
-    }));
+    await page.routeWebSocket('**/api/v1/events', socket => {
+        socket.send(JSON.stringify({ type: 'ready' }));
+        socket.onMessage(message => {
+            const { op, requestId, subId, printerIds } = JSON.parse(message);
+            if (op !== 'subscribe') return;
+            const printerId = printerIds[0];
+            update = (data, type = 'update') => socket.send(JSON.stringify({ type, subId, printerId, data }));
+            update(sample(printerId), 'snapshot');
+        });
+    });
     const capture = async name => {
         await page.evaluate(() => window.scrollTo(0, 0));
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -97,6 +99,7 @@ async function exercise(browser, width, height) {
     const card = id => page.locator('[data-part-id="' + id + '"]');
     const bottom = async locator => Math.round(await locator.evaluate(node => node.getBoundingClientRect().bottom));
     await page.goto(origin);
+    assert.equal(await page.evaluate(() => localStorage.getItem('faber.accessToken')), 'layout-test');
     await page.getByText('截图', { exact: true }).waitFor();
     await page.getByText('告警待核实', { exact: true }).waitFor();
     await card('ams-0/slot-3').waitFor();

@@ -14,7 +14,6 @@ public sealed class PrinterApiTests : IAsyncLifetime
     private const string Key = "test/lan";
     private const string Variable = "FABER_TEST_SERVICE_KEY";
     private readonly DirectoryInfo home = Directory.CreateTempSubdirectory("faber-api-");
-    private readonly string token;
     private readonly CliApplication app;
     private readonly SuperCli.Plugins.PluginServiceScope scope;
     private readonly PrinterRegistry registry;
@@ -34,12 +33,10 @@ public sealed class PrinterApiTests : IAsyncLifetime
         builder.Services.AddScoped(sp => new PrinterRegistry(home.FullName, null, sp.GetRequiredService<PrinterDrivers>()));
         builder.Services.AddKeyedScoped<IPrinterDriver>(Key, (sp, _) => new Reader(this, sp.GetRequiredService<CurrentPrinter>()));
         app = PrinterApplication.Build(builder);
-        var grants = new ClientGrants(home.FullName, TimeProvider.System);
-        token = grants.Exchange(grants.Issue("test").Code, out _)!.AccessToken;
         scope = app.CreateAsyncScope();
         registry = scope.ServiceProvider.GetRequiredService<PrinterRegistry>();
         session = scope.ServiceProvider.GetRequiredService<PrinterSession>();
-        api = new PrinterApi(registry, session, grants, CancellationToken.None);
+        api = new PrinterApi(registry, session, DashboardAccess.Local, CancellationToken.None);
         printer = registry.Add("bench", "test", "lan", "127.0.0.1", null);
     }
 
@@ -52,7 +49,7 @@ public sealed class PrinterApiTests : IAsyncLifetime
     {
         foreach (string method in new[] { HttpMethods.Get, HttpMethods.Head })
         {
-            var context = new DefaultHttpContext();
+            var context = DashboardAccessTests.LocalRequest();
             context.Request.Method = method;
             context.Request.Path = path;
             context.Request.Scheme = "http";
@@ -71,8 +68,29 @@ public sealed class PrinterApiTests : IAsyncLifetime
         }
     }
 
+    [Theory]
+    [InlineData("/")]
+    [InlineData("/embed")]
+    [InlineData("/sdk.js")]
+    [InlineData("/dashboard-themes/catalog")]
+    [InlineData("/api/v1/printers")]
+    [InlineData("/api/v1/events")]
+    [InlineData("/api/v1/printers/id/cameras/4/live")]
+    [InlineData("/api/v1/printers/id/cameras/4/snapshot")]
+    public async Task Outside_peers_cannot_bypass_the_boundary_with_legacy_credentials(string path)
+    {
+        var context = DashboardAccessTests.LocalRequest();
+        context.Connection.RemoteIpAddress = System.Net.IPAddress.Parse("192.168.1.23");
+        context.Request.Method = HttpMethods.Get;
+        context.Request.Path = path;
+        context.Request.Headers.Authorization = "Bearer obsolete";
+        context.Request.Headers["X-Forwarded-For"] = "127.0.0.1";
+        await api.HandleAsync(context);
+        Assert.Equal(403, context.Response.StatusCode);
+    }
+
     [Fact]
-    public async Task Dashboard_theme_route_is_public_and_leaves_device_api_authorized()
+    public async Task Themes_and_registry_are_readable_without_credentials()
     {
         Directory.CreateDirectory(Path.Combine(home.FullName, "themes"));
         await File.WriteAllTextAsync(Path.Combine(home.FullName, "themes", "test.css"), ":root { --faber-radius: 10px }");
@@ -81,11 +99,11 @@ public sealed class PrinterApiTests : IAsyncLifetime
         using var json = JsonDocument.Parse(catalog.Body);
         Assert.Equal("test", json.RootElement.GetProperty("themes")[0].GetProperty("id").GetString());
         Assert.Equal(200, (await RequestAsync("/dashboard-themes/test/theme.css")).Status);
-        Assert.Equal(401, (await RequestAsync("/api/v1/printers")).Status);
+        Assert.Equal(200, (await RequestAsync("/api/v1/printers")).Status);
 
         async Task<(int Status, byte[] Body)> RequestAsync(string path)
         {
-            var context = new DefaultHttpContext();
+            var context = DashboardAccessTests.LocalRequest();
             context.Request.Method = HttpMethods.Get;
             context.Request.Path = path;
             using var body = new MemoryStream();
@@ -96,18 +114,17 @@ public sealed class PrinterApiTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData("/api/v1/printers")]
-    [InlineData("/api/v1/topics")]
+    [InlineData("/api/v1/pair")]
     [InlineData("/clients.json")]
     [InlineData("/dashboard.js.map")]
     [InlineData("/dist/index.html")]
-    public async Task Dashboard_does_not_expose_api_or_arbitrary_files(string path)
+    public async Task Dashboard_does_not_expose_arbitrary_files(string path)
     {
-        var context = new DefaultHttpContext();
+        var context = DashboardAccessTests.LocalRequest();
         context.Request.Method = HttpMethods.Get;
         context.Request.Path = path;
         await api.HandleAsync(context);
-        Assert.Equal(401, context.Response.StatusCode);
+        Assert.Equal(404, context.Response.StatusCode);
     }
 
     [Theory]
@@ -237,10 +254,9 @@ public sealed class PrinterApiTests : IAsyncLifetime
 
     private async Task<JsonElement> StatusAsync(int expected)
     {
-        var context = new DefaultHttpContext();
+        var context = DashboardAccessTests.LocalRequest();
         context.Request.Method = HttpMethods.Get;
         context.Request.Path = $"/api/v1/printers/{printer.Id}/status";
-        context.Request.Headers.Authorization = "Bearer " + token;
         using var body = new MemoryStream();
         context.Response.Body = body;
         await api.HandleAsync(context);
