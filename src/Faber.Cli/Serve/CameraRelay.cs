@@ -44,7 +44,16 @@ internal sealed class CameraRelay(PrinterRegistry registry, PrinterSession sessi
 
     internal async Task<MediaFrame> SnapshotAsync(RegisteredPrinter printer, string lens, CancellationToken token)
     {
-        // Snapshot and live are separately authorized driver operations.
+        // A switch from live can arrive before its final viewer has finished releasing the driver.
+        // Keep the independent snapshot operation and never reuse a cached live frame.
+        Task? closing;
+        lock (gate)
+        {
+            closing = sources.TryGetValue((printer.Id, lens), out var source) && source.Closing
+                ? source.Worker : null;
+        }
+        if (closing is not null) await closing.WaitAsync(token);
+        token.ThrowIfCancellationRequested();
         var frame = await session.RunServiceAsync(printer, async (target, ct) =>
         {
             var camera = target.CameraStream ?? throw new IOException("驱动不支持截图。");

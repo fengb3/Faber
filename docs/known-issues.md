@@ -27,6 +27,8 @@
 | XYZ 实际点动（暂缓） | 已验证归零状态和无效步长的拦截，实机未发送移动指令。[锁定记录](versions/0.1.x-printer-routes.md#v015-hardware) | 机旁确认可用行程后，逐轴核对实际方向和毫米数。截图可辅助判断方向。 |
 | 喷嘴和风扇的物理位置 | 双喷嘴目标可分别设置，四路风扇的百分比档位可独立读回。[温区与风扇实测](versions/0.1.x-printer-routes.md#v015-hardware) | 从机身逐一操作，对照喷嘴编号、风扇 ID 和物理左右位置。当前未测量 RPM。 |
 | 舱灯现场对照 | 面板开灯已对照画面。Faber 开关舱灯已核对状态与相机亮度。[相机与面板](versions/0.1.x-printer-routes.md#机旁对照与并行复测) · [控制实测](versions/0.1.x-printer-routes.md#v015-hardware) | 补充由 Faber 开关舱灯时的机旁目视确认。 |
+| Dashboard 相机与常驻监看 | 人工合成视频用于浏览器回放，回环服务覆盖实况请求、中断、恢复和撤销授权。 | 用 X2D 核对舱灯变化和画面新鲜度。在实体手机、平板和受信局域网记录常亮支持、观看时长和断流恢复。[联合验收步骤](versions/0.4.x-dashboard.md#联合验收步骤) |
+| Dashboard 第三方集成 | 独立回环宿主覆盖整页、组件授权、共享订阅和直接供数。相机画面使用合成关键帧，后端撤权使用回环 HTTP 与 WebSocket。 | 用同一 X2D 候选包在受信网络、桌面与实体移动端联验嵌入、实况、断线恢复和单端撤权。[0.4.6 联合验收](versions/0.4.x-dashboard.md#046-x2d-与移动端联合验收) |
 | HMS 告警出现与解除 | 回环测试覆盖出现、重排、解除和再次出现。真机上读到两条面板未显示的内部记录。[HMS 记录](../src/Faber.Drivers.Bambu/hardware-reports.md#hms-记录与界面显示) | 待正常使用中自然出现可见告警时，对照出现与解除前后的面板、设备码、`inspect` 和 `watch`。 |
 | 固件拒绝与授权条件 | 回环 MQTT 已验证拒绝、超时和未知回执。真机控制仅覆盖一台 X2D 在任务结束后的 LAN 配置。[控制条件](versions/0.1.x-printer-routes.md#操作锁定与命令回执) | 在正常使用中遇到拒绝时，记录机型、固件、授权条件和脱敏回执，区分驱动拦截与设备拒绝。 |
 | Bambu Studio 发起的任务 | 0.2.0 正式 CLI 已验证面板和 OrcaSlicer 发起的任务。Studio 发起的任务仅有[临时程序记录](research/2026-12-13-bambu-job-identity.md#verification)。 | 用正式 CLI 核对任务识别、选件图、暂停、继续、跳件及运行中和暂停后两种终止路径。分开记录请求受理和后续取消码。[补验步骤](versions/0.2.x-print-jobs.md#x2d-待补验项目) |

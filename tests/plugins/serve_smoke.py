@@ -72,17 +72,13 @@ def exercise(archive, foreground, legacy=None, mode=None):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
-        token = None
 
-        def query(path, body=None):
+        def query(path):
             connection = HTTPConnection("127.0.0.1", port, timeout=12)
             try:
-                headers = {"Content-Type": "application/json"}
-                if token:
-                    headers["Authorization"] = "Bearer " + token
-                connection.request("GET" if body is None else "POST", "/api/v1/" + path, body, headers)
+                connection.request("GET", "/api/v1/" + path)
                 response = connection.getresponse()
-                assert response.status in (200, 201), response.status
+                assert response.status == 200, response.status
                 return json.loads(response.read())
             finally:
                 connection.close()
@@ -120,8 +116,6 @@ def exercise(archive, foreground, legacy=None, mode=None):
         else:
             run(*args, credential="ambient-test")
         stack.callback(run, "serve", "stop")
-        code = run("serve", "pair", "--client-name", "loopback")["code"]
-        token = query("pair", json.dumps({"code": code}))["accessToken"]
         wait(path, "online")
         if legacy:
             first.mode = mode

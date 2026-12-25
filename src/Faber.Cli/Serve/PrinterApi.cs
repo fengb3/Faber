@@ -8,7 +8,6 @@ using SuperCli.Exceptions;
 
 namespace Faber.Serve;
 
-internal sealed record PairRequest(string Code);
 internal sealed record ApiError(QueryError Error);
 internal sealed record PrinterList(PrinterInfo[] Items);
 internal sealed record PrinterInfo(Guid Id, string Name, string Driver, string Via, string Host,
@@ -23,7 +22,6 @@ internal sealed record Sample(Guid PrinterId, string PrinterName, string Source,
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, AllowDuplicateProperties = false,
     UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow)]
-[JsonSerializable(typeof(PairRequest))]
 [JsonSerializable(typeof(ApiError))]
 [JsonSerializable(typeof(PrinterList))]
 [JsonSerializable(typeof(Sample))]
@@ -34,9 +32,12 @@ internal sealed record Sample(Guid PrinterId, string PrinterName, string Source,
 [JsonSerializable(typeof(ConnectionReading))]
 internal sealed partial class ApiJson : JsonSerializerContext;
 
-internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession session, ClientGrants grants, CancellationToken stopping)
+internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession session, DashboardAccess access,
+    CancellationToken stopping, DashboardOrigins? dashboardOrigins = null)
 {
+    private readonly DashboardOrigins origins = dashboardOrigins ?? new(null);
     private readonly CameraHttp cameras = new(registry, session, stopping);
+    private readonly DashboardThemes themes = new(registry.DirectoryPath);
     private readonly StateHub hub = new(() => registry.List(), TimeProvider.System);
 
     internal async Task MonitorAsync(CancellationToken token)
@@ -127,12 +128,20 @@ internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession sessio
         if (!events) context.Response.Headers.Connection = "close";
         try
         {
-            if (HttpMethods.IsPost(request.Method) && request.Path.Value == "/api/v1/pair")
-                await PairAsync(context);
+            if (!access.Allows(context))
+                await ErrorAsync(context, 403, "access_forbidden", "请求地址或客户端不在查看范围内。");
+            else if (Dashboard.Find(request) is { } asset)
+                await asset.WriteAsync(context, origins);
+            else if (request.Path.StartsWithSegments(DashboardThemes.Route))
+                await themes.WriteAsync(context);
+            else if (request.Path.StartsWithSegments("/api/v1") && !origins.AllowApi(context))
+                await ErrorAsync(context, 403, "origin_forbidden", "此来源未获准访问服务。");
+            else if (HttpMethods.IsOptions(request.Method) && context.Response.StatusCode == 204)
+                return;
             else if (events)
-                await new EventSocket(hub, grants).RunAsync(context, stopping);
+                await new EventSocket(hub).RunAsync(context, stopping);
             else
-                await AuthorizedAsync(context);
+                await QueryAsync(context);
         }
         catch (Exception) when (context.RequestAborted.IsCancellationRequested || context.Response.HasStarted)
         {
@@ -142,61 +151,6 @@ internal sealed class PrinterApi(PrinterRegistry registry, PrinterSession sessio
         {
             // Never pass plugin, credential, filesystem or JSON diagnostics to the client.
             await ErrorAsync(context, 503, "printer_unavailable", "服务或打印机暂时不可用。");
-        }
-    }
-
-    private async Task PairAsync(HttpContext context)
-    {
-        var request = context.Request;
-        PairRequest? body;
-        try
-        {
-            body = await JsonSerializer.DeserializeAsync(request.Body, ApiJson.Default.PairRequest, context.RequestAborted);
-        }
-        catch (Exception ex) when (ex is JsonException or BadHttpRequestException)
-        {
-            body = null;
-        }
-        if (request.QueryString.HasValue || string.IsNullOrWhiteSpace(body?.Code))
-        {
-            await InvalidAsync(context);
-            return;
-        }
-        var auth = grants.Exchange(body.Code, out int retryAfter);
-        if (retryAfter > 0)
-        {
-            context.Response.Headers.RetryAfter = retryAfter.ToString(CultureInfo.InvariantCulture);
-            await ErrorAsync(context, 429, "rate_limited", "配对尝试过于频繁。");
-        }
-        else if (auth is null)
-        {
-            await ErrorAsync(context, 401, "invalid_pairing_code", "配对码无效或已过期。");
-        }
-        else
-        {
-            context.Response.StatusCode = 201;
-            await context.Response.WriteAsJsonAsync(auth, ServiceJson.Default.Authorization, contentType: null, cancellationToken: context.RequestAborted);
-        }
-    }
-
-    private async Task AuthorizedAsync(HttpContext context)
-    {
-        string header = context.Request.Headers.Authorization.ToString();
-        Action abort = context.Abort;
-        if (!header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
-            || grants.Authorize(header[7..], abort) is not Guid id)
-        {
-            context.Response.Headers.WWWAuthenticate = "Bearer";
-            await ErrorAsync(context, 401, "unauthorized", "需要有效的客户端授权。");
-            return;
-        }
-        try
-        {
-            await QueryAsync(context);
-        }
-        finally
-        {
-            grants.Release(id, abort);
         }
     }
 

@@ -26,7 +26,7 @@ public sealed class PrinterProbeTests : IDisposable
         await using var scope = app.CreateAsyncScope();
         var registry = scope.ServiceProvider.GetRequiredService<PrinterRegistry>();
         var api = new PrinterApi(registry, scope.ServiceProvider.GetRequiredService<PrinterSession>(),
-            new ClientGrants(home.FullName, TimeProvider.System), deadline.Token);
+            DashboardAccess.Local, deadline.Token);
         var clock = new TestClock();
         var hub = new StateHub(() => registry.List(), clock);
         var printer = registry.Add("bench", "bambu", "lan", "127.0.0.1", null);
@@ -79,7 +79,7 @@ public sealed class PrinterProbeTests : IDisposable
         var registry = scope.ServiceProvider.GetRequiredService<PrinterRegistry>();
         var printer = registry.Add("bench", "bambu", "lan", "127.0.0.1", "TEST123", "testcode");
         var api = new PrinterApi(registry, scope.ServiceProvider.GetRequiredService<PrinterSession>(),
-            new ClientGrants(home.FullName, TimeProvider.System), limit.Token);
+            DashboardAccess.Local, limit.Token);
         var hub = new StateHub(() => registry.List(), TimeProvider.System);
         hub.Poll(api.ProbeAsync, limit.Token);
         await broker.Request.Task.WaitAsync(limit.Token);
@@ -165,9 +165,8 @@ public sealed class PrinterProbeTests : IDisposable
         await using var scope = app.CreateAsyncScope();
         var registry = scope.ServiceProvider.GetRequiredService<PrinterRegistry>();
         var printer = registry.Add("bench", "bambu", "lan", "127.0.0.1", "TEST123", "testcode");
-        var grants = new ClientGrants(home.FullName, TimeProvider.System);
-        var api = new PrinterApi(registry, scope.ServiceProvider.GetRequiredService<PrinterSession>(), grants, limit.Token);
-        var read = http ? ReadStatusAsync(api, grants, printer) : ReadSnapshotAsync(api, registry, limit.Token);
+        var api = new PrinterApi(registry, scope.ServiceProvider.GetRequiredService<PrinterSession>(), DashboardAccess.Local, limit.Token);
+        var read = http ? ReadStatusAsync(api, printer) : ReadSnapshotAsync(api, registry, limit.Token);
         await broker.Request.Task.WaitAsync(limit.Token);
 
         // The client's handlers run in registration order. Wait for the parser, not a timer.
@@ -188,12 +187,11 @@ public sealed class PrinterProbeTests : IDisposable
         else Assert.Equal(2, data.GetProperty("layer").GetInt32());
     }
 
-    private static async Task<JsonElement> ReadStatusAsync(PrinterApi api, ClientGrants grants, RegisteredPrinter printer)
+    private static async Task<JsonElement> ReadStatusAsync(PrinterApi api, RegisteredPrinter printer)
     {
-        var context = new DefaultHttpContext();
+        var context = DashboardAccessTests.LocalRequest();
         context.Request.Method = HttpMethods.Get;
         context.Request.Path = $"/api/v1/printers/{printer.Id}/status";
-        context.Request.Headers.Authorization = "Bearer " + grants.Exchange(grants.Issue("test").Code, out _)!.AccessToken;
         using var body = new MemoryStream();
         context.Response.Body = body;
         await api.HandleAsync(context);
@@ -229,7 +227,7 @@ public sealed class PrinterProbeTests : IDisposable
         var registry = scope.ServiceProvider.GetRequiredService<PrinterRegistry>();
         var printer = registry.Add("bench", "bambu", "lan", "127.0.0.1", "TEST123", "testcode");
         var api = new PrinterApi(registry, scope.ServiceProvider.GetRequiredService<PrinterSession>(),
-            new ClientGrants(home.FullName, TimeProvider.System), stop.Token);
+            DashboardAccess.Local, stop.Token);
         var hub = new StateHub(() => registry.List(), TimeProvider.System);
         var client = new Subscriber();
         hub.Apply(client, new("subscribe", "1", SubId: "both", Topics: ["printer.connection", "printer.progress"]));
@@ -276,7 +274,7 @@ public sealed class PrinterProbeTests : IDisposable
         var registry = scope.ServiceProvider.GetRequiredService<PrinterRegistry>();
         var printer = registry.Add("bench", "bambu", "lan", "127.0.0.1", "TEST123", "testcode");
         var api = new PrinterApi(registry, scope.ServiceProvider.GetRequiredService<PrinterSession>(),
-            new ClientGrants(home.FullName, TimeProvider.System), limit.Token);
+            DashboardAccess.Local, limit.Token);
         var hub = new StateHub(() => registry.List(), TimeProvider.System);
         hub.Poll(api.ProbeAsync, limit.Token);
         await broker.Request.Task.WaitAsync(limit.Token);
@@ -301,7 +299,7 @@ public sealed class PrinterProbeTests : IDisposable
         var printer = registry.Add("bench", "bambu", "lan", "127.0.0.1", serial, "testcode");
         registry.Accept(printer, "job-submit", new("accepted", "ok", "701", new("same", "700")));
         var api = new PrinterApi(registry, scope.ServiceProvider.GetRequiredService<PrinterSession>(),
-            new ClientGrants(home.FullName, TimeProvider.System), limit.Token);
+            DashboardAccess.Local, limit.Token);
         var clock = new TestClock();
         var hub = new StateHub(() => registry.List(), clock);
         var client = new Subscriber();
@@ -359,7 +357,7 @@ public sealed class PrinterProbeTests : IDisposable
         var printer = registry.Add("bench", "bambu", "lan", "127.0.0.1", serial, "testcode");
         registry.Accept(printer, "job-submit", new("accepted", "ok", "71", new("pair", "70")));
         var api = new PrinterApi(registry, scope.ServiceProvider.GetRequiredService<PrinterSession>(),
-            new ClientGrants(home.FullName, TimeProvider.System), limit.Token);
+            DashboardAccess.Local, limit.Token);
         var clock = new TestClock();
         var hub = new StateHub(() => registry.List(), clock);
         var client = new Subscriber();
@@ -421,7 +419,7 @@ public sealed class PrinterProbeTests : IDisposable
         var printer = registry.Add("bench", "bambu", "lan", "127.0.0.1", serial, "testcode");
         registry.Accept(printer, "job-submit", new("accepted", "ok", "71", new("pair", "70")));
         var api = new PrinterApi(registry, scope.ServiceProvider.GetRequiredService<PrinterSession>(),
-            new ClientGrants(home.FullName, TimeProvider.System), limit.Token);
+            DashboardAccess.Local, limit.Token);
         var clock = new TestClock();
         var hub = new StateHub(() => registry.List(), clock);
         var client = new Subscriber();
@@ -575,7 +573,7 @@ public sealed class PrinterProbeTests : IDisposable
         var printer = registry.Add("bench", "bambu", "lan", "127.0.0.1", serial, "testcode");
         registry.Accept(printer, "job-submit", new("accepted", "ok", "71", new("pair", "70")));
         var api = new PrinterApi(registry, scope.ServiceProvider.GetRequiredService<PrinterSession>(),
-            new ClientGrants(home.FullName, TimeProvider.System), limit.Token);
+            DashboardAccess.Local, limit.Token);
         var clock = new TestClock();
         var hub = new StateHub(() => registry.List(), clock);
         var existing = SubscribeJobAndProgress(hub);
@@ -753,7 +751,7 @@ public sealed class PrinterProbeTests : IDisposable
         var registry = scope.ServiceProvider.GetRequiredService<PrinterRegistry>();
         registry.Add("bench", "bambu", "lan", "127.0.0.1", serial, "testcode");
         var api = new PrinterApi(registry, scope.ServiceProvider.GetRequiredService<PrinterSession>(),
-            new ClientGrants(home.FullName, TimeProvider.System), limit.Token);
+            DashboardAccess.Local, limit.Token);
         var clock = new TestClock();
         var hub = new StateHub(() => registry.List(), clock);
 

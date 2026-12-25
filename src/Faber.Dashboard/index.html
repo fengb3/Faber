@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Faber · 打印监看</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="/src/dashboard.css">
+    <script type="module" src="/src/dashboard.ts"></script>
+</head>
+<body>
+    <header>
+        <svg width="34" height="34" fill="none" viewBox="0 0 34 34" aria-hidden="true">
+            <path fill="currentColor" d="M1 10 17 2l16 8-16 8z"/>
+            <path stroke="currentColor" stroke-width="4" d="m2 16 15 7.5L32 16M2 23l15 7.5L32 23"/>
+        </svg>
+        <strong>Faber</strong><span>打印监看</span>
+    </header>
+    <div id="device-tools"></div>
+    <small class="readonly" title="只读">
+        <svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M1 10Q10-3 19 10 10 23 1 10Z"/><circle cx="10" cy="10" r="3"/>
+        </svg><span>只读</span>
+    </small>
+    <div class="appearance">
+        <details id="appearance">
+            <summary aria-label="外观" title="外观">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                    <path d="M12 3a9 9 0 1 0 0 18c3 0 1-4 3-5s6 1 6-4a9 9 0 0 0-9-9Z"/>
+                    <circle cx="7.5" cy="12" r="1"/><circle cx="11" cy="8" r="1"/><circle cx="16" cy="9" r="1"/>
+                </svg><span>外观</span>
+            </summary>
+            <div class="appearance-controls">
+                <label for="appearance-mode">明暗</label>
+                <select id="appearance-mode">
+                    <option value="system">跟随系统</option>
+                    <option value="light">浅色</option>
+                    <option value="dark">深色</option>
+                </select>
+                <label for="appearance-theme">主题</label>
+                <select id="appearance-theme"><option value="default">内置主题</option></select>
+                <label class="appearance-custom"><input type="checkbox" id="appearance-custom"> 应用个人样式</label>
+                <div class="appearance-actions">
+                    <button type="button" id="appearance-save" disabled>保留外观</button>
+                    <button type="button" id="appearance-cancel" disabled>取消预览</button>
+                    <button type="button" id="appearance-refresh">刷新主题列表</button>
+                    <button type="button" id="appearance-reset">恢复默认</button>
+                </div>
+                <p id="appearance-status" role="status"></p>
+            </div>
+        </details>
+    </div>
+    <main>
+        <faber-dashboard></faber-dashboard>
+        <noscript>请启用 JavaScript 后重新打开页面。</noscript>
+    </main>
+    <footer>Faber · AGPL-3.0-only <a href="/SOURCE.md">获取对应源码</a></footer>
+</body>
+</html>

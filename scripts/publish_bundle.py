@@ -19,7 +19,7 @@ SUPPORTED = ("win-x64", "linux-x64", "osx-arm64")
 LICENSE_EXPRESSION = "AGPL-3.0-only"
 PROJECT_NOTICES = ("LICENSE", "SOURCE.md", "licenses/Faber-MIT.txt")
 CLI_NOTICES = PROJECT_NOTICES + (
-    "THIRD-PARTY-NOTICES.md", "licenses/MQTTnet.txt",
+    "THIRD-PARTY-NOTICES.md", "licenses/MQTTnet.txt", "licenses/Lit.txt", "licenses/MP4Box.txt",
     "licenses/BambuStudio-AGPL-3.0.txt", "licenses/SuperCli-MIT.txt",
 )
 RUNTIME_NOTICES = ("licenses/dotnet/LICENSE.TXT", "licenses/dotnet/THIRD-PARTY-NOTICES.TXT",

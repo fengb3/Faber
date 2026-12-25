@@ -1,6 +1,6 @@
-# Faber 0.3.x · 只读 HTTP API 与 WebSocket
+# Faber 0.4.x · 只读 HTTP API 与 WebSocket
 
-0.3.0 开发版已实现配对和三个打印机查询接口，尚未发布。0.3.1 增加主题发现与 WebSocket 打印进度订阅。0.3.2 增加连接查询与订阅。0.3.3 增加只读任务订阅。0.3.4 增加告警。0.3.5 增加部件订阅。0.3.6 开发版增加授权相机接口。各小版本的功能范围、验收标准和真机验证进度见[常驻服务与打印机状态同步](../versions/0.3.x-serve.md)。[项目路线图](../../ROADMAP.md#v03) · [当前 CLI 用法](../../README.md)
+本文描述当前开发版。0.3.x 的配对和撤销流程仅适用于旧版本。0.3.1 增加主题发现与 WebSocket 打印进度订阅。0.3.2 增加连接查询与订阅。0.3.3 增加只读任务订阅。0.3.4 增加告警。0.3.5 增加部件订阅。0.3.6 开发版增加授权相机接口。各小版本的功能范围、验收标准和真机验证进度见[常驻服务与打印机状态同步](../versions/0.3.x-serve.md)。[项目路线图](../../ROADMAP.md#v03) · [当前 CLI 用法](../../README.md)
 
 ## 查询与订阅
 
@@ -13,40 +13,25 @@
 ```sh
 faber serve                                      # 后台运行，默认 127.0.0.1:8787
 faber serve --foreground                         # 前台运行，同一默认地址
-faber serve --host 192.168.1.10 --port 8787       # 显式监听运行 Faber 的电脑的局域网地址
+faber serve --host 192.168.1.10 --share-lan 192.168.1.0/24 --port 8787
 ```
 
-0.3.0 默认使用 `http://127.0.0.1:8787/api/v1`。0.3.1 WebSocket 使用同一主机和端口上的 `/api/v1/events`。明文 HTTP/WS 会在链路上传送授权令牌，适用范围为本机和受信局域网。[0.4.x Dashboard](../versions/0.4.x-dashboard.md#v040) 计划作为独立前端开发，构建后由同一服务在 `/` 托管，与手机、桌面客户端共用此接口。公网部署留待后续版本。
+默认仅回环地址。指定受信网段时同时提供回环和指定接口入口，所有路由按实际对端和 Host 检查，不采信转发头。子网内的所有客户端可直接读取登记、状态、媒体及实时订阅。不得直接暴露到公网，远程访问须在反向代理等外层统一认证。[共享与旧版迁移](../../README.md#常驻服务) · [浏览器来源及嵌入](../dashboard-integration.md#来源和授权)
 
-1. 首次配对时，操作者在运行服务的电脑上执行 `faber serve pair --client-name "工作台手机"`。本机 JSON 输出中的 `code` 为随机一次性配对码，`expiresAt` 为 UTC 到期时间。有效期为 5 分钟，服务退出后失效。每个客户端独立配对。
-2. 客户端向 `POST /api/v1/pair` 发送配对码。即使同时提交同一个码，也只有一次兑换成功。下例依次为请求体和成功响应体，示例值均为占位符。`clientId` 标识此次授权，`accessToken` 可跨服务重启使用。
-
-```json
-{"code":"PAIRING_CODE"}
-```
-
-```json
-{"clientId":"11223344-5566-4788-99aa-bbccddeeff00","accessToken":"CLIENT_TOKEN"}
-```
-
-3. 后续 HTTP 请求携带 `Authorization: Bearer CLIENT_TOKEN`。WebSocket 在升级后发认证帧。令牌只放在请求头或认证帧，配对码和令牌均不写入 URL 或日志。
-4. 本机执行 `faber serve clients` 查看授权 ID 和名称，用 `faber serve revoke --client-id 11223344-5566-4788-99aa-bbccddeeff00` 撤销指定授权并中止其正在处理的请求。再次连接需重新配对。令牌仅在兑换成功时返回，服务保存摘要。打印机访问码单独管理，API 只公开是否已保存访问码。
-
-普通 HTTP 响应设置 `Cache-Control: no-store` 和 `Connection: close`，每个查询独立认证。配对请求体上限 4096 字节，服务每分钟最多接受 30 次格式有效的兑换尝试。WebSocket 升级请求不接受查询参数。
+普通 HTTP 响应设置 `Cache-Control: no-store` 和 `Connection: close`。拒绝不可信请求发生在升级 WebSocket 或读取打印机之前。
 
 ## HTTP 查询
 
-下表路径相对于 `/api/v1`。请求体和响应体采用 UTF-8 JSON，成功响应直接返回表中所述对象。时间均为带 `Z` 的 UTC 时间。除配对外，端点均需认证。0.3.x 的远程业务接口只读，登记、改名、更新凭据和打印任务控制仍在本机通过 CLI 操作。
+下表路径相对于 `/api/v1`。请求体和响应体采用 UTF-8 JSON，成功响应直接返回表中所述对象。时间均为带 `Z` 的 UTC 时间。远程业务接口只读，登记、改名、更新凭据和打印任务控制仍在本机通过 CLI 操作。
 
 | 方法与路径 | 成功响应 | 含义 |
 |---|---|---|
-| `POST /pair` | `201`，授权对象 | 用本机授予的配对码换取令牌 |
 | `GET /printers` | `200`，`items` 为登记对象数组 | 含离线设备，支持 `?driver=bambu`。没有匹配项时返回 `{"items":[]}` |
 | `GET /printers/{id}` | `200`，单个登记对象 | 按登记 ID 读取资料 |
 | `GET /printers/{id}/status` | `200`，单个状态对象 | 读取本次 LAN 采样，响应带 `Cache-Control: no-store`，取不到新报告时返回错误 |
 | `GET /printers/{id}/connection` | `200`，单个连接对象 | 0.3.2 起返回监看结果，含未配置和离线设备。不会触发独立探测。[状态与错误](#连接异常) |
 | `GET /topics` | `200`，`items` 为主题对象数组 | 0.3.1 起提供主题目录，每项含 `topic`。加 `?printerId={id}` 查询指定设备支持的主题 |
-| `GET /events`（WebSocket Upgrade） | `101` 后在连接内认证 | 0.3.1 起提供状态同步入口，每条连接可建立多个订阅 |
+| `GET /events`（WebSocket Upgrade） | `101` 后服务立即发送 `ready` | 0.3.1 起提供状态同步入口，每条连接可建立多个订阅 |
 
 路径和过滤器用登记 UUID（登记对象的 `id`，状态响应和订阅消息中的 `printerId`）。改别名保留此 ID，删除后重新登记会产生新 ID。`deviceId` 为可空的机身序列号，`host` 为打印机地址。单台登记响应沿用现有 `faber printer info --printerName bench` 的字段。
 
@@ -62,7 +47,6 @@ faber serve --host 192.168.1.10 --port 8787       # 显式监听运行 Faber 的
 ```http
 GET /api/v1/printers/bb646f75-a8cf-4315-92f0-1cb8c933b8aa/status HTTP/1.1
 Host: 127.0.0.1:8787
-Authorization: Bearer CLIENT_TOKEN
 ```
 
 ```json
@@ -85,11 +69,10 @@ Authorization: Bearer CLIENT_TOKEN
 | HTTP | `code` | 条件 |
 |---|---|---|
 | 400 | `invalid_request` | JSON、UUID 或过滤参数格式错误 |
-| 401 | `unauthorized` / `invalid_pairing_code` | 令牌缺失、无效或已撤销 / 配对码错误、过期或已用 |
+| 403 | `access_forbidden` / `origin_forbidden` | 查看范围、Host 或浏览器来源不匹配 |
 | 404 | `printer_not_found` | 登记不存在 |
-| 404 | `not_found` | 已认证但路径或方法未开放 |
+| 404 | `not_found` | 路径或方法未开放 |
 | 409 | `printer_not_configured` | 读取状态所需的机身序列号或打印机凭据缺失 |
-| 429 | `rate_limited` | 配对尝试过于频繁，按 `Retry-After` 秒数重试 |
 | 503 / 504 | `printer_unavailable` / `printer_timeout` | 设备连接或认证失败、无可用读数或采样期间目标或凭据变化 / 等待报告超时 |
 
 ## 主题目录
@@ -111,11 +94,10 @@ Authorization: Bearer CLIENT_TOKEN
 
 ## WebSocket 消息
 
-连接 `ws://127.0.0.1:8787/api/v1/events`。一条 WebSocket 文本消息承载一个 UTF-8 JSON 对象。升级后 5 秒内发送 `auth`，收到 `ready` 后提交订阅。认证失败或超时以关闭码 `1008` 结束连接。以下为 0.3.1 交互，每行一条消息。
+连接 `ws://127.0.0.1:8787/api/v1/events`。一条 WebSocket 文本消息承载一个 UTF-8 JSON 对象。服务在升级后立即发送 `ready`。收到后直接订阅，重连时重新等待就绪。旧 `auth` 帧作为无效命令处理。
 
-```jsonl
-{"op":"auth","requestId":"1","accessToken":"CLIENT_TOKEN"}
-{"type":"ready","requestId":"1","clientId":"11223344-5566-4788-99aa-bbccddeeff00"}
+```json
+{"type":"ready"}
 {"op":"subscribe","requestId":"2","subId":"screen","topics":["printer.progress"],"printerIds":["bb646f75-a8cf-4315-92f0-1cb8c933b8aa"]}
 {"type":"subscribed","requestId":"2","subId":"screen"}
 {"type":"snapshot","subId":"screen","printerId":"bb646f75-a8cf-4315-92f0-1cb8c933b8aa","data":{"progress":{"observedAt":"2026-12-14T01:55:00Z","percent":30,"layer":60,"totalLayers":200,"remainingMinutes":70}}}
@@ -128,8 +110,8 @@ Authorization: Bearer CLIENT_TOKEN
 - **快照与更新**　客户端按 `subId` 和 `printerId` 保存状态。`snapshot` 替换这台打印机在该订阅下的全部数据。`update` 中每个出现的键整体替换对应主题，省略的键保留原值。只有时间戳变化时保持静默。上例中，客户端用整份新进度替换原进度。
 - **不可用读数**　已支持的主题暂无有效采样时，其键显式取 `null`，如 `{"progress":null}`。单项缺测时对应字段取 `null`。打印机失联时将失去时效的读数标为不可用，恢复采样后给仍在订阅该机的客户端发送新快照。
 - **设备退出订阅**　登记被移除时，每个收到过该登记快照的活动订阅各收到一次带原 `printerId` 和 `"data":{}` 的空快照，客户端据此清除该机状态。换机后进度已置为 `null` 的订阅仍需清除，尚在等待首份快照的新订阅不会收到空快照。其他设备继续更新。同名重新登记后，订阅全部设备的客户端收到新 ID 的快照，指定旧 ID 的订阅只匹配旧 ID。
-- **重新连接**　订阅随 WebSocket 断开结束。手机在 31% 时离线，65% 时重新连接、认证并订阅，收到的第一份进度快照为 65%。服务继续按新快照之后的变化推送。
-- **多订阅与错误**　直接响应带原 `requestId`，无法解码或超长时省略。认证后单条命令的 `requestId` 无法解码时返回 `invalid_request`，保留已有订阅。同一连接可以新增或取消独立订阅。取消确认是该订阅最后一帧。空数组、格式错误、未知主题或重复订阅 ID 导致本次命令失败，其他订阅继续。如 `{"type":"error","requestId":"4","code":"unknown_topic","message":"未知主题。"}`。
+- **重新连接**　订阅随 WebSocket 断开结束。手机在 31% 时离线，65% 时重新连接、等待就绪并订阅，收到的第一份进度快照为 65%。服务继续按新快照之后的变化推送。
+- **多订阅与错误**　直接响应带原 `requestId`，无法解码或超长时省略。就绪后单条命令的 `requestId` 无法解码时返回 `invalid_request`，保留已有订阅。同一连接可以新增或取消独立订阅。取消确认是该订阅最后一帧。空数组、格式错误、未知主题或重复订阅 ID 导致本次命令失败，其他订阅继续。如 `{"type":"error","requestId":"4","code":"unknown_topic","message":"未知主题。"}`。
 
 **同一登记换机**　服务在轮询、用缓存建立订阅和发布采集结果时核对连接版本、驱动、路径、地址及设备标识。检测到切换后，已有读数的订阅先收到 `update` 将 `progress` 置为 `null`，新订阅不会收到旧机缓存。旧读取结束后才采集新目标，首份结果用 `snapshot` 发送，即使新旧进度相同。仅改别名不会重置进度。
 
@@ -137,7 +119,7 @@ Authorization: Bearer CLIENT_TOKEN
 
 **0.3.2 采集与恢复**　服务为每台登记设备维护一份连接状态及进度，零订阅时仍主动采样。每秒检查登记和到期探测。全局目录与单机目录都可发现两个主题。仅订阅进度时仍等待首次结果。同时订阅两个主题时，在首读完成前可先收到 `unknown` 与空进度。改名保留当前观测。连接参数或访问码变更会使旧样本失效，重新核实时连接变为 `unknown`。新订阅若已收到含 `unknown` 的快照，删除该登记时也会收到清除快照。服务重启后重新探测。[时间与身份边界](../versions/0.3.x-serve.md#v032)
 
-每条入站文本消息的 UTF-8 载荷合计最多 16 KiB，允许在达到上限后用空分片结束。`requestId` 和 `subId` 各为 1 至 128 个字符，每连接至多 32 个有效订阅。省略可选参数时直接移除该键，显式 `null` 无效。订阅参数错误返回 `invalid_request`，未知主题返回 `unknown_topic`。二进制、超长消息、发送超过 10 秒或待发送队列超过 64 帧时结束该连接。撤销授权同时中止该客户端的连接，其他授权继续有效。[双端操作示例](../versions/x2d-serve-acceptance.md#v031)
+每条入站文本消息的 UTF-8 载荷合计最多 16 KiB，允许在达到上限后用空分片结束。`requestId` 和 `subId` 各为 1 至 128 个字符，每连接至多 32 个有效订阅。省略可选参数时直接移除该键，显式 `null` 无效。订阅参数错误返回 `invalid_request`，未知主题返回 `unknown_topic`。二进制、超长消息、发送超过 10 秒或待发送队列超过 64 帧时结束该连接。[双端操作示例](../versions/x2d-serve-acceptance.md#v031)
 
 ## 任务状态
 
@@ -206,6 +188,8 @@ Authorization: Bearer CLIENT_TOKEN
 
 用 [PowerShell 客户端](../../scripts/serve-check.ps1) 的 `-Parts temperature,fans,lights,feeders,cameras` 选择主题。每项以 `observedAt`、`coverage` 和 `items` 组成，变化时整项替换。失联或无该主题读数返回 `null`。只收到增量时，未涉及的主题沿用原值及时间，重连后不复用旧读数。服务不向镜头订阅发送媒体或打印机取流地址。
 
+从 0.4.2 起，`feeders.items` 的料槽只有在驱动报告唯一供料器包含关系时才带 `parentId`。该字段引用同一主题里的供料器实体 ID。客户端可继续显示归属未知的料槽。
+
 ```json
 {"type":"update","subId":"screen","printerId":"bb646f75-a8cf-4315-92f0-1cb8c933b8aa","data":{"lights":{"observedAt":"2026-12-16T12:00:00.0000000+00:00","coverage":"complete","items":[{"id":"lights/chamber_light","type":"faber.light","values":{"node":"chamber_light","purpose":"chamber","mode":"on"}}]}}}
 ```
@@ -222,7 +206,7 @@ Authorization: Bearer CLIENT_TOKEN
 {"current":true,"available":true,"snapshot":true,"live":true,"snapshotUrl":"/api/v1/printers/bb646f75-a8cf-4315-92f0-1cb8c933b8aa/cameras/4/snapshot","liveUrl":"/api/v1/printers/bb646f75-a8cf-4315-92f0-1cb8c933b8aa/cameras/4/live"}
 ```
 
-每次 GET 都要带 `Authorization: Bearer CLIENT_TOKEN`，禁止查询参数。URL 没有独立时效，登记、镜头可用性和授权决定当前能否访问。撤销会中断该客户端的现有请求。响应禁止缓存。服务只读已保存的设备凭据，驱动复核所选镜头。打印机连接或凭据变化后重新发现能力再请求。
+截图与实况 GET 共用同一查看范围，禁止查询参数。响应禁止缓存。服务只读已保存的设备凭据，驱动复核所选镜头。打印机连接或凭据变化后重新发现能力再请求。
 
 | 操作 | 响应 |
 |---|---|

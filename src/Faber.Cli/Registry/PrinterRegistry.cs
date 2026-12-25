@@ -51,6 +51,8 @@ internal sealed partial class PrinterRegistry
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData,
             Environment.SpecialFolderOption.DoNotVerify), "Faber");
 
+    internal string DirectoryPath => directory;
+
     public PrinterRegistry(PrinterDrivers drivers) : this(Home, null, drivers)
     {
     }

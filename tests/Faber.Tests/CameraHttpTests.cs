@@ -10,13 +10,13 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using SuperCli;
-using Authorization = Faber.Serve.Authorization;
 
 namespace Faber.Tests;
 
 public sealed class CameraHttpTests : IAsyncLifetime, IDisposable
 {
     private const string Key = "fixture/lan";
+    private const string HostOrigin = "http://127.0.0.1:9000";
     private static readonly byte[] Picture = [0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 2, 0, 0, 1, 0x65, 0xff, 0, 0x80];
     private readonly DirectoryInfo home = Directory.CreateTempSubdirectory("faber-media-");
     private readonly CancellationTokenSource limit = new(TimeSpan.FromSeconds(20));
@@ -24,14 +24,14 @@ public sealed class CameraHttpTests : IAsyncLifetime, IDisposable
     private readonly CliApplication cli;
     private readonly SuperCli.Plugins.PluginServiceScope scope;
     private readonly WebApplication app;
-    private readonly ClientGrants grants;
     private readonly PrinterRegistry registry;
     private readonly RegisteredPrinter printer;
-    private readonly Authorization a;
-    private readonly Authorization b;
     private readonly TaskCompletionSource released = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly PrinterApi api;
     private TaskCompletionSource? recovery;
+    private TaskCompletionSource? finishClosing;
+    private readonly TaskCompletionSource closing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource streaming = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int percent;
     private int starts;
     private int active;
@@ -51,16 +51,13 @@ public sealed class CameraHttpTests : IAsyncLifetime, IDisposable
         scope = cli.CreateAsyncScope();
         registry = scope.ServiceProvider.GetRequiredService<PrinterRegistry>();
         printer = registry.Add("bench", "fixture", "lan", "127.0.0.1", null);
-        grants = new ClientGrants(home.FullName, TimeProvider.System);
-        a = grants.Exchange(grants.Issue("a").Code, out _)!;
-        b = grants.Exchange(grants.Issue("b").Code, out _)!;
         var web = WebApplication.CreateEmptyBuilder(new WebApplicationOptions());
         web.Logging.ClearProviders();
         web.WebHost.UseKestrelCore().UseSockets().ConfigureKestrel(o => o.Listen(IPAddress.Loopback, 0));
         app = web.Build();
         app.UseWebSockets();
         api = new PrinterApi(registry, scope.ServiceProvider.GetRequiredService<PrinterSession>(),
-            grants, app.Lifetime.ApplicationStopping);
+            DashboardAccess.Local, app.Lifetime.ApplicationStopping, new(HostOrigin));
         app.Run(api.HandleAsync);
     }
 
@@ -87,14 +84,14 @@ public sealed class CameraHttpTests : IAsyncLifetime, IDisposable
     }
 
     [Theory]
-    [InlineData("cameras/4/snapshot", false, 401)]
-    [InlineData("cameras/4/live", false, 401)]
+    [InlineData("cameras/4/snapshot", false, 403)]
+    [InlineData("cameras/4/live", false, 403)]
     [InlineData("cameras/4/live?token=bad", true, 400)]
     [InlineData("cameras/4/snapshot?token=bad", true, 400)]
     [InlineData("cameras/4/unknown", true, 404)]
-    public async Task Invalid_access_never_opens_the_camera(string path, bool authorized, int expected)
+    public async Task Invalid_access_never_opens_the_camera(string path, bool trusted, int expected)
     {
-        using var response = await GetAsync(path, authorized ? a : null);
+        using var response = await GetAsync(path, trusted ? HostOrigin : "https://other.example");
         Assert.Equal(expected, (int)response.StatusCode);
         Assert.Equal(0, starts);
         Assert.Equal(0, snapshots);
@@ -105,17 +102,17 @@ public sealed class CameraHttpTests : IAsyncLifetime, IDisposable
     {
         for (int i = 0; i < 2; i++)
         {
-            using var response = await GetAsync("cameras/4/snapshot", a);
+            using var response = await GetAsync("cameras/4/snapshot");
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             Assert.Equal("video/h264", response.Content.Headers.ContentType?.MediaType);
             Assert.True(response.Headers.CacheControl?.NoStore);
             Assert.Equal(Picture, await response.Content.ReadAsByteArrayAsync(limit.Token));
         }
         Assert.Equal(2, snapshots);
-        using var wrong = await GetAsync("cameras/5/snapshot", a);
+        using var wrong = await GetAsync("cameras/5/snapshot");
         Assert.Equal(HttpStatusCode.ServiceUnavailable, wrong.StatusCode);
         Interlocked.Exchange(ref snapshotChangesTarget, 1);
-        using var stale = await GetAsync("cameras/4/snapshot", a);
+        using var stale = await GetAsync("cameras/4/snapshot");
         Assert.Equal(HttpStatusCode.ServiceUnavailable, stale.StatusCode);
         Assert.Equal(0, starts);
     }
@@ -123,14 +120,14 @@ public sealed class CameraHttpTests : IAsyncLifetime, IDisposable
     [Fact]
     public async Task Failed_second_snapshot_is_not_cached_or_retried_and_later_read_is_fresh()
     {
-        using var first = await GetAsync("cameras/4/snapshot", a);
+        using var first = await GetAsync("cameras/4/snapshot");
         Assert.Equal(HttpStatusCode.OK, first.StatusCode);
         Interlocked.Exchange(ref failSnapshot, 1);
-        using var second = await GetAsync("cameras/4/snapshot", b);
+        using var second = await GetAsync("cameras/4/snapshot");
         Assert.Equal(HttpStatusCode.ServiceUnavailable, second.StatusCode);
         Assert.Equal(2, snapshots);
         Assert.DoesNotContain("private diagnostic", await second.Content.ReadAsStringAsync(limit.Token), StringComparison.Ordinal);
-        using var fresh = await GetAsync("cameras/4/snapshot", b);
+        using var fresh = await GetAsync("cameras/4/snapshot");
         Assert.Equal(HttpStatusCode.OK, fresh.StatusCode);
         Assert.Equal(Picture, await fresh.Content.ReadAsByteArrayAsync(limit.Token));
         Assert.Equal(3, snapshots);
@@ -138,21 +135,41 @@ public sealed class CameraHttpTests : IAsyncLifetime, IDisposable
     }
 
     [Fact]
+    public async Task Returning_to_snapshot_waits_for_the_final_live_reader_to_release_the_lens()
+    {
+        finishClosing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var relay = new CameraRelay(registry, scope.ServiceProvider.GetRequiredService<PrinterSession>(), limit.Token);
+        var live = relay.WatchAsync(printer, "cameras/4", _ => streaming.Task.WaitAsync(limit.Token), limit.Token);
+        await closing.Task.WaitAsync(limit.Token);
+        var still = relay.SnapshotAsync(printer, "cameras/4", limit.Token);
+        try
+        {
+            Assert.False(still.IsCompleted);
+            Assert.Equal(0, Volatile.Read(ref snapshots));
+        }
+        finally
+        {
+            finishClosing.SetResult();
+        }
+        Assert.True(await live);
+        Assert.Equal(Picture, (await still).Bytes);
+        Assert.Equal(1, Volatile.Read(ref snapshots));
+        Assert.Equal(0, Volatile.Read(ref active));
+    }
+
+    [Fact]
     public async Task Live_shares_one_capture_recovers_independently_and_releases_after_last_client()
     {
-        using var first = await GetAsync("cameras/4/live", a);
-        using var second = await GetAsync("cameras/4/live", b);
+        using var first = await GetAsync("cameras/4/live");
+        using var second = await GetAsync("cameras/4/live");
         Assert.Equal("multipart/mixed", first.Content.Headers.ContentType?.MediaType);
         Assert.Equal("key", await ReadPartAsync(first));
         Assert.Equal("key", await ReadPartAsync(second));
         Assert.Equal(1, Volatile.Read(ref starts));
-        Assert.True(grants.Revoke(a.ClientId));
-        await AssertDisconnectedAsync(first);
-        using var revoked = await GetAsync("cameras/4/live", a);
-        Assert.Equal(HttpStatusCode.Unauthorized, revoked.StatusCode);
+        first.Dispose();
         Interlocked.Exchange(ref interrupt, 1);
         while (await ReadPartAsync(second) != "reconnecting") limit.Token.ThrowIfCancellationRequested();
-        using var status = await GetAsync("status", b);
+        using var status = await GetAsync("status");
         Assert.Equal(HttpStatusCode.OK, status.StatusCode);
         Assert.Equal("key", await ReadPartAsync(second));
         Assert.Equal(2, Volatile.Read(ref starts));
@@ -173,12 +190,11 @@ public sealed class CameraHttpTests : IAsyncLifetime, IDisposable
         {
             var uri = new UriBuilder(app.Urls.Single()) { Scheme = "ws", Path = "/api/v1/events" };
             await socket.ConnectAsync(uri.Uri, limit.Token);
-            await SendAsync(socket, $$"""{"op":"auth","requestId":"1","accessToken":"{{b.AccessToken}}"}""");
             await ReceiveAsync(socket, "ready");
             await SendAsync(socket, """{"op":"subscribe","requestId":"2","subId":"s","topics":["printer.progress"]}""");
             await ReceiveAsync(socket, "subscribed");
             await ReceiveAsync(socket, "snapshot");
-            using var live = await GetAsync("cameras/4/live", b);
+            using var live = await GetAsync("cameras/4/live");
             Assert.Equal("key", await ReadPartAsync(live));
             Interlocked.Exchange(ref interrupt, 1);
             while (await ReadPartAsync(live) != "reconnecting") limit.Token.ThrowIfCancellationRequested();
@@ -197,6 +213,55 @@ public sealed class CameraHttpTests : IAsyncLifetime, IDisposable
 
     private ValueTask SendAsync(ClientWebSocket socket, string message) =>
         socket.SendAsync(Encoding.UTF8.GetBytes(message).AsMemory(), WebSocketMessageType.Text, true, limit.Token);
+
+    [Fact]
+    public async Task Closing_one_dashboard_preserves_other_state_and_media()
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(limit.Token);
+        var monitor = api.MonitorAsync(stop.Token);
+        try
+        {
+            using var first = await SubscribeFromHostAsync();
+            using var second = await SubscribeFromHostAsync();
+            using var media = await GetAsync("cameras/4/live");
+            using var otherMedia = await GetAsync("cameras/4/live");
+            Assert.Equal("key", await ReadPartAsync(media));
+            Assert.Equal("key", await ReadPartAsync(otherMedia));
+            media.Dispose();
+            first.Abort();
+            Interlocked.Exchange(ref percent, 63);
+            var update = await ReceiveAsync(second, "update");
+            Assert.Equal(63, update.GetProperty("data").GetProperty("progress").GetProperty("percent").GetInt32());
+            Assert.Equal("key", await ReadPartAsync(otherMedia));
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => monitor);
+        }
+    }
+
+    private async Task<ClientWebSocket> SubscribeFromHostAsync()
+    {
+        var socket = new ClientWebSocket();
+        try
+        {
+            socket.Options.Proxy = null;
+            socket.Options.SetRequestHeader("Origin", HostOrigin);
+            var uri = new UriBuilder(app.Urls.Single()) { Scheme = "ws", Path = "/api/v1/events" };
+            await socket.ConnectAsync(uri.Uri, limit.Token);
+            await ReceiveAsync(socket, "ready");
+            await SendAsync(socket, """{"op":"subscribe","requestId":"2","subId":"s","topics":["printer.progress"]}""");
+            await ReceiveAsync(socket, "subscribed");
+            await ReceiveAsync(socket, "snapshot");
+            return socket;
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
+    }
 
     private async Task<JsonElement> ReceiveAsync(ClientWebSocket socket, string type)
     {
@@ -227,24 +292,10 @@ public sealed class CameraHttpTests : IAsyncLifetime, IDisposable
         }
     }
 
-    private async Task AssertDisconnectedAsync(HttpResponseMessage response)
-    {
-        var stream = await response.Content.ReadAsStreamAsync(limit.Token);
-        try
-        {
-            var buffer = new byte[1024];
-            while (await stream.ReadAsync(buffer, limit.Token) != 0) limit.Token.ThrowIfCancellationRequested();
-        }
-        catch (IOException)
-        {
-            // Kestrel aborts a revoked response before the terminating chunk.
-        }
-    }
-
-    private async Task<HttpResponseMessage> GetAsync(string path, Authorization? grant)
+    private async Task<HttpResponseMessage> GetAsync(string path, string origin = HostOrigin)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(client.BaseAddress!, path));
-        if (grant is not null) request.Headers.Authorization = new("Bearer", grant.AccessToken);
+        request.Headers.Add("Origin", origin);
         return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, limit.Token);
     }
 
@@ -329,6 +380,19 @@ public sealed class CameraHttpTests : IAsyncLifetime, IDisposable
             }
             if (Volatile.Read(ref owner.starts) > 1 && owner.recovery is { } pending)
                 await pending.Task.WaitAsync(token);
+            if (!first && owner.finishClosing is { } finish)
+            {
+                owner.streaming.TrySetResult();
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, token);
+                }
+                finally
+                {
+                    owner.closing.TrySetResult();
+                    await finish.Task.WaitAsync(owner.limit.Token);
+                }
+            }
             await Task.Delay(40, token);
             if (Interlocked.Exchange(ref owner.interrupt, 0) != 0) throw new IOException("private diagnostic");
             return first ? Frame() : Frame() with { DataBase64 = Convert.ToBase64String(Picture[10..]) };

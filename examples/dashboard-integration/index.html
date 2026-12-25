@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Faber · 第三方宿主页</title>
+    <link rel="stylesheet" href="./host.css">
+    <script type="module" src="./host.js"></script>
+</head>
+<body>
+    <main>
+        <h1>打印工作台</h1>
+        <section aria-labelledby="components">
+            <h2 id="components">独立组件</h2>
+            <div class="controls">
+                <label>打印机 <select id="devices" disabled></select></label>
+                <button id="external" type="button">使用宿主读数</button>
+                <button id="service" type="button">使用服务读数</button>
+                <button id="theme" type="button" aria-pressed="false">深色外观</button>
+            </div>
+            <p id="status" role="status">正在加载组件…</p>
+            <faber-provider>
+                <faber-printer>
+                    <div class="grid">
+                        <section class="card" aria-label="进度">
+                            <faber-state></faber-state>
+                            <faber-progress></faber-progress>
+                            <faber-meter></faber-meter>
+                        </section>
+                        <section class="card" aria-label="任务"><faber-job></faber-job></section>
+                        <section class="card" aria-label="部件"><faber-parts></faber-parts></section>
+                        <section class="card" aria-label="镜头与告警">
+                            <faber-media><p slot="empty">宿主未提供画面。</p></faber-media>
+                            <faber-alert-panel></faber-alert-panel>
+                        </section>
+                    </div>
+                </faber-printer>
+            </faber-provider>
+        </section>
+        <section class="embedding" aria-labelledby="embedding">
+            <h2 id="embedding">整页嵌入</h2>
+            <iframe id="monitor" title="Faber Dashboard" allow="fullscreen; screen-wake-lock"
+                referrerpolicy="no-referrer"></iframe>
+        </section>
+    </main>
+</body>
+</html>
