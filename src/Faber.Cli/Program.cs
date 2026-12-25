@@ -20,8 +20,7 @@ try
         builder.Services.AddSingleton<Func<TextWriter>>(WatchOutput.Open);
     // Local service administration must remain available even if a plugin has since broken.
     var route = PluginCommands.WithoutOutputOption(args);
-    bool management = route is ["plugin", ..]
-        or ["serve", "status" or "stop" or "restart", ..];
+    bool management = PrinterApplication.IsManagement(route);
     using var pluginLease = management ? null : PluginStore.OpenReadLease();
     var catalog = management ? new DriverCatalog(new HashSet<string>(StringComparer.Ordinal))
         : DriverCatalog.Load(builder, pluginLease is not null);

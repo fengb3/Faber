@@ -8,6 +8,11 @@ namespace Faber;
 
 internal static class PrinterApplication
 {
+    internal static bool IsManagement(string[] route) =>
+        route is [var group, ..] && group.Equals("plugin", StringComparison.OrdinalIgnoreCase)
+        || route is [var service, var action, ..] && service.Equals("serve", StringComparison.OrdinalIgnoreCase)
+            && action.ToLowerInvariant() is "status" or "stop" or "restart";
+
     internal static string[] PrepareArguments(string[] args)
     {
         if (args is [var group, var action] && group.Equals("printer", StringComparison.OrdinalIgnoreCase)
