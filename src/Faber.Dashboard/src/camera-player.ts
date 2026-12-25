@@ -70,7 +70,7 @@ async function drawBlob(frame: CameraFrame, canvas: HTMLCanvasElement, signal: A
 
 async function drawStream(frame: CameraFrame, canvas: HTMLCanvasElement, signal: AbortSignal) {
     const movie = new CameraMp4(frame);
-    if (!Media?.isTypeSupported(movie.type)) throw new UnsupportedLive();
+    if (!Media?.isTypeSupported(movie.type)) throw new Error('截图无法解码');
     const video = stillVideo();
     const source = new Media();
     const url = URL.createObjectURL(source);

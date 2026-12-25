@@ -182,6 +182,65 @@ async function picture(page) {
     });
 }
 
+async function exerciseUnsupportedStill(browser, origin) {
+    const page = await browser.newPage({ viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true });
+    page.setDefaultTimeout(10000);
+    await page.addInitScript(id => {
+        localStorage.setItem('faber.lastPage', id);
+        localStorage.setItem('faber.cameraPolicy', 'refresh');
+        const create = URL.createObjectURL.bind(URL);
+        const supports = MediaSource.isTypeSupported.bind(MediaSource);
+        window.rejectBlob = window.rejectCodec = true;
+        URL.createObjectURL = file => create(window.rejectBlob && file instanceof Blob && file.type === 'video/mp4'
+            ? new Blob(['bad']) : file);
+        MediaSource.isTypeSupported = type => !window.rejectCodec && supports(type);
+    }, ids[0]);
+    await page.routeWebSocket('**/api/v1/events', socket => {
+        socket.send(JSON.stringify({ type: 'ready' }));
+        socket.onMessage(message => {
+            const { op, subId } = JSON.parse(message);
+            if (op === 'subscribe') socket.send(JSON.stringify({
+                type: 'snapshot', subId, printerId: ids[0], data: statusData(ids[0]),
+            }));
+        });
+    });
+    calls.length = 0;
+    color = 0;
+    const failure = page.getByText('截图解码失败，请重试', { exact: true });
+    const play = page.getByRole('button', { name: '播放实况' });
+    await page.goto(origin);
+    await failure.waitFor();
+    assert.equal(await picture(page), 'empty');
+    assert.equal(await play.isVisible(), true);
+
+    // A manual retry can now use MediaSource even though the Blob still fails.
+    await page.evaluate(() => { window.rejectCodec = false; });
+    await page.getByRole('button', { name: '刷新截图' }).click();
+    await eventually(() => picture(page), 'red');
+    assert.equal(await failure.count(), 0);
+    await play.click();
+    await page.getByText('实况', { exact: true }).waitFor();
+
+    await page.evaluate(() => { window.rejectCodec = true; });
+    await page.getByRole('button', { name: '返回截图' }).click();
+    await failure.waitFor();
+    assert.equal(await picture(page), 'empty');
+    await eventually(() => active.size, 0);
+    color = 1;
+    await page.evaluate(() => { window.rejectBlob = false; });
+    await eventually(() => picture(page), 'blue', 18000);
+    assert.equal(await failure.count(), 0);
+    assert.deepEqual(calls.map(call => call.operation), ['snapshot', 'snapshot', 'live', 'snapshot', 'snapshot']);
+
+    // Unsupported live playback must still fall back to an independently decodable still.
+    await play.click();
+    await page.getByText('此浏览器无法播放该实况，可查看可用截图').waitFor();
+    await page.getByText('截图', { exact: true }).waitFor();
+    await eventually(() => picture(page), 'blue');
+    await page.close();
+    await eventually(() => active.size, 0);
+}
+
 async function exercise(browser, origin, mobile) {
     const page = await browser.newPage({
         viewport: mobile ? { width: 375, height: 812 } : { width: 1280, height: 800 },
@@ -735,6 +794,7 @@ const browser = await chromium.launch({
     proxy: { server: 'http://127.0.0.1:' + server.address().port },
 });
 try {
+    await exerciseUnsupportedStill(browser, origin);
     await exercise(browser, origin, false);
     await exercise(browser, origin, true);
     await exerciseOverview(browser, origin);
