@@ -20,4 +20,7 @@
       <Analyzer Remove="@(Analyzer->WithMetadataValue('NuGetPackageId', 'SuperCli'))" />
     </ItemGroup>
   </Target>
+  <!-- By default, stage native fixtures only in the test output. Explicit bundled builds
+       already supply the same files transitively from the CLI ProjectReference. -->
+  <Import Project="../../scripts/Faber.DriverBundles.targets" Condition="'$(FaberBuildPlugins)' == ''" />
 </Project>

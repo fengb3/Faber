@@ -16,7 +16,7 @@
 | 拓竹 Bambu LAN | 在 X2D 上查看状态、AMS 和相机画面，调节温度与风扇，发送切片、启动打印、暂停、继续、跳件或终止任务。[实机验证范围](docs/versions/0.2.x-print-jobs.md#x2d-真机验收清单) |
 | Klipper / Moonraker | 只读查询打印状态、进度、温度和工具头信息，持续监看变化。 |
 
-**0.4.7 尚未发布。** [常驻服务和 Dashboard](#常驻服务)已在源码中实现。要试用，请按[本地构建与安装](#打包和安装)操作。下列公开预览包仍为 0.2.0-rc.1。
+**0.5.0 尚未发布。** [常驻服务和 Dashboard](#常驻服务)已在源码中实现。要试用，请按[本地构建与安装](#打包和安装)操作。下列公开预览包仍为 0.2.0-rc.1。
 
 ## 安装
 
@@ -368,7 +368,7 @@ Dashboard 显示当前打印机的连接状态、任务名、阶段、进度、�
 
 ## 从源码运行
 
-使用 .NET 10 SDK 10.0.405 或更高的 10.0 补丁版本，以及本机的 [Native AOT 构建工具](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites)。首次运行或测试会编译两个原生插件，后续构建复用未变化的产物。
+使用 .NET 10 SDK 10.0.405 或更高的 10.0 补丁版本，以及本机的 [Native AOT 构建工具](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites)。直接构建 `src/Faber.Cli` 只构建核心。需要捆绑驱动布局的仓库测试可加 `-p:FaberBuildPlugins=true`。
 
 从 0.4.0 起，构建 CLI 还要准备 Node.js 22.13+ 和 npm。首次构建或前端变化时，MSBuild 在 `src/Faber.Dashboard` 执行锁定依赖还原、TypeScript 检查和 Vite 构建，将页面嵌入 CLI。构建后可在仓库根运行 `npm --prefix src/Faber.Dashboard test` 检查共享订阅。浏览器回归命令见[版本计划](docs/versions/0.4.x-dashboard.md#v040)。
 
@@ -378,14 +378,14 @@ Dashboard 显示当前打印机的连接状态、任务名、阶段、进度、�
 
 ## 打包和安装
 
-下载或构建与平台对应的原生主包（`win-x64`、`linux-x64` 或 `osx-arm64`），将整个压缩包解压到同一目录。可执行文件和 `plugins/` 需保持相邻。在解压目录内，Windows 运行 `.\faber.exe printer --help`，Linux 和 macOS 运行 `./faber printer --help`。无需另行安装 .NET 运行时。升级时将新版本解压到新目录，切换可执行文件即可。已有登记和凭据保留在原处。
+本地候选包只包含核心。将对应平台的压缩包解压到新目录，用 `faber printer --help` 检查命令。另取可信的本地插件清单和目标平台 ZIP 后，可运行 `faber plugin install bambu --source <catalog.json>`。四渠道构建、本地安装、升级和迁移见[核心与驱动插件](docs/plugin-install.md)。
 
 在对应平台从源码构建本地分发包，需要 Python 3、Node.js 22.13+、npm、.NET 10 SDK 和 Native AOT 构建工具。在 Windows x64 上可运行下列命令。Linux 或 macOS 将 `win-x64` 换成本机 RID。
 
 ```powershell
 dotnet test tests/Faber.Tests
 python -B scripts/publish_bundle.py --rid win-x64 --verify
-dotnet tool install Faber.Cli --version 0.4.7 --framework net10.0 --add-source ./artifacts/release/win-x64/packages --tool-path ./artifacts/tools
+dotnet tool install Faber.Cli --version 0.5.0 --framework net10.0 --add-source ./artifacts/release/win-x64/packages --tool-path ./artifacts/tools
 .\artifacts\tools\faber printer --help
 ```
 
@@ -393,7 +393,7 @@ dotnet tool install Faber.Cli --version 0.4.7 --framework net10.0 --add-source .
 
 ### 在本机演练四种发行包
 
-以下是 **0.4.7 本地候选包** 的构建与安装方法。这些命令用于开发验证。安装公开预览版请使用[上方的发行包](#安装)。
+以下是 **0.5.0 本地候选包** 的构建与安装方法。这些命令用于开发验证。安装公开预览版请使用[上方的发行包](#安装)。
 
 在上述工具之外准备 Python 3.13（含 pip 和 venv）、Node.js 22 和 npm。Linux x64 先在专用 Python 环境运行 `python -m pip install --only-binary=:all: --require-hashes -r scripts/auditwheel-requirements.txt`。从仓库根目录运行以下命令，替换为当前平台的 RID，每次使用新的空输出目录。
 
@@ -401,14 +401,14 @@ dotnet tool install Faber.Cli --version 0.4.7 --framework net10.0 --add-source .
 python -B -m scripts.rehearse_release --rid win-x64 --output ./artifacts/candidate
 ```
 
-脚本先验证原生包和 .NET Tool，再把同一份原生文件封装到 npm 和 Python 包。它在临时目录离线安装本次生成的包，逐文件核对主程序、驱动、清单和许可，运行回环冒烟测试，最后写入并复核 `SHA256SUMS`。构建工具和依赖还原可能联网。演练不创建标签、Release 或上传包。
+脚本先验证原生核心包和 .NET Tool，再把同一份原生文件封装到 npm 和 Python 包。它在临时目录离线安装本次生成的包，核对主程序和许可文件，验证没有随包驱动，最后写入并复核 `SHA256SUMS`。构建工具和依赖还原可能联网。演练不创建标签、Release 或上传包。
 
 | 渠道 | 候选文件 | 本地安装或检查 |
 | --- | --- | --- |
-| GitHub Release | `faber-0.4.7-<rid>.zip` 或 `.tar.gz` | 核对 SHA-256，完整解压，按上文运行。 |
+| GitHub Release | `faber-0.5.0-<rid>.zip` 或 `.tar.gz` | 核对 SHA-256，完整解压，按上文运行。 |
 | NuGet | `packages/` 中的索引包、RID 包和 SDK | 使用上文的工具安装命令，包源改为本次输出的 `packages/`。演练使用隔离的 NuGet 配置和缓存。 |
-| npm | `faber-cli-<os>-<cpu>-0.4.7.tgz` | 在空目录执行 `npm install --offline --ignore-scripts --no-audit <本地tgz路径>`，运行 `node_modules/.bin/faber printer --help`，Windows 使用 `faber.cmd`。 |
-| PyPI | `faber_cli-0.4.7-py3-none-<平台>.whl` | 在新虚拟环境执行 `python -m pip install --no-index --no-deps <本地whl路径>`，运行 `faber printer --help`。 |
+| npm | `faber-cli-<os>-<cpu>-0.5.0.tgz` | 在空目录执行 `npm install --offline --ignore-scripts --no-audit <本地tgz路径>`，运行 `node_modules/.bin/faber printer --help`，Windows 使用 `faber.cmd`。 |
+| PyPI | `faber_cli-0.5.0-py3-none-<平台>.whl` | 在新虚拟环境执行 `python -m pip install --no-index --no-deps <本地whl路径>`，运行 `faber printer --help`。 |
 
 npm 候选包设为私有，平台后缀分别为 `win32-x64`、`linux-x64`、`darwin-arm64`。wheel 使用 `win_amd64`、由 [auditwheel](https://pypi.org/project/auditwheel/) 检出的 manylinux 标签或构建机 macOS 主版本的 arm64 标签。安装脚本不下载原生文件。每个 RID 单独保留校验清单。在该输出目录用 `sha256sum -c SHA256SUMS` 或 `shasum -a 256 -c SHA256SUMS` 复核，Windows 可用 `Get-FileHash -Algorithm SHA256` 逐项比对。
 
@@ -416,7 +416,7 @@ npm 候选包设为私有，平台后缀分别为 `win32-x64`、`linux-x64`、`d
 
 ### 单独准备未签名预览包
 
-以下记录仅适用于 0.2.0-rc.1 对应源码。0.4.7 开发分支保留旧版预览脚本的固定版本，验证本版请使用上节本地演练命令。
+以下记录仅适用于 0.2.0-rc.1 对应源码。0.5.0 开发分支保留旧版预览脚本的固定版本，验证本版请使用上节本地演练命令。
 
 在同一提交的干净工作区，按当前平台运行下列命令。将两处 `win-x64` 一起换成 `linux-x64` 或 `osx-arm64`。工具要求和上节相同。此路径只生成本地文件，覆盖本次构建的版本，不改项目的正式版本。
 
@@ -430,6 +430,8 @@ CLI、NuGet、GitHub 归档和 npm 使用 `0.2.0-rc.1`，Python 使用 `0.2.0rc1
 
 ## 安装第三方驱动
 
+兼容的 SuperCli 插件均可通过[本地清单](docs/plugin-install.md#插件作者)按需安装。现有手装方式也可继续使用。
+
 将同一次发布的原生库、`*.supercli.json` 和随附依赖一起解压到 `~/.faber/plugins/<插件 ID>/`（Windows 为 `%USERPROFILE%\.faber\plugins\<插件 ID>\`）。如果设置了 `FABER_HOME`，则使用 `$FABER_HOME/plugins/<插件 ID>/`。只安装信任的插件，原生库以当前用户的权限运行。插件须匹配 Faber 的 RID 和 SDK 服务契约。
 
 运行 `faber printer register --help` 可查看已安装插件提供的登记命令，运行 `faber --help` 可查看品牌命令。通用查询仍使用 `faber printer status --printerName <别名>`。更新或卸载时退出 Faber，替换或移除整个插件目录。插件缺失期间可以 `list`、`info`、`rename` 或 `remove` 原登记，装回兼容插件即可恢复查询。同一驱动 key 或命令不能在用户目录和随包目录中重复安装。
@@ -438,7 +440,7 @@ CLI、NuGet、GitHub 归档和 npm 使用 `0.2.0-rc.1`，Python 使用 `0.2.0rc1
 
 ### 编写驱动
 
-插件项目面向 `net10.0`，设置 `PublishAot=true`，引用 `Faber.Sdk` 0.4.7 和 `SuperCli.PluginSdk` 0.2.2。实现 `IPrinterDriver` 后，在 `SuperCli.PluginServices.Configure` 中注册客户端。以下代码用 `AcmeDriver` 演示 `acme/lan` 的按设备作用域注册。
+插件项目面向 `net10.0`，设置 `PublishAot=true`，引用 `Faber.Sdk` 0.5.0 和 `SuperCli.PluginSdk` 0.2.2。实现 `IPrinterDriver` 后，在 `SuperCli.PluginServices.Configure` 中注册客户端。以下代码用 `AcmeDriver` 演示 `acme/lan` 的按设备作用域注册。
 
 ```csharp
 services.ImportService<ICurrentPrinter>();

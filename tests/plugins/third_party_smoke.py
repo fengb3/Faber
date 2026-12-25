@@ -214,7 +214,7 @@ def verify(cli: Path, fixture: Path, legacy=False):
             return json.loads(run(*args, code=code).stdout)
 
         assert data("printer", "status") == []
-        assert "fixture" not in run("printer", "register", "--help").stdout
+        assert "fixture" not in run("printer", "register", "fixture", "--help", code=1).stdout
         shutil.copytree(fixture, plugin)
         manifest = json.loads((plugin / "StatusPlugin.supercli.json").read_text(encoding="utf-8"))
         services = {s["contractId"] for s in manifest["exports"] if s["key"] == "fixture/lan"}
@@ -335,7 +335,7 @@ def verify(cli: Path, fixture: Path, legacy=False):
         assert "fixture/lan" in error and str(plugin) in error and str(duplicate) in error, error
         shutil.rmtree(duplicate)
         shutil.rmtree(plugin)
-        assert "fixture" not in run("printer", "register", "--help").stdout
+        assert "fixture" not in run("printer", "register", "fixture", "--help", code=1).stdout
         result = data("printer", "status", code=1)
         assert all(row["status"] is None and row["error"]["code"] == "driver_unavailable" for row in result)
         data("printer", "rename", "--printerName", "alpha", "--new-name", "old")

@@ -19,8 +19,12 @@ try
     if (Console.IsOutputRedirected)
         builder.Services.AddSingleton<Func<TextWriter>>(WatchOutput.Open);
     // Local service administration must remain available even if a plugin has since broken.
-    bool management = args is ["serve", "status" or "stop" or "restart", ..];
-    builder.Services.AddSingleton(management ? new DriverCatalog(new HashSet<string>(StringComparer.Ordinal)) : DriverCatalog.Load(builder));
+    var route = PluginCommands.WithoutOutputOption(args);
+    bool management = route is ["plugin", ..]
+        or ["serve", "status" or "stop" or "restart", ..];
+    using var pluginLease = management ? null : PluginStore.OpenReadLease();
+    builder.Services.AddSingleton(management ? new DriverCatalog(new HashSet<string>(StringComparer.Ordinal))
+        : DriverCatalog.Load(builder, pluginLease is not null));
     builder.Services.AddScoped(sp => new PrinterRegistry(sp.GetRequiredService<PrinterDrivers>()));
     var app = PrinterApplication.Build(builder);
     int exitCode = 1;
@@ -53,7 +57,8 @@ catch (OperationCanceledException)
     return 130;
 }
 catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException
-                              or UnauthorizedAccessException or TimeoutException or PluginServiceException or PluginConfigurationException)
+                              or UnauthorizedAccessException or TimeoutException or PluginServiceException or PluginConfigurationException
+                              or System.Text.Json.JsonException or PluginInstallException)
 {
     await Console.Error.WriteLineAsync(ex is PluginServiceException service ? service.Reason : ex.Message);
     return 1;

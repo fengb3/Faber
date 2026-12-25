@@ -15,8 +15,8 @@
     <RepositoryUrl>https://github.com/fengb3/Faber</RepositoryUrl>
     <Copyright>Copyright (c) 2026 Bohan Feng</Copyright>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <Version>0.4.7</Version>
-    <Description>登记 3D 打印机，通过局域网查询拓竹和 Klipper 打印状态。</Description>
+    <Version>0.5.0</Version>
+    <Description>登记 3D 打印机，通过按需安装的驱动查询和管理打印机。</Description>
     <SuperCliInstallSkill>false</SuperCliInstallSkill>
   </PropertyGroup>
   <ItemGroup>
@@ -25,9 +25,11 @@
     <!-- Driver plugins still link the SuperCli dependency outside the host framework. -->
     <PackageDownload Include="Microsoft.Extensions.DependencyInjection" Version="[10.0.15]" />
     <None Include="../../README.md" Pack="true" PackagePath="/" />
-    <None Include="../../LICENSE;$(FaberSourceNotice);../../THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="/"
+    <None Include="../../LICENSE;$(FaberSourceNotice)" Pack="true" PackagePath="/"
           Link="%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
-    <None Include="../../licenses/*.txt" Pack="true" PackagePath="licenses/"
+    <None Include="../../CORE-NOTICES.md" Pack="true" PackagePath="/"
+          Link="%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../../licenses/Faber-MIT.txt;../../licenses/SuperCli-MIT.txt;../../licenses/Lit.txt;../../licenses/MP4Box.txt" Pack="true" PackagePath="licenses/"
           Link="licenses/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
     <ProjectReference Include="../Faber.Sdk/Faber.Sdk.csproj" />
     <PackageReference Include="SuperCli" Version="[0.2.2]" />
@@ -45,5 +47,5 @@
     <Exec WorkingDirectory="$(DashboardDir)" Command="npm ci --include=dev --ignore-scripts --no-audit --no-fund" />
     <Exec WorkingDirectory="$(DashboardDir)" Command="npm run build" />
   </Target>
-  <Import Project="../../scripts/Faber.DriverBundles.targets" />
+  <Import Project="../../scripts/Faber.RuntimeNotices.targets" />
 </Project>

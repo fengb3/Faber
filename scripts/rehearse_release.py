@@ -53,12 +53,14 @@ def files(root):
     return sorted(path for path in root.rglob("*") if path.is_file())
 
 
-def verify_install(bundle, installed, launcher):
+def verify_install(bundle, installed, launcher, *, core=False):
+    if {p.relative_to(bundle) for p in files(bundle)} != {p.relative_to(installed) for p in files(installed)}:
+        raise RuntimeError("Installed native inventory differs from archive")
     for path in files(bundle):
         relative = path.relative_to(bundle)
         if (installed / relative).read_bytes() != path.read_bytes():
             raise RuntimeError(f"Installed file differs from native archive: {relative}")
-    native.run(sys.executable, "-B", native.ROOT / "scripts/smoke_bundle.py", launcher)
+    native.run(sys.executable, "-B", native.ROOT / "scripts/smoke_bundle.py", launcher, *(("--core",) if core else ()))
 
 
 def packaging_env(work):
@@ -110,7 +112,7 @@ def npm_package(bundle, rid, version, work, output):
     name = manifest["name"]
     package = work / "npm"
     shutil.copytree(bundle, package / "native")
-    for filename in native.CLI_NOTICES:
+    for filename in native.CORE_NOTICES:
         target = package / filename
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(bundle / filename, target)
@@ -122,22 +124,22 @@ def npm_package(bundle, rid, version, work, output):
     installed = json.loads((modules / name / "package.json").read_text(encoding="utf-8"))
     if installed.get("license") != native.LICENSE_EXPRESSION:
         raise RuntimeError("Installed npm package has an incorrect license")
-    for filename in native.CLI_NOTICES:
+    for filename in native.CORE_NOTICES:
         if (modules / name / filename).read_bytes() != (bundle / filename).read_bytes():
             raise RuntimeError(f"Installed npm notice differs from bundle: {filename}")
     launcher = modules / ".bin" / ("faber.cmd" if os.name == "nt" else "faber")
-    verify_install(bundle, modules / name / "native", launcher)
+    verify_install(bundle, modules / name / "native", launcher, core=True)
     return tarball
 
 
-def write_wheel(bundle, version, tag, output):
+def write_wheel(bundle, version, tag, output, *, core=False):
     # Build a platform wheel without rebuilding, patching or downloading native code.
     stem = f"faber_cli-{version}"
     info = f"{stem}.dist-info"
     wheel = output / f"{stem}-py3-none-{tag}.whl"
     record = io.StringIO()
     writer = csv.writer(record, lineterminator="\n")
-    notices = native.CLI_NOTICES + native.RUNTIME_NOTICES
+    notices = (native.CORE_NOTICES if core else native.CLI_NOTICES) + native.RUNTIME_NOTICES
     with ZipFile(wheel, "w", compression=ZIP_DEFLATED) as archive:
         def add(name, data):
             if isinstance(data, Path):
@@ -165,13 +167,13 @@ def write_wheel(bundle, version, tag, output):
     return wheel
 
 
-def python_package(bundle, rid, version, work, output):
+def python_package(bundle, rid, version, work, output, *, core=False):
     tag = PLATFORMS[rid][2]
     if rid == "osx-arm64":
         # Claim only the tested macOS major or newer.
         tag = tag.format(int(platform.mac_ver()[0].split(".")[0]))
     if rid == "linux-x64":
-        probe = write_wheel(bundle, version, tag, work)
+        probe = write_wheel(bundle, version, tag, work, core=core)
         audit = subprocess.check_output([sys.executable, "-m", "auditwheel", "show", probe], text=True)
         print(audit, flush=True)
         compatible = re.search(r'consistent with the following platform tag: "(manylinux_2_\d+_x86_64)"',
@@ -179,12 +181,12 @@ def python_package(bundle, rid, version, work, output):
         if not compatible:
             raise RuntimeError("No confirmed manylinux tag for this payload")
         tag = compatible.group(1)
-    wheel = write_wheel(bundle, version, tag, output)
-    install_wheel(bundle, wheel, work)
+    wheel = write_wheel(bundle, version, tag, output, core=core)
+    install_wheel(bundle, wheel, work, core=core)
     return wheel
 
 
-def install_wheel(bundle, wheel, work):
+def install_wheel(bundle, wheel, work, *, core=False):
     env = work / "venv"
     native.run(sys.executable, "-m", "venv", env, env=packaging_env(work))
     scripts = env / ("Scripts" if os.name == "nt" else "bin")
@@ -195,7 +197,7 @@ def install_wheel(bundle, wheel, work):
     install = subprocess.check_output([python, "-I", "-c",
                                        "import sysconfig;print(sysconfig.get_path('platlib'))"], text=True)
     verify_install(bundle, Path(install.strip()) / "faber_cli/native",
-                   scripts / ("faber.exe" if os.name == "nt" else "faber"))
+                   scripts / ("faber.exe" if os.name == "nt" else "faber"), core=core)
 
 
 def checksums(output, artifacts):
@@ -233,7 +235,7 @@ def rehearse(rid, output):
         bundle = work / "native"
         shutil.unpack_archive(archive, bundle)
         npm = npm_package(bundle, rid, version, work, output)
-        wheel = python_package(bundle, rid, version, work, output)
+        wheel = python_package(bundle, rid, version, work, output, core=True)
         packages = [output / "packages" / f"{name}.{version}.nupkg"
                     for name in ("Faber.Cli", f"Faber.Cli.{rid}", "Faber.Sdk")]
         checksums(output, [archive, npm, wheel, *packages])

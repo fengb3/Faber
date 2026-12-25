@@ -16,6 +16,8 @@ SPDX-License-Identifier: AGPL-3.0-only
 
 重建未签名预览版时，在该提交的干净 Git 检出中运行 `python -B -m scripts.preview_release build --rid win-x64 --output artifacts/preview/win-x64`。将命令中的两处 RID 换成构建平台。该脚本同时包含 npm 预览入口和版本映射，组合复验步骤见源码的 `docs/preview-release.md`。
 
+独立分发方案的核心源码归档、插件 ZIP 以及本地安装步骤见源码中的 [核心与驱动插件](docs/plugin-install.md)。核心归档含构建核心和包装器所需的项目源文件，插件 ZIP 的对应源码还需匹配完整仓库中各自的驱动和构建材料。
+
 ## 分发前核查
 
 上述归档仅含 Faber 仓库。按 `LICENSE` 第 1、4–6 节核对修改记录、声明和完整对应源码，包括构建、安装和运行所需脚本、接口定义、生成输入及应覆盖的链接组件。对每个分发渠道，应在二进制下载处清楚标明如何免费取得匹配源码，验证匿名访问并持续维护。若修改版支持通过计算机网络远程交互，须按第 13 节向远程交互用户显著提供免费获取该版本对应源码的机会。

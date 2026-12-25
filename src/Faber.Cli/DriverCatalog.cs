@@ -23,25 +23,32 @@ internal sealed record DriverCatalog(IReadOnlySet<string> Keys)
         return Path.IsPathFullyQualified(profile) ? Path.Combine(profile, ".faber", "plugins") : null;
     }
 
-    internal static DriverCatalog Load(CliApplicationBuilder builder)
+    internal static DriverCatalog Load(CliApplicationBuilder builder, bool managed = false)
     {
-        var user = UserPlugins(Environment.GetEnvironmentVariable("FABER_HOME"),
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile, Environment.SpecialFolderOption.DoNotVerify));
-        var roots = new[] { Path.Combine(AppContext.BaseDirectory, "plugins"), user }.OfType<string>();
-        var paths = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        return Index(builder, ManualManifests().Concat(managed ? PluginStore.ActiveManifests() : []));
+    }
+
+    internal static string? UserRoot => UserPlugins(Environment.GetEnvironmentVariable("FABER_HOME"),
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile, Environment.SpecialFolderOption.DoNotVerify));
+
+    internal static IEnumerable<string> ManualManifests()
+    {
+        var roots = new[] { Path.Combine(AppContext.BaseDirectory, "plugins"), UserRoot }.OfType<string>();
+        return roots.Where(Directory.Exists)
+            .SelectMany(root => Directory.EnumerateDirectories(root).Prepend(root))
+            .SelectMany(dir => Directory.EnumerateFiles(dir, "*.supercli.json").Order(StringComparer.Ordinal))
+            .Select(Path.GetFullPath)
+            .Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+    }
+
+    internal static DriverCatalog Index(CliApplicationBuilder builder, IEnumerable<string> manifests)
+    {
         var keys = new Dictionary<string, string>(StringComparer.Ordinal);
         var commands = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var root in roots.Where(Directory.Exists))
+        foreach (var path in manifests)
         {
-            var manifests = Directory.GetDirectories(root).Prepend(root)
-                .SelectMany(dir => Directory.EnumerateFiles(dir, "*.supercli.json").Order(StringComparer.Ordinal));
-            foreach (var manifest in manifests)
-            {
-                var path = Path.GetFullPath(manifest);
-                if (!paths.Add(path)) continue;
-                builder.LoadPlugin(path); // SuperCli validates schema, RID and native library before indexing.
-                IndexManifest(path, keys, commands);
-            }
+            builder.LoadPlugin(path); // Validates the manifest and checks that the library file exists.
+            IndexManifest(path, keys, commands);
         }
         return new(keys.Keys.ToHashSet(StringComparer.Ordinal));
     }
@@ -54,7 +61,10 @@ internal sealed record DriverCatalog(IReadOnlySet<string> Keys)
         IndexExports(path, data.GetProperty("exports"), keys);
         foreach (var command in data.GetProperty("commands").EnumerateArray())
         {
-            string name = string.Join(' ', command.GetProperty("path").EnumerateArray().Select(p => p.GetString()));
+            var segments = command.GetProperty("path").EnumerateArray().Select(p => p.GetString()).ToArray();
+            if (segments[0] == "plugin")
+                throw new InvalidOperationException($"插件 {path} 使用了保留的 plugin 命令组。");
+            string name = string.Join(' ', segments);
             AddUnique(commands, name, path);
         }
     }

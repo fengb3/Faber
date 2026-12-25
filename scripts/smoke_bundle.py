@@ -536,11 +536,32 @@ def smoke(cli, home, bundle):
         assert not credentials.exists() or key not in json.loads(credentials.read_text(encoding="utf-8"))
 
 
+def smoke_core(cli, home):
+    env = {**os.environ, "FABER_HOME": str(home)}
+    env.pop("FABER_PLUGIN_SOURCE", None)
+
+    def run(*args, code=0):
+        result = subprocess.run([cli, *args], env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, encoding="utf-8", timeout=30)
+        assert result.returncode == code, (args, result.returncode, result.stdout, result.stderr)
+        return result.stdout
+
+    help_text = run("--help")
+    assert "printer" in help_text and "plugin" in help_text
+    assert "bambu" not in help_text and "moonraker" not in help_text
+    assert json.loads(run("printer", "status")) == []
+    assert json.loads(run("plugin", "list", "--output", "json")) == {"action": "list", "plugins": [], "error": None}
+    assert json.loads(run("plugin", "search", code=1))["error"]["code"] == "source_required"
+    run("printer", "register", "bambu", code=1)
+    assert not (home / "plugins").exists()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("executable", type=Path)
     parser.add_argument("--bundle", action="store_true",
                         help="also exercise discovery and removal on a private copy of this bundle")
+    parser.add_argument("--core", action="store_true", help="verify a driver-free installation")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="faber-smoke-") as tmp:
         cli = args.executable.resolve(strict=True)
@@ -550,5 +571,8 @@ if __name__ == "__main__":
         if bundle:
             shutil.copytree(cli.parent, bundle)
             cli = bundle / cli.name
-        smoke(cli, root / "home", bundle)
+        if args.core:
+            smoke_core(cli, root / "home")
+        else:
+            smoke(cli, root / "home", bundle)
     print("Faber package smoke tests passed.")
