@@ -47,11 +47,12 @@ class OverviewCard extends ReadingElement {
 
     async #snapshot(id: string, lens: string, canvas: HTMLCanvasElement) {
         const run = this.#run = new AbortController();
-        const signal = AbortSignal.any([run.signal, AbortSignal.timeout(15000)]);
+        const signal = AbortSignal.any([run.signal, AbortSignal.timeout(35000)]);
         try {
             const response = await this.client.camera(id, lens, 'snapshot', signal);
             const frame = await snapshotFrame(response);
             await showSnapshot(frame, canvas, signal);
+            if (run.signal.aborted) return;
             this.picture = frame.observedAt;
             this.snapshotStatus = undefined;
         } catch (error) {

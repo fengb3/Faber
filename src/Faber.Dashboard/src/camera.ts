@@ -202,7 +202,8 @@ export class CameraPanel extends LitElement {
     }
 
     #start(printer: string, mode: Mode, lens?: string, delay = 1000) {
-        this.#stopMedia(false);
+        // A still must not inherit the last live frame or a failed refresh's canvas.
+        this.#stopMedia(mode === 'snapshot');
         this.#resumeMedia = false;
         if (!lens || !this.client) {
             this.#notice = mode === 'snapshot' ? '当前镜头未提供截图' : '当前镜头未提供实况';
@@ -219,6 +220,7 @@ export class CameraPanel extends LitElement {
         const failure = new AbortController();
         const signal = AbortSignal.any([run.signal, failure.signal]);
         let deadline: number | undefined;
+        let decoding = false;
         let presentedAt = 0;
         let backedUpAt = 0;
         const armDeadline = (ms: number) => {
@@ -234,6 +236,8 @@ export class CameraPanel extends LitElement {
                 const response = await this.client!.camera(printer, lens, mode, signal);
                 if (mode === 'snapshot') {
                     const frame = await snapshotFrame(response);
+                    decoding = true;
+                    armDeadline(10000);
                     await showSnapshot(frame, canvas, signal);
                     if (run !== this.#run) return;
                     this.#picture = frame.observedAt;
@@ -292,7 +296,7 @@ export class CameraPanel extends LitElement {
                     this.#notice = '实况中断，正在重试…';
                     this.#timer = window.setTimeout(() => this.#start(printer, mode, lens, Math.min(delay * 2, 15000)), delay);
                 } else {
-                    this.#notice = '截图获取失败';
+                    this.#notice = decoding ? '截图解码失败，请重试' : '截图获取失败';
                     if (this.#policy === 'refresh')
                         this.#timer = window.setTimeout(() => this.#start(printer, mode, lens), 15000);
                 }

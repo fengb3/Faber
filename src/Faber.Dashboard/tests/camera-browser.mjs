@@ -206,6 +206,14 @@ async function exercise(browser, origin, mobile) {
             document.dispatchEvent(new Event('visibilitychange'));
         };
         if (mobile) {
+            // Simulate a mobile demuxer rejecting the first still on a fresh page.
+            const original = URL.createObjectURL.bind(URL);
+            URL.createObjectURL = object => {
+                if (!(object instanceof Blob) || object.type !== 'video/mp4') return original(object);
+                URL.createObjectURL = original;
+                window.firstStillRejected = true;
+                return original(new Blob(['bad']));
+            };
             Object.defineProperty(navigator, 'wakeLock', { value: undefined });
             Object.defineProperty(Element.prototype, 'requestFullscreen', { value: undefined });
         } else {
@@ -255,6 +263,7 @@ async function exercise(browser, origin, mobile) {
     });
     await eventually(() => picture(page), 'red');
     assert.deepEqual(calls.map(call => call.operation), ['snapshot']);
+    if (mobile) assert.equal(await page.evaluate(() => window.firstStillRejected), true);
     assert.equal(subscriptions, 1);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     assert.ok(!(await page.content()).includes(token));
@@ -277,6 +286,42 @@ async function exercise(browser, origin, mobile) {
     await page.getByRole('button', { name: '播放实况' }).click();
     await page.getByText('实况', { exact: true }).waitFor();
     await eventually(() => picture(page), 'red');
+    // The live decoder works on some phones where a video Blob is rejected.
+    await page.evaluate(() => {
+        const original = URL.createObjectURL.bind(URL);
+        window.restoreBlob = () => { URL.createObjectURL = original; };
+        URL.createObjectURL = object => original(object instanceof Blob ? new Blob(['bad']) : object);
+    });
+    for (const next of [1, 0]) {
+        const count = calls.length;
+        color = next;
+        snapshotDelay = 300;
+        await page.getByRole('button', { name: '返回截图' }).click();
+        await page.getByText('正在获取截图…').waitFor();
+        assert.equal(await picture(page), 'empty');
+        await eventually(() => active.size, 0);
+        await page.getByText('截图', { exact: true }).waitFor();
+        await eventually(() => picture(page), next ? 'blue' : 'red');
+        assert.deepEqual(calls.slice(count).map(call => call.operation), ['snapshot']);
+        await page.getByRole('button', { name: '播放实况' }).click();
+        await page.getByText('实况', { exact: true }).waitFor();
+    }
+    await page.evaluate(() => window.restoreBlob());
+    snapshotFails = true;
+    await page.getByRole('button', { name: '返回截图' }).click();
+    await page.getByText('截图获取失败').waitFor();
+    assert.equal(await picture(page), 'empty');
+    snapshotFails = false;
+    await page.getByRole('button', { name: '刷新截图' }).click();
+    await page.getByText('截图', { exact: true }).waitFor();
+    await eventually(() => picture(page), 'red');
+    assert.equal(await page.getByText('截图获取失败').count(), 0);
+    await page.getByRole('button', { name: '刷新截图' }).click();
+    await eventually(() => pendingSnapshots.size, 1);
+    await page.getByRole('button', { name: '播放实况' }).click();
+    await page.getByText('实况', { exact: true }).waitFor();
+    await eventually(() => pendingSnapshots.size, 0);
+    snapshotDelay = 0;
     const player = await page.locator('video').elementHandle();
     const beforeThemes = calls.length;
     const timeBeforeThemes = await player.evaluate(video => video.currentTime);
@@ -478,7 +523,7 @@ async function exercise(browser, origin, mobile) {
     snapshotFails = true;
     await page.getByRole('button', { name: '刷新截图' }).click();
     await page.getByText('截图获取失败').waitFor();
-    await page.getByText('历史画面', { exact: false }).waitFor();
+    assert.equal(await picture(page), 'empty');
     snapshotFails = false;
     await page.getByLabel('加载策略').selectOption('refresh');
     await page.getByText('截图', { exact: true }).waitFor();

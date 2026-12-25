@@ -29,6 +29,9 @@ public sealed class CameraHttpTests : IAsyncLifetime, IDisposable
     private readonly TaskCompletionSource released = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly PrinterApi api;
     private TaskCompletionSource? recovery;
+    private TaskCompletionSource? finishClosing;
+    private readonly TaskCompletionSource closing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource streaming = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int percent;
     private int starts;
     private int active;
@@ -129,6 +132,29 @@ public sealed class CameraHttpTests : IAsyncLifetime, IDisposable
         Assert.Equal(Picture, await fresh.Content.ReadAsByteArrayAsync(limit.Token));
         Assert.Equal(3, snapshots);
         Assert.Equal(0, starts);
+    }
+
+    [Fact]
+    public async Task Returning_to_snapshot_waits_for_the_final_live_reader_to_release_the_lens()
+    {
+        finishClosing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var relay = new CameraRelay(registry, scope.ServiceProvider.GetRequiredService<PrinterSession>(), limit.Token);
+        var live = relay.WatchAsync(printer, "cameras/4", _ => streaming.Task.WaitAsync(limit.Token), limit.Token);
+        await closing.Task.WaitAsync(limit.Token);
+        var still = relay.SnapshotAsync(printer, "cameras/4", limit.Token);
+        try
+        {
+            Assert.False(still.IsCompleted);
+            Assert.Equal(0, Volatile.Read(ref snapshots));
+        }
+        finally
+        {
+            finishClosing.SetResult();
+        }
+        Assert.True(await live);
+        Assert.Equal(Picture, (await still).Bytes);
+        Assert.Equal(1, Volatile.Read(ref snapshots));
+        Assert.Equal(0, Volatile.Read(ref active));
     }
 
     [Fact]
@@ -354,6 +380,19 @@ public sealed class CameraHttpTests : IAsyncLifetime, IDisposable
             }
             if (Volatile.Read(ref owner.starts) > 1 && owner.recovery is { } pending)
                 await pending.Task.WaitAsync(token);
+            if (!first && owner.finishClosing is { } finish)
+            {
+                owner.streaming.TrySetResult();
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, token);
+                }
+                finally
+                {
+                    owner.closing.TrySetResult();
+                    await finish.Task.WaitAsync(owner.limit.Token);
+                }
+            }
             await Task.Delay(40, token);
             if (Interlocked.Exchange(ref owner.interrupt, 0) != 0) throw new IOException("private diagnostic");
             return first ? Frame() : Frame() with { DataBase64 = Convert.ToBase64String(Picture[10..]) };
