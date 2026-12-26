@@ -17,8 +17,10 @@ public sealed class PluginSourceTests
     private const string CatalogAddress = "https://plugins.example.invalid/releases/catalog.json";
     private static readonly string Rid = PluginSource.Rid;
 
-    [Fact]
-    public async Task ConfiguredSourceFetchesOnlySelectedPackageAndBadUpdateKeepsReceipt()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SelectedSourceVerifiesInstallAndPreservesReceiptOnUpdateFailure(bool official)
     {
         var home = Directory.CreateTempSubdirectory("faber-source-test-");
         string? previousHome = Environment.GetEnvironmentVariable("FABER_HOME");
@@ -27,7 +29,10 @@ public sealed class PluginSourceTests
         {
             Environment.SetEnvironmentVariable("FABER_HOME", home.FullName);
             Environment.SetEnvironmentVariable("FABER_PLUGIN_SOURCE", null);
-            await VerifyInstallAndUpdateAsync(home);
+            if (official)
+                await VerifyOfficialSourceAsync(home);
+            else
+                await VerifyInstallAndUpdateAsync(home);
         }
         finally
         {
@@ -198,6 +203,45 @@ public sealed class PluginSourceTests
         await PluginTransfer.CopyAsync(GitHubReleases.Asset("v0.2.0-rc.1", "SHA256SUMS"),
             actual, true, CancellationToken.None);
         Assert.Equal("098d96d2ca6b5f4315a862af6cc03d87892905dff0ba4f0cbee9693416286340", Digest(actual.ToArray()));
+    }
+
+    private static async Task VerifyOfficialSourceAsync(DirectoryInfo home)
+    {
+        var token = CancellationToken.None;
+        byte[] zip = CreatePackage();
+        var package = Release("third-party", "1.2.3", Rid, "example.zip", zip) with
+        {
+            SdkVersion = PluginSource.SdkVersion,
+            AbiVersion = 2
+        };
+        byte[] catalog = Catalog(package);
+        bool corrupt = false;
+        using var origin = new ControlledOrigin(uri => uri.AbsolutePath switch
+        {
+            "/repos/fengb3/Faber/releases" => Reply(System.Text.Encoding.UTF8.GetBytes($$"""
+                [{"tag_name":"drivers","draft":false,"prerelease":false,"assets":[
+                {"name":"catalog.json","state":"uploaded","digest":"sha256:{{Digest(catalog)}}"},
+                {"name":"example.zip","state":"uploaded","digest":"sha256:{{Digest(zip)}}"}]}]
+                """)),
+            "/fengb3/Faber/releases/download/drivers/catalog.json" => Redirect(AssetUrl),
+            _ when uri.AbsoluteUri == AssetUrl => Reply(catalog),
+            "/fengb3/Faber/releases/download/drivers/example.zip" => Reply(corrupt ? [0] : zip),
+            _ => throw new InvalidOperationException("Unexpected asset request")
+        });
+        using var client = new HttpClient(origin);
+        var installed = await PluginStore.InstallAsync(package.Id, null, null, false, token, client);
+        Assert.Equal("installed", Assert.Single(installed).State);
+        Assert.False(File.Exists(Path.Combine(home.FullName, "plugin-source.json")));
+        catalog = Catalog(package with { Version = "1.2.4" });
+        corrupt = true;
+        var error = await Assert.ThrowsAsync<PluginInstallException>(() =>
+            PluginStore.InstallAsync(package.Id, null, null, true, token, client));
+        Assert.Equal("checksum_mismatch", error.Code);
+        Assert.Equal(package.Version, PluginStore.List().Single(p => p.Id == package.Id).Version);
+        corrupt = false;
+        var updated = await PluginStore.InstallAsync(package.Id, null, null, true, token, client);
+        Assert.Equal("updated", Assert.Single(updated).State);
+        Assert.Equal("uninstalled", Assert.Single(PluginStore.Uninstall(package.Id)).State);
     }
 
     private static async Task VerifyInstallAndUpdateAsync(DirectoryInfo home)

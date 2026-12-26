@@ -15,6 +15,7 @@ import tempfile
 import threading
 from zipfile import ZipFile
 
+from scripts.publish_bundle import current_rid
 from scripts.smoke_bundle import Moonraker, ThreadingHTTPServer
 
 
@@ -61,7 +62,6 @@ def run_smoke(command, feed, work, fixture):
     source = work / "feed"
     shutil.copytree(feed, source)
     catalog = source / "catalog.json"
-    from scripts.publish_bundle import current_rid
     packages = [p for p in json.loads(catalog.read_text(encoding="utf-8"))["packages"] if p["rid"] == current_rid()]
     preview = any("-rc." in p["version"] for p in packages)
     moon, = [p for p in packages if p["id"] == "moonraker"]

@@ -122,7 +122,7 @@
 
 ### 0.5.0 · 按需安装插件
 
-开发版将核心和驱动分包，支持本地清单、可信 HTTPS 源和旧版迁移。尚未发布。[交付范围与验收](docs/versions/0.5.x-plugins.md#v050)
+开发版将核心和驱动分包，支持 GitHub Releases 默认源、本地清单、可信 HTTPS 源和旧版迁移。尚未发布。[交付范围与验收](docs/versions/0.5.x-plugins.md#v050)
 
 <a id="v06"></a>
 

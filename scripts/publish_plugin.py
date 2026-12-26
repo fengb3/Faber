@@ -125,5 +125,6 @@ if __name__ == "__main__":
     parser.add_argument("driver", choices=projects())
     parser.add_argument("--rid", choices=native.SUPPORTED, default=native.current_rid())
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--preview", action="store_true")
     args = parser.parse_args()
-    publish(args.driver, args.rid, args.output.resolve())
+    publish(args.driver, args.rid, args.output.resolve(), preview=args.preview)
