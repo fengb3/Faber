@@ -1,0 +1,42 @@
+name: Board intake
+run-name: >-
+  ${{ github.event.label.name == 'agent:ready' && 'Ready' || 'Skip' }} #${{ github.event.issue.number }} @ ${{ github.event.issue.updated_at }}
+
+on:
+  # Creating an issue with labels also emits one labeled event per label.
+  issues:
+    types: [labeled]
+
+permissions: {}
+
+jobs:
+  intake:
+    if: >-
+      github.repository == 'fengb3/Faber' && github.repository_id == '1475297083' &&
+      github.event.repository.default_branch == 'main' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'issues' && github.event.action == 'labeled' &&
+      github.event.label.name == 'agent:ready' && github.run_attempt == '1' &&
+      github.actor == 'fengb3' && github.actor_id == '45181245' &&
+      github.event.sender.id == 45181245 && github.event.sender.type == 'User' &&
+      github.event.issue.user.id == 45181245 && github.event.issue.user.type == 'User'
+    concurrency:
+      group: faber-board-intake-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+          sparse-checkout: scripts/board_intake.py
+          sparse-checkout-cone-mode: false
+      - run: python3 -I scripts/board_intake.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FABER_PROJECT_TOKEN: ${{ secrets.FABER_PROJECT_TOKEN }}
+          FABER_ORCA_BOARD_URL: ${{ secrets.FABER_ORCA_BOARD_URL }}
