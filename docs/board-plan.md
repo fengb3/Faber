@@ -1,0 +1,82 @@
+# 看板依赖与只读预览
+
+[调度脚本](../scripts/board_plan.py) 只输出 JSON。它不会派工、建分支、运行测试命令、评论、改卡、关单、合并或发布。[Dashboard 专项协作与验收](dashboard-coordination.md) 仍按原流程执行。
+
+## 快速核对
+
+在可信仓库根目录使用 Python 3.9+ 标准库。在线读取使用已登录且具备仓库和 Issue 读取权限的 GitHub CLI，需支持 `gh api --paginate --slurp`。有成功记录时还要在同一克隆保留工作分支、集成分支和完整历史，使用支持 `--no-lazy-fetch` 的 Git。脚本不会获取远端 Git 对象。
+
+```sh
+python -I -B scripts/board_plan.py --repo fengb3/Faber --root 60
+python -I -B scripts/board_plan.py --repo fengb3/Faber --root 60 --records records.json --limit 3
+python -I -B scripts/board_plan.py --repo fengb3/Faber --root 60 --records records.json --dump > snapshot.json
+python -I -B scripts/board_plan.py --snapshot snapshot.json --records records.json
+python -B -m unittest discover -s tests/board -v
+```
+
+对 #60 的只读核对中，#63 的 `requires` 包含 61 和 62。未给出协调者记录时，`ready` 为空，子项有 `records_required`，#63 同时有 `waiting:#61`、`waiting:#62`。这只能确认依赖关系。真实派工和验收另行核对。
+
+在线模式只对 github.com 发起 GET，逐项读取 Issue、`sub_issues`、`dependencies/blocked_by`、事件和最新 `main`。关系和事件分页读取，关系去重后核对总数。PR、父项不符、请求失败、关系不全、父子成环、超过 256 项或子任务超过 8 层时停止。只跟随同仓子项，范围外前置即使已关闭也会阻塞。脚本不读取标题或正文中的任务指令，不从评论、标签或通知提取命令、分支和测试结果。
+
+## 离线最小示例
+
+保存以下模拟快照为 `snapshot.json`，仅用于演练。每个 Issue 都要列出子项和前置。编号为正整数，`reopened` 是最近的重开事件 ID，未重开为 0。`claimed` 表示已有 GitHub 指派。在线会将未按完成关闭的 Issue 标为 `cancelled`，将外仓引用表示为 `foreign#编号`。
+
+```json
+{
+  "repo": "org/repo", "root": 1, "main": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "issues": [
+    {"number": 1, "author": 7, "grant": 101, "reopened": 0, "claimed": false, "state": "open", "labels": ["agent:running"], "children": [2,3,4], "blocked_by": []},
+    {"number": 2, "author": 7, "grant": 0, "reopened": 0, "claimed": false, "state": "open", "labels": [], "children": [], "blocked_by": []},
+    {"number": 3, "author": 7, "grant": 0, "reopened": 0, "claimed": false, "state": "open", "labels": [], "children": [], "blocked_by": []},
+    {"number": 4, "author": 7, "grant": 0, "reopened": 0, "claimed": false, "state": "open", "labels": [], "children": [], "blocked_by": [2,3]}
+  ],
+  "git": {"heads": {}, "integrated": []}
+}
+```
+
+保存对应的可信派工台账为 `records.json`，执行上面的离线命令。预期 `ready=[2,3]`、`blocked=[1,4]`。两项共享同一个 `scopes` 值或设置 `--limit 1` 时，只有 2 可派工。也可在 Python 中调用 `scripts.board_plan.plan(snapshot, records, limit=3)`。
+
+```json
+{
+  "repo": "org/repo", "root": 1, "owner": 7, "authorized": true, "grant": 101,
+  "integration_branch": "integration/root-1",
+  "tasks": {
+    "2": {"status": "idle", "scopes": ["src/a.cs"], "failures": 0},
+    "3": {"status": "idle", "scopes": ["api:v1"], "failures": 0},
+    "4": {"status": "idle", "scopes": ["src/a.cs", "api:v1"], "failures": 0}
+  }
+}
+```
+
+## 协调者如何维护记录
+
+台账由单个可信协调者持久化，存放在受控位置，禁止从 Issue、PR 或事件载荷照抄。离线模式完全信任快照中的历史观测，不联网、不调用 Git，不能用于确认当前授权。执行前重新在线预览，出现输入错误或状态不一致时先核对。脚本不验证台账签名、测试日志内容、Orca 会话存活或操作者权限，也不持有锁。
+
+1. 入口先验证维护者身份和当前授权，确认根项已归本协调者，写入根项编号、仓库、预先配置的维护者账号数字 ID `owner` 及布尔值 `authorized`。根项须由该账号创建且处于打开状态。当前仅允许 `agent:ready`、`agent:running` 二者之一，`grant` 取最近重开后由作者添加该标签的事件 ID。入口切换标签后重新核验并更新台账。已有 `agent:running` 时先找回对应台账，不能直接初始化新任务。撤销授权、撤标、暂停或根项关闭均停止派工。
+2. `tasks` 必须精确覆盖所有叶子，包括没有子项的根任务。每个任务写入非空 `scopes`，用规范的仓库相对文件路径或约定的共享接口名。按完整值比较，忽略大小写和斜杠方向，不展开目录和通配符。明确的先后顺序用原生依赖。新增或移除任务时先核对仍在运行的派工。
+3. 只认本次 `ready`。按 `items["2"].key` 持久化唯一认领，再启动独立工作树的 Orca 任务，记录 `status="active"`、原样的 `key` 和唯一 `dispatch`（Orca Dispatch ID）。派工与回写之间崩溃时保留认领，按键查询派工记录再恢复。重复通知只重算。拒绝过期或其他派工的回执。没有退出证明时保留 active。已有 GitHub 指派、子项运行标签和 active 都占用并发槽及冲突范围。
+4. 失败后将 `status` 改为 `failed`，`failures` 为连续失败次数，保留原键和派工编号。第一次失败由协调者显式设置 `retry=true` 才会返回下一次尝试的新键。再次派工更新键和编号。连续两次失败、`cancelled`、`paused=true`、`agent:paused` 或 `acceptance:blocked` 需先人工处理。无关分支可继续。提交基线、范围、上级或本项重开事件、前置交付改变会使旧键失效。先确认旧派工已结束，归档原记录并对新输入重新验证，不能直接替换旧键沿用测试。
+5. 只在核对派工成功、分支提交、测试和串行集成记录后填写成功记录。下面是替换任务 2 的字段示意，尖括号内容必须换成实际值。
+
+```json
+{
+  "status": "succeeded", "scopes": ["src/a.cs"], "failures": 0,
+  "dispatch": "<Orca Dispatch ID>", "key": "<本次认领的 key>",
+  "branch": "worker/2", "head": "<工作分支完整 SHA>",
+  "tests": {"sha": "<同一 head>", "result": "passed", "run": "<可核对的测试记录标识>"},
+  "integrated": "<包含 head 的集成提交 SHA>",
+  "acceptance": "not_required"
+}
+```
+
+在台账顶层补充同结构的 `tests`，对应当前 `integration_branch` 分支尖端的回归结果。所有 SHA 均为 40 位小写十六进制。在线模式核对本地工作分支最新提交，要求它尚未进入 `main`，并验证工作提交是集成提交的祖先或自身，集成提交和当前 GitHub `main` 均被集成分支包含。请保留提交历史，压缩或 cherry-pick 后的不同 SHA 无法证明原提交已集成。离线快照的 `git.heads` 映射本地分支名到 SHA，`git.integrated` 每个通过核对的条目依次为 `[main, head, integrated, 集成分支尖端]`。集成分支推进后重跑回归并刷新快照。
+
+仅无需额外验收的任务可明确写 `acceptance="not_required"`。实机、UI 或产品判断待确认时写 `"pending"`。获明确通过后填与 `tests` 同结构的对象，用当前集成尖端 SHA 和验收记录编号。旧验收不能覆盖新提交。
+
+## 判读输出
+
+- `ready` 按 Issue 编号升序填充可用名额，并发上限 1 到 3，默认 3。`active` 是仍具有有效当前派工的任务。受阻但未退出的 active 仍保留名额。
+- `blocked` 的原因见 `items`。例如 `cycle`、`depends_on_cycle`、`missing`、`cross_repo`、`conflict`、`capacity`、`stale_dispatch`。父项前置约束整个子树。只完成菱形依赖的一侧时，无关后继可先行。
+- `done` 表示当前集成证据完整，或中间父项的所有子项均已集成。`waiting_acceptance` 表示仍需验收，含全部子项已集成的根项。两者均不授权合入主线、关单或发布。
+- 正常预览即使存在阻塞也返回 0，不能用退出码判定验收。输入或读取失败返回 2，禁止复用旧清单。多次 GitHub 和 Git 读取没有事务保证，实际执行前要串行核对最新状态。
