@@ -2,6 +2,8 @@
 
 [调度脚本](../scripts/board_plan.py) 只输出 JSON。它不会派工、建分支、运行测试命令、评论、改卡、关单、合并或发布。[Dashboard 专项协作与验收](dashboard-coordination.md) 仍按原流程执行。
 
+实际认领、派工和单 PR 交付见[协调者手册](board-coordination.md)。
+
 ## 快速核对
 
 在可信仓库根目录使用 Python 3.9+ 标准库。在线读取使用已登录且具备仓库和 Issue 读取权限的 GitHub CLI，需支持 `gh api --paginate --slurp`。有成功记录时还要在同一克隆保留工作分支、集成分支和完整历史，使用支持 `--no-lazy-fetch` 的 Git。脚本不会获取远端 Git 对象。

@@ -2,6 +2,8 @@
 
 [任务 #62](https://github.com/fengb3/Faber/issues/62) · [个人项目 #4](https://github.com/users/fengb3/projects/4/views/2) · [工作流](../.github/workflows/board-intake.yml) · [脚本](../scripts/board_intake.py)
 
+接收通知后的认领、去重与恢复见[协调者手册](board-coordination.md)。
+
 ## 提交和撤回
 
 由 **fengb3** 在 **fengb3/Faber** 新建普通 Issue，写清目标、范围、验收条件。Bug 补充复现步骤、预期和实际结果，先脱敏。提交前在侧栏选择 `agent:ready`，再点一次创建即可。已有根 Issue 也可以由本人检查内容后加这个标签。[GitHub 创建带标签的 Issue 时会逐个发送加标事件](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow)，入口只监听 `issues.labeled`，避免和 `opened` 重复处理。普通草稿、子任务、第三方 Issue、评论和看板状态变化都不能启动任务。
