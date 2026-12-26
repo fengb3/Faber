@@ -6,7 +6,7 @@ Faber registers printers and reads status through Native AOT driver plugins. In 
 
 ## Documentation and Roadmap
 
-- Keep installation, available commands and migration instructions in [README.md](README.md). Link to the roadmap for planned work. Keep historical design and implementation records in `docs/superpowers/` accurate for the version they describe.
+- Keep [README.md](README.md) brief. Link to the plain-text [Agent installation guide](install.txt), [CLI manual](docs/cli.md) and [roadmap](ROADMAP.md). Keep manual installation, available commands and migration instructions in the CLI manual. Keep historical design and implementation records in `docs/superpowers/` accurate for the version they describe.
 - Use [ROADMAP.md](ROADMAP.md) as the index through the first 1.0 release. Give each series a level-two heading, such as `## 0.1.x`, and each agreed patch a level-three heading under its series, such as `### 0.1.3`. Link each series to its plan and each listed patch to its scope. Leave a series without patch headings until its split is agreed.
 - Keep one plan per series in `docs/versions/`. Start the filename with the series and add a short topic when known, as in [0.1.x printer routes](docs/versions/0.1.x-printer-routes.md) and [0.2.x print jobs](docs/versions/0.2.x-print-jobs.md). Use a version-only filename for a reserved series, as in [0.6.x](docs/versions/0.6.x.md) or [1.0](docs/versions/1.0.md). State the series in the document title, identify agreed patches in the text or headings, and link back to the roadmap.
 - Maintain detailed scope, proposed command or API examples, and acceptance criteria in the owning series plan. Distinguish planned, implemented and verified behavior. For hardware claims, identify what was observed on the printer, what was checked by replay or simulation, and what still needs verification.
@@ -90,5 +90,5 @@ Merge changes into `main` through a pull request after **Code quality** passes. 
 With Python 3 installed, run `git config --local core.hooksPath .githooks` once per clone. The hooks reject CLI version changes when committing on `main` or pushing directly to `main` from any branch.
 
 1. Set the release branch’s target `<Version>` in `src/Faber.Cli/Faber.Cli.csproj`. Use a patch for fixes, a minor for features, and a major for breaking changes (minor during `0.x`).
-2. Keep the target fixed through review and acceptance. Update the `README.md` install example in the same PR.
+2. Keep the target fixed through review and acceptance. Update the local build example in `docs/cli.md` in the same PR. Keep public install examples in `install.txt` and the manual pinned to a published version.
 3. After a PR merges, **Release eligibility** compares the CLI versions immediately before and after the merge. It reports eligibility only for an increase. Publishing is a separate step.
