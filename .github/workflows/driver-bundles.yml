@@ -11,7 +11,6 @@ on:
         description: Owner only - allow PUBLIC Actions artifacts for combined verification
         type: boolean
         default: false
-
       recipient:
         description: Optional owner rehearsal transfer certificate (base64 DER, public only, no deliver)
         type: string
@@ -70,6 +69,9 @@ jobs:
           RECIPIENT: ${{ inputs.recipient }}
         run: |
           set -euo pipefail
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          fi
           printf '%s' "$RECIPIENT" | openssl base64 -d -A | openssl x509 -inform DER -out recipient.pem
           python -c "import shutil; shutil.make_archive('transfer', 'zip', 'artifacts/transfer')"
           openssl dgst -sha256 transfer.zip

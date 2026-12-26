@@ -145,7 +145,8 @@ def run_smoke(command, feed, work, fixture):
     available = plugin("search", "--source", str(catalog), "--driver", "moonraker/lan", state="available")
     assert available[0]["id"] == "moonraker"
     configured = json.loads(cli("plugin", "source", "feed/catalog.json", "--output", "json").stdout)
-    assert Path(configured["source"]["location"]) == catalog
+    # On Windows the runner can give Python an 8.3 alias while .NET returns the long name.
+    assert Path(configured["source"]["location"]).samefile(catalog)
     cwd = work / "other-directory"
     cwd.mkdir()
     (cwd / "catalog.json").write_text("untrusted current directory", encoding="utf-8")

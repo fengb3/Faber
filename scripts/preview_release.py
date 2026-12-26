@@ -187,7 +187,7 @@ def build(rid, output):
     empty(output)
     archive = native.build(rid, output, verify=True, preview_version=VERSION if PREVIEW else None)
     with tempfile.TemporaryDirectory(prefix="faber-rc-") as tmp:
-        work = Path(tmp)
+        work = Path(tmp).resolve(strict=True)
         bundle = work / "bundle"
         shutil.unpack_archive(archive, bundle)
         check_native_files(bundle, rid)
@@ -278,7 +278,7 @@ def verify(directory, manifest=None):
     for target in native.SUPPORTED:
         check_packages(directory, target, head)
     with tempfile.TemporaryDirectory(prefix="faber-verify-") as tmp:
-        work = Path(tmp)
+        work = Path(tmp).resolve(strict=True)
         bundle = native.verify_archive(directory / archive_name(rid), directory / "packages",
                                        VERSION, rid, head, work, combined=True, core=True)
         check_native_files(bundle, rid)
