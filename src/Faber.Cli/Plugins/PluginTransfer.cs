@@ -45,13 +45,9 @@ internal sealed record PluginLocation(string Value, Uri? Address, bool ReleaseAs
 internal static class PluginTransfer
 {
     internal const long MaxPackageBytes = 256L * 1024 * 1024;
-    private static readonly HttpClient Network = CreateClient(useProxy: true);
-    private static readonly HttpClient Loopback = CreateClient(useProxy: false);
-
-    private static HttpClient CreateClient(bool useProxy) => new(new SocketsHttpHandler
+    private static readonly HttpClient Network = new(new SocketsHttpHandler
     {
         AllowAutoRedirect = false,
-        UseProxy = useProxy,
         UseCookies = false,
         ConnectTimeout = TimeSpan.FromSeconds(10),
     });
@@ -73,8 +69,7 @@ internal static class PluginTransfer
         deadline.CancelAfter(TimeSpan.FromSeconds(catalog ? 15 : 60));
         try
         {
-            client ??= location.Address.IsLoopback ? Loopback : Network;
-            using var response = await DownloadAsync(client, location.Address, location.ReleaseAsset, deadline.Token);
+            using var response = await DownloadAsync(client ?? Network, location.Address, location.ReleaseAsset, deadline.Token);
             if (response.StatusCode != HttpStatusCode.OK)
                 throw new PluginInstallException("source_http", $"插件源返回 HTTP {(int)response.StatusCode}。");
             CheckSize(response.Content.Headers.ContentLength, max, catalog);
