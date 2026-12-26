@@ -15,6 +15,7 @@ import tempfile
 import threading
 from zipfile import ZipFile
 
+from scripts.publish_bundle import current_rid
 from scripts.smoke_bundle import Moonraker, ThreadingHTTPServer
 
 
@@ -57,11 +58,50 @@ def foreground_service(command, env, cli):
                         service.kill()
 
 
+def check_channel(cli, catalog, home, rid, preview):
+    """Exercise the actual launcher with a fresh home and the unmodified combined feed."""
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("FABER_")}
+    env["FABER_HOME"] = str(home)
+
+    def run(*args, code=0):
+        result = subprocess.run([cli, *args], env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, encoding="utf-8", timeout=30)
+        assert result.returncode == code, (args, result.returncode, result.stdout, result.stderr)
+        return result
+
+    def plugin(action, *args):
+        result = run("plugin", action, *args, "--output", "json")
+        data = json.loads(result.stdout)
+        assert not result.stderr and data == {"action": action, "plugins": data["plugins"], "error": None}
+        return data["plugins"]
+
+    assert not plugin("list")
+    flags = ["--preview"] if preview else []
+    for name in ("bambu", "moonraker"):
+        item, = plugin("install", name, "--offline", "--source", str(catalog), *flags)
+        assert (item["id"], item["rid"], item["state"]) == (name, rid, "installed")
+    assert {p["id"] for p in plugin("list")} == {"bambu", "moonraker"}
+    registered = run("printer", "register", "bambu", "--printerName", "bambu", "--host", "127.0.0.1")
+    assert json.loads(registered.stdout)["driver"] == "bambu"
+    assert "--device-id" in run("printer", "status", "--printerName", "bambu", code=1).stderr
+    with moonraker() as endpoint:
+        env["FABER_MOONRAKER_API_KEY"] = "smoke-key"
+        registered = run("printer", "register", "moonraker", "--printerName", "moon", "--host", endpoint)
+        assert json.loads(registered.stdout)["driver"] == "moonraker"
+        env.pop("FABER_MOONRAKER_API_KEY")
+        assert json.loads(run("printer", "status", "--printerName", "moon").stdout)["progressPercent"] == 50
+    for name in ("bambu", "moonraker"):
+        removed, = plugin("uninstall", name)
+        assert (removed["id"], removed["state"]) == (name, "uninstalled")
+    assert not plugin("list")
+
+
 def run_smoke(command, feed, work, fixture):
     source = work / "feed"
     shutil.copytree(feed, source)
     catalog = source / "catalog.json"
-    packages = json.loads(catalog.read_text(encoding="utf-8"))["packages"]
+    packages = [p for p in json.loads(catalog.read_text(encoding="utf-8"))["packages"] if p["rid"] == current_rid()]
+    preview = any("-rc." in p["version"] for p in packages)
     moon, = [p for p in packages if p["id"] == "moonraker"]
     bambu, = [p for p in packages if p["id"] == "bambu"]
     for package in packages:
@@ -84,7 +124,8 @@ def run_smoke(command, feed, work, fixture):
         return result
 
     def plugin(*args, code=0, error=None, state=None):
-        result = cli("plugin", *args, "--output", "json", code=code)
+        flags = ["--preview"] if preview and args[0] in ("install", "search", "update") else []
+        result = cli("plugin", *args, *flags, "--output", "json", code=code)
         assert not result.stderr, result.stderr
         payload = json.loads(result.stdout)
         assert payload["action"] == args[0] and set(payload) == {"action", "plugins", "error"}
@@ -137,11 +178,13 @@ def run_smoke(command, feed, work, fixture):
         finally:
             env["FABER_HOME"] = str(home)
     (cwd / "catalog.json").write_bytes(catalog.read_bytes())
-    plugin("search", code=1, error="source_required")
+    plugin("search", "--offline", code=1, error="offline")
+    assert json.loads(cli("plugin", "source").stdout)["source"]["location"] == "https://github.com/fengb3/Faber/releases"
     available = plugin("search", "--source", str(catalog), "--driver", "moonraker/lan", state="available")
     assert available[0]["id"] == "moonraker"
     configured = json.loads(cli("plugin", "source", "feed/catalog.json", "--output", "json").stdout)
-    assert Path(configured["source"]["location"]) == catalog
+    # On Windows the runner can give Python an 8.3 alias while .NET returns the long name.
+    assert Path(configured["source"]["location"]).samefile(catalog)
     cwd = work / "other-directory"
     cwd.mkdir()
     (cwd / "catalog.json").write_text("untrusted current directory", encoding="utf-8")
@@ -149,7 +192,14 @@ def run_smoke(command, feed, work, fixture):
     assert {p["id"] for p in plugin("search")} == {p["id"] for p in packages}
     env["FABER_PLUGIN_SOURCE"] = str(catalog)
     assert plugin("search", "--driver", "bambu/lan", state="available")[0]["id"] == "bambu"
+    env["FABER_PLUGIN_SOURCE"] = str(work / "absent.json")
+    plugin("search", code=1, error="local_io")
+    assert plugin("search", "bambu", "--offline", "--source", str(catalog))[0]["id"] == "bambu"
     env.pop("FABER_PLUGIN_SOURCE")
+    cli("plugin", "source", "--reset")
+    plugin("search", "--offline", code=1, error="offline")
+    cli("plugin", "source", str(catalog))
+    assert plugin("search", "moonraker", "--offline")[0]["id"] == "moonraker"
 
     write_catalog(bambu, {**moon, "rid": "wrong-platform"})
     plugin("install", "moonraker", code=1, error="incompatible_platform")

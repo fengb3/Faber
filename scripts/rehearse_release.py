@@ -196,14 +196,15 @@ def install_wheel(bundle, wheel, work, *, core=False):
                env=packaging_env(work))
     install = subprocess.check_output([python, "-I", "-c",
                                        "import sysconfig;print(sysconfig.get_path('platlib'))"], text=True)
-    verify_install(bundle, Path(install.strip()) / "faber_cli/native",
-                   scripts / ("faber.exe" if os.name == "nt" else "faber"), core=core)
+    launcher = scripts / ("faber.exe" if os.name == "nt" else "faber")
+    verify_install(bundle, Path(install.strip()) / "faber_cli/native", launcher, core=core)
+    return launcher
 
 
 def checksums(output, artifacts):
     manifest = output / "SHA256SUMS"
     with manifest.open("x", encoding="utf-8", newline="\n") as stream:
-        for path in sorted(artifacts):
+        for path in sorted(artifacts, key=lambda p: p.relative_to(output).as_posix()):
             name = path.relative_to(output).as_posix()
             stream.write(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {name}\n")
     verify_checksums(output, artifacts)

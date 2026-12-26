@@ -16,6 +16,8 @@ class PreviewTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
 
+    @patch.object(preview, "PREVIEW", True)
+    @patch.object(preview, "VERSION", "0.2.0-rc.1")
     def test_preview_packages_are_scoped_and_pinned(self):
         main = preview.manifest()
         self.assertEqual(main["name"], "@fengb3/faber")
@@ -38,6 +40,7 @@ class PreviewTests(unittest.TestCase):
                 self.assertNotIn("scripts", data)
             self.assertTrue(rehearsal.npm_manifest(rid, "0.2.0-rc.1")["private"])
 
+    @patch.object(preview, "PY_VERSION", "0.2.0rc1")
     def test_python_preview_uses_canonical_version_everywhere(self):
         bundle = self.root / "bundle"
         for name in preview.native.CLI_NOTICES + preview.native.RUNTIME_NOTICES:
@@ -61,6 +64,8 @@ class PreviewTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "win-x64"):
                 preview.build("osx-arm64", self.root)
 
+    @patch.object(preview, "PY_VERSION", "0.2.0rc1")
+    @patch.object(preview, "VERSION", "0.2.0-rc.1")
     def test_collect_selects_one_common_set_and_three_runtime_packages(self):
         for tag in ("win_amd64", "manylinux_2_34_x86_64", "macosx_15_0_arm64"):
             (self.root / f"faber_cli-0.2.0rc1-py3-none-{tag}.whl").touch()
@@ -81,7 +86,7 @@ class PreviewTests(unittest.TestCase):
 
     def test_unexpected_native_file_must_not_be_distributed(self):
         (self.root / "local.log").touch()
-        with self.assertRaisesRegex(RuntimeError, "Unexpected file"):
+        with self.assertRaisesRegex(RuntimeError, "Invalid core inventory"):
             preview.check_native_files(self.root, "win-x64")
 
     def test_macos_debug_bundle_is_rejected_before_upload(self):

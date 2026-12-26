@@ -4,13 +4,21 @@ on:
   workflow_dispatch:
     inputs:
       preview:
-        description: Build and test unsigned 0.2.0-rc.1 files locally on runners
+        description: Use the first release candidate of the current project versions
         type: boolean
         default: false
       deliver:
-        description: Owner only - also upload public preview packages and verify the combined set
+        description: Owner only - allow PUBLIC Actions artifacts for combined verification
         type: boolean
         default: false
+      sealed_verify:
+        description: Owner only - exchange encrypted inputs and verify the combined feed on all three runners
+        type: boolean
+        default: false
+      recipient:
+        description: Optional owner rehearsal transfer certificate (base64 DER, public only, no deliver)
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -21,7 +29,9 @@ env:
 jobs:
   bundle:
     if: >-
-      !inputs.deliver || (inputs.preview && github.repository_id == '1475297083' &&
+      (!inputs.deliver && !inputs.recipient && !inputs.sealed_verify) ||
+      (!(inputs.deliver && inputs.recipient) && !(inputs.sealed_verify && (inputs.deliver || inputs.recipient)) &&
+      github.repository_id == '1475297083' &&
       github.actor_id == '45181245' && github.triggering_actor == 'fengb3')
     strategy:
       fail-fast: false
@@ -38,6 +48,10 @@ jobs:
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: '10.0.x'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.13'
@@ -48,23 +62,101 @@ jobs:
           python -m pip install --only-binary=:all: --require-hashes -r scripts/auditwheel-requirements.txt
       - name: Test CLI, SDK and drivers
         run: dotnet test tests/Faber.Tests -c Release
-      - name: Rehearse local packages and verify installed payloads
-        if: ${{ !inputs.preview }}
-        run: |
-          node --version
-          npm --version
-          python -B -m scripts.rehearse_release --rid ${{ matrix.rid }}
-      - name: Test independent driver packages and legacy discovery
-        if: ${{ !inputs.preview }}
-        run: python -B -m tests.plugins.verify_delivery
-      - name: Verify preview packages
-        if: inputs.preview
-        run: python -B -m scripts.preview_release build --rid ${{ matrix.rid }} --output artifacts/preview/${{ matrix.rid }}
+      - name: Build and install core packages and independent drivers
+        run: python -B -m scripts.preview_release ${{ inputs.preview && '--preview' || '' }} build --rid ${{ matrix.rid }} --output artifacts/preview/${{ matrix.rid }}
       - name: Select only distributable files
-        if: inputs.preview && inputs.deliver
-        run: python -B -m scripts.preview_release stage-delivery --source artifacts/preview/${{ matrix.rid }} --output artifacts/transfer
+        if: inputs.deliver || inputs.recipient || inputs.sealed_verify
+        run: python -B -m scripts.preview_release ${{ inputs.preview && '--preview' || '' }} stage-delivery --source artifacts/preview/${{ matrix.rid }} --output artifacts/transfer
+      - name: Generate a one-use recipient on this runner
+        if: inputs.sealed_verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+            echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+          fi
+          MSYS_NO_PATHCONV=1 openssl req -x509 -newkey rsa:3072 -nodes -days 1 -subj /CN=faber-rehearsal \
+            -keyout "$RUNNER_TEMP/faber.key" -out artifacts/${{ matrix.rid }}.pem
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: inputs.preview && inputs.deliver
+        if: inputs.sealed_verify
+        with:
+          name: cert-${{ github.run_attempt }}-${{ matrix.rid }}
+          path: artifacts/${{ matrix.rid }}.pem
+          if-no-files-found: error
+          retention-days: 1
+      - name: Wait for this attempt's public certificates
+        if: inputs.sealed_verify
+        run: python -B -m scripts.wait_for_artifacts cert
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.sealed_verify
+        with:
+          pattern: cert-${{ github.run_attempt }}-*
+          path: artifacts/recipients
+          merge-multiple: true
+      - name: Seal the selected files to the rehearsal recipients
+        if: inputs.recipient || inputs.sealed_verify
+        shell: bash
+        env:
+          RECIPIENT: ${{ inputs.recipient }}
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          fi
+          if [[ -n "$RECIPIENT" ]]; then
+            mkdir artifacts/recipients
+            printf '%s' "$RECIPIENT" | openssl base64 -d -A | openssl x509 -inform DER -out artifacts/recipients/owner.pem
+            recipients=(artifacts/recipients/owner.pem)
+          else
+            cmp artifacts/${{ matrix.rid }}.pem artifacts/recipients/${{ matrix.rid }}.pem
+            recipients=(artifacts/recipients/{win-x64,linux-x64,osx-arm64}.pem)
+          fi
+          python -c "import shutil; shutil.make_archive('artifacts/transfer', 'zip', 'artifacts/transfer')"
+          openssl dgst -sha256 artifacts/transfer.zip
+          openssl cms -encrypt -binary -aes-256-gcm -in artifacts/transfer.zip -outform DER -out artifacts/transfer.cms "${recipients[@]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.recipient || inputs.sealed_verify
+        with:
+          name: sealed-${{ inputs.sealed_verify && format('{0}-', github.run_attempt) || '' }}${{ matrix.rid }}
+          path: artifacts/transfer.cms
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - name: Wait for this attempt's sealed inputs
+        if: inputs.sealed_verify
+        run: python -B -m scripts.wait_for_artifacts sealed
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.sealed_verify
+        with:
+          pattern: sealed-${{ github.run_attempt }}-*
+          path: artifacts/sealed
+      - name: Open the same three inputs on each original runner
+        if: inputs.sealed_verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          for rid in win-x64 linux-x64 osx-arm64; do
+            openssl cms -decrypt -binary -inform DER -inkey "$RUNNER_TEMP/faber.key" -recip artifacts/${{ matrix.rid }}.pem \
+              -in "artifacts/sealed/sealed-$GITHUB_RUN_ATTEMPT-$rid/transfer.cms" -out "artifacts/$rid.zip"
+            openssl dgst -sha256 "artifacts/$rid.zip"
+            python -B -m zipfile -e "artifacts/$rid.zip" "artifacts/inputs/$rid"
+          done
+      - name: Remove the one-use private key
+        if: always() && inputs.sealed_verify
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/faber.key"
+      - name: Assemble and reinstall the combined feed on this platform
+        if: inputs.sealed_verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -B -m scripts.preview_release ${{ inputs.preview && '--preview' || '' }} collect --delivery --inputs artifacts/inputs --output artifacts/combined
+          digest=$(python -c "import hashlib; print(hashlib.sha256(open('artifacts/combined/SHA256SUMS', 'rb').read()).hexdigest())")
+          python -B -m scripts.preview_release ${{ inputs.preview && '--preview' || '' }} verify --directory artifacts/combined --manifest "$digest"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.deliver
         with:
           name: ${{ matrix.rid }}
           path: artifacts/transfer/
@@ -73,7 +165,7 @@ jobs:
           retention-days: 1
 
   collect:
-    if: inputs.preview && inputs.deliver
+    if: inputs.deliver
     needs: bundle
     runs-on: ubuntu-22.04
     outputs:
@@ -83,6 +175,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.13'
@@ -90,13 +186,13 @@ jobs:
         with:
           path: artifacts/inputs
           pattern: '{win-x64,linux-x64,osx-arm64}'
-      - run: python -B -m scripts.preview_release collect --delivery --inputs artifacts/inputs --output artifacts/combined
+      - run: python -B -m scripts.preview_release ${{ inputs.preview && '--preview' || '' }} collect --delivery --inputs artifacts/inputs --output artifacts/combined
       - id: digest
         run: echo "manifest=$(sha256sum artifacts/combined/SHA256SUMS | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
       - id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: faber-0.2.0-rc.1
+          name: faber-${{ github.sha }}
           path: artifacts/combined/
           if-no-files-found: error
           compression-level: 0
@@ -119,6 +215,10 @@ jobs:
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: '10.0.x'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.13'
@@ -134,4 +234,4 @@ jobs:
           path: artifacts/combined
       - name: Check pinned manifest and install the same five-package feed
         run: |
-          python -B -m scripts.preview_release verify --directory artifacts/combined --manifest "${{ needs.collect.outputs.manifest }}"
+          python -B -m scripts.preview_release ${{ inputs.preview && '--preview' || '' }} verify --directory artifacts/combined --manifest "${{ needs.collect.outputs.manifest }}"

@@ -70,11 +70,10 @@ python -m pip install faber-cli==0.2.0rc1
 
 ### 安装驱动插件
 
-0.2.0-rc.1 预览包已带两个驱动，可跳过此步。使用 0.5.0 源码或本地候选包时，从可信分发者取得 `catalog.json` 和对应平台的 ZIP，放在同一目录。也可[自行构建](docs/plugin-install.md#本地构建)。首次配置后只安装所需插件。
+0.2.0-rc.1 预览包已带两个驱动，可跳过此步。0.5.0 开发版默认从 [fengb3/Faber 的 GitHub Releases](https://github.com/fengb3/Faber/releases) 按短名查找兼容插件。**目前公开预发布没有 `catalog.json`**，以下在线命令会返回 `catalog_unavailable`。目录发布后无需预先配源。现在可[自行构建](docs/plugin-install.md#本地构建)，将可信清单和 ZIP 放在同一目录，运行 `faber plugin source ./feed/catalog.json` 后使用相同命令。
 
 ```sh
-faber plugin source ./feed/catalog.json
-faber plugin search
+faber plugin search bambu
 faber plugin install bambu
 # 使用 Klipper 时安装 Moonraker
 faber plugin install moonraker
@@ -82,7 +81,7 @@ faber plugin list
 faber printer register --help
 ```
 
-从旧版升级时先停服务、备份登记与凭据，把新核心解压到新目录，沿用原用户或原 `FABER_HOME`。兼容的手装驱动会显示为 `unmanaged`。迁移到托管安装前，请把同一驱动的旧文件整套移出搜索目录。没有预设在线源，普通命令不会下载插件。参见[可信 HTTPS 源、离线安装与迁移](docs/plugin-install.md)。
+从旧版升级时先停服务、备份登记与凭据，把新核心解压到新目录，沿用原用户或原 `FABER_HOME`。兼容的手装驱动会显示为 `unmanaged`。迁移到托管安装前，请把同一驱动的旧文件整套移出搜索目录。用 `plugin source --reset` 清除已保存的源。只有显式搜索、安装和更新会访问在线插件源，`--offline` 限定只读本机源。参见[可信 HTTPS 源、离线安装与迁移](docs/plugin-install.md)。
 
 ## 连接第一台打印机
 
@@ -343,11 +342,11 @@ Dashboard 显示当前打印机的连接状态、任务名、阶段、进度、�
 
 | 命令 | 用途 |
 |---|---|
-| `plugin source [路径或 HTTPS URL] [--sha256 <摘要>]` | 查看或保存默认插件源，可固定清单摘要 |
-| `plugin search [--driver <driver/via>] [--source <清单>]` | 列出当前平台可用插件 |
-| `plugin install <短名> [--version <版本>] [--source <清单>]` | 安装或指定版本回退 |
+| `plugin source [路径或 HTTPS URL] [--sha256 <摘要>]` | 查看或保存插件源，可固定摘要。单独加 `--reset` 清除保存的配置 |
+| `plugin search [短名] [--driver <driver/via>] [--source <清单>] [--offline] [--preview]` | 列出当前平台可用插件 |
+| `plugin install <短名> [--version <版本>] [--source <清单>] [--offline] [--preview]` | 安装或指定版本回退 |
 | `plugin list` | 列出托管和手装插件 |
-| `plugin update <短名> [--source <清单>]` | 升级已托管插件 |
+| `plugin update <短名> [--source <清单>] [--offline] [--preview]` | 升级已托管插件 |
 | `plugin uninstall <短名>` | 卸载托管插件，保留登记与凭据 |
 | `printer register bambu --printerName home --host <地址> [--device-id <序列号>] [--prompt]` | 登记打印机，保存环境变量或隐藏输入提供的访问码 |
 | `printer register moonraker --printerName klipper --host <地址> [--prompt]` | 登记装有 Moonraker 的 Klipper 打印机，可选保存 API Key |
@@ -434,11 +433,11 @@ python -B -m scripts.rehearse_release --rid win-x64 --output ./artifacts/candida
 
 npm 候选包设为私有，平台后缀分别为 `win32-x64`、`linux-x64`、`darwin-arm64`。wheel 使用 `win_amd64`、由 [auditwheel](https://pypi.org/project/auditwheel/) 检出的 manylinux 标签或构建机 macOS 主版本的 arm64 标签。安装脚本不下载原生文件。每个 RID 单独保留校验清单。在该输出目录用 `sha256sum -c SHA256SUMS` 或 `shasum -a 256 -c SHA256SUMS` 复核，Windows 可用 `Get-FileHash -Algorithm SHA256` 逐项比对。
 
-跨平台汇总前，需从同一提交选择一份公共索引包及一份 SDK，配齐三个 RID 实现包，验证这组包的安装。渠道、包名归属、签名和最终发行决定见[发布记录](docs/versions/0.2.x-print-jobs.md#合并与发布记录)。
+[正式候选的汇集和复验](docs/plugin-install.md#发行候选)会选取一份公共索引和 SDK、三个 RID 实现包，生成独立插件 ZIP、`catalog.json`、`SOURCE.md` 和 `SHA256SUMS`。渠道、包名归属、签名和最终发行决定见[发布记录](docs/versions/0.2.x-print-jobs.md#合并与发布记录)。
 
 ### 单独准备未签名预览包
 
-以下记录仅适用于 0.2.0-rc.1 对应源码。0.5.0 开发分支保留旧版预览脚本的固定版本，验证本版请使用上节本地演练命令。
+以下记录仅适用于 0.2.0-rc.1 对应源码。0.5.0 开发版请使用上节本地演练命令或现行发行候选流程。
 
 在同一提交的干净工作区，按当前平台运行下列命令。将两处 `win-x64` 一起换成 `linux-x64` 或 `osx-arm64`。工具要求和上节相同。此路径只生成本地文件，覆盖本次构建的版本，不改项目的正式版本。
 
@@ -480,7 +479,7 @@ Copyright (c) 2026 Bohan Feng。Faber 项目及其原创代码和文档仅采用
 
 各渠道候选包（含工具索引包和 `Faber.Sdk`）附带 `LICENSE`、[对应源码说明](SOURCE.md) 和历史 MIT 声明。从干净 Git 工作区运行打包脚本会将完整提交号和源码归档链接写入 `SOURCE.md`。分发时须提供匹配的完整对应源码。修改版支持网络远程交互时，参见许可第 13 节。
 
-[核心声明](CORE-NOTICES.md)、[完整源码的第三方声明](THIRD-PARTY-NOTICES.md)和 `licenses/` 保留各组件的条款。SuperCli 0.2.2、SuperCli.PluginSdk 0.2.2 及其生成代码仍采用 MIT。对应源码获取方式见 [SOURCE.md](SOURCE.md)。拓竹机型数据和 CA 证书的单独分发依据仍待核实。
+[核心声明](CORE-NOTICES.md)、[完整源码的第三方声明](THIRD-PARTY-NOTICES.md)和 `licenses/` 保留各组件的条款。SuperCli 0.2.2、SuperCli.PluginSdk 0.2.2 及其生成代码仍采用 MIT。对应源码获取方式见 [SOURCE.md](SOURCE.md)。按 [2026-12-26 维护者决定](THIRD-PARTY-NOTICES.md#bambu-studio)，固定版本的机型表和 5 张公开 CA 证书按 AGPL-3.0 处理，开发、验包、分发无需再等拓竹回函。这不代表拓竹专项许可或背书。
 
 ## 后续版本
 

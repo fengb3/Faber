@@ -4,7 +4,7 @@ namespace Faber;
 
 internal sealed record PluginSourceSettings(string Location, string? Sha256)
 {
-    internal static PluginSourceSettings Resolve(string? source)
+    internal static PluginSourceSettings? Resolve(string? source)
     {
         if (source is not null)
             return new(PluginLocation.Parse(source).Value, null);
@@ -12,8 +12,17 @@ internal sealed record PluginSourceSettings(string Location, string? Sha256)
         if (Environment.GetEnvironmentVariable("FABER_PLUGIN_SOURCE") is { Length: > 0 } environment)
             return new(PluginLocation.Parse(environment, requireAbsolute: true).Value, null);
 
-        return Read() ?? throw new PluginInstallException("source_required",
-            "请运行 faber plugin source <可信清单路径或 HTTPS URL> 保存默认源，或用 --source 指定本次清单。");
+        return Read();
+    }
+
+    internal static PluginSourceSettings Configure(string? location, string? sha256, bool reset)
+    {
+        if (reset && (location is not null || sha256 is not null) || location is null && sha256 is not null)
+            throw new PluginInstallException("invalid_source", "重置时请单独使用 --reset，固定摘要时请同时提供清单地址。");
+
+        if (reset && ConfigPath is { } path && ExistsWithoutLink(path))
+            File.Delete(path);
+        return location is not null ? Save(location, sha256) : Resolve(null) ?? new(GitHubReleases.Home, null);
     }
 
     internal static PluginSourceSettings? Read()
@@ -69,9 +78,16 @@ internal sealed record PluginSourceSettings(string Location, string? Sha256)
 
     private static bool ExistsWithoutLink(string path)
     {
-        if (!File.Exists(path) && new FileInfo(path).LinkTarget is null)
+        try
+        {
+            PluginPaths.RejectLink(path);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            if (new FileInfo(path).LinkTarget is not null)
+                throw InvalidConfig();
             return false;
-        PluginPaths.RejectLink(path);
+        }
         return true;
     }
 

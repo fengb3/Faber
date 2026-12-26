@@ -448,7 +448,7 @@ def smoke(cli, home, bundle, catalog=None):
 
     if catalog:
         for plugin in ("bambu", "moonraker"):
-            assert json.loads(run("plugin", "install", plugin, "--source", str(catalog)))["plugins"][0]["state"] == "installed"
+            assert json.loads(run("plugin", "install", plugin, "--source", str(catalog), "--preview"))["plugins"][0]["state"] == "installed"
     check_camera_help()
     assert "--filament" in run("job", "send", "--help")
     assert "--object-id" in run("job", "skip", "--help")
@@ -554,7 +554,7 @@ def smoke_core(cli, home):
     assert "bambu" not in help_text and "moonraker" not in help_text
     assert json.loads(run("printer", "status")) == []
     assert json.loads(run("plugin", "list", "--output", "json")) == {"action": "list", "plugins": [], "error": None}
-    assert json.loads(run("plugin", "search", code=1))["error"]["code"] == "source_required"
+    assert json.loads(run("plugin", "search", "--offline", code=1))["error"]["code"] == "offline"
     assert "faber plugin search" in run("printer", "register", "--help")
     run("printer", "register", "absent", code=1)
     assert not (home / "plugins").exists()

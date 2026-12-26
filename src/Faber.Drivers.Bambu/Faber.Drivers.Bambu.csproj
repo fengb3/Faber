@@ -13,7 +13,7 @@
     <PackageReference Include="Faber.Sdk" Version="[$(FaberSdkPackageVersion)]" Condition="'$(FaberSdkPackageVersion)' != ''" />
     <PackageReference Include="SuperCli.PluginSdk" Version="[0.2.2]" />
     <PackageReference Include="MQTTnet" Version="5.2.0.1603" />
-    <FaberPluginNotice Include="THIRD-PARTY-NOTICES.md;licenses/BambuStudio-AGPL-3.0.txt;licenses/MQTTnet.txt" />
+    <FaberPluginNotice Include="THIRD-PARTY-NOTICES.md;licenses/BambuStudio-AGPL-3.0.txt;licenses/MQTTnet.txt;scripts/import_bambu_models.py" />
     <EmbeddedResource Include="printer.cer" LogicalName="Faber.Drivers.Bambu.printer.cer" />
     <InternalsVisibleTo Include="Faber.Tests" />
   </ItemGroup>
