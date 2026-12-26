@@ -29,7 +29,7 @@ internal sealed class PrinterDrivers(IServiceProvider services, DriverCatalog ca
     {
         string key = Key(id, via);
         if (!catalog.Keys.Contains(key) || id.Contains('/') || via.Contains('/'))
-            throw new MissingPrinterDriverException($"未安装打印机驱动 {key}。配置可信清单后，运行 faber plugin search --driver {key}，再用 faber plugin install 安装返回的插件。");
+            throw new MissingPrinterDriverException($"未安装打印机驱动 {key}。运行 faber plugin search --driver {key}，再用 faber plugin install 安装返回的插件。");
         return new(id.ToLowerInvariant(), via.ToLowerInvariant(), services.GetRequiredKeyedService<IPrinterDriver>(key));
     }
 }

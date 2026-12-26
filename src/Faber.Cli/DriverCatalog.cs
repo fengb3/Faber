@@ -17,7 +17,7 @@ internal sealed record DriverCatalog(IReadOnlySet<string> Keys)
         if (Commands.Any(name => (name + " ").StartsWith(prefix, StringComparison.OrdinalIgnoreCase)))
             return false;
 
-        const string hint = "未找到对应的登记命令。请用 faber plugin list 查看已安装插件，配置可信源后用 faber plugin search 查找并用 faber plugin install <插件名> 安装驱动。";
+        const string hint = "未找到对应的登记命令。请用 faber plugin list 查看已安装插件，用 faber plugin search 查找并用 faber plugin install <插件名> 安装驱动。";
         if (route is not [_, _, "--help" or "-h" or "-?"])
             throw new ArgumentException(hint);
         Console.WriteLine(hint);

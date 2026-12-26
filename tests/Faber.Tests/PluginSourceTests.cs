@@ -98,6 +98,106 @@ public sealed class PluginSourceTests
         Assert.Equal("invalid_source", Assert.Throws<PluginInstallException>(() =>
             PluginLocation.Parse(address, requireAbsolute: true)).Code);
 
+    [Fact]
+    public async Task ReleaseDiscoveryUsesAssetDigestsAndSelectsCompatiblePackagesAcrossTags()
+    {
+        byte[] zip = CreatePackage();
+        var sample = Release("sample", "1.2.3", Rid, "example.zip", zip) with
+        {
+            SdkVersion = PluginSource.SdkVersion,
+            AbiVersion = 2
+        };
+        byte[] stable = Catalog(sample);
+        byte[] incompatible = Catalog(sample with { Version = "9.0.0", SdkVersion = "99.0.0" },
+            sample with { Version = "8.0.0", AbiVersion = 99 }, sample with { Version = "7.0.0", Rid = "foreign" });
+        byte[] candidate = Catalog(sample with { Version = "2.0.0-rc.2" }, sample with { Version = "2.0.0-rc.11" });
+
+        string Metadata(string tag, byte[] catalog, bool preview) => $$"""
+            {"tag_name":"{{tag}}","draft":false,"prerelease":{{(preview ? "true" : "false")}},"assets":[
+            {"name":"catalog.json","state":"uploaded","digest":"sha256:{{Digest(catalog)}}"},
+            {"name":"example.zip","state":"uploaded","digest":"sha256:{{Digest(zip)}}"}]}
+            """;
+
+        var data = System.Text.Encoding.UTF8.GetBytes($"[{Metadata("candidate", candidate, true)}," +
+            $"{Metadata("plugins", incompatible, false)},{Metadata("older", stable, false)}]");
+        using var origin = new ControlledOrigin(uri => uri.AbsolutePath switch
+        {
+            "/repos/fengb3/Faber/releases" => Reply(data),
+            "/fengb3/Faber/releases/download/plugins/catalog.json" => Reply(incompatible),
+            "/fengb3/Faber/releases/download/older/catalog.json" => Reply(stable),
+            "/fengb3/Faber/releases/download/candidate/catalog.json" => Reply(candidate),
+            "/fengb3/Faber/releases/download/older/example.zip" => Redirect(AssetUrl),
+            _ when uri.AbsoluteUri == AssetUrl => Reply(zip),
+            _ => throw new InvalidOperationException("Unexpected asset request")
+        });
+        using var client = new HttpClient(origin);
+        var token = CancellationToken.None;
+        var source = new PluginSource(null, await GitHubReleases.DiscoverAsync(false, client, token), client);
+        Assert.Equal("1.2.3", Assert.Single(source.Search(null, "sample")).Version);
+        Assert.Empty(source.Search(null, "another"));
+        Assert.Equal("incompatible_sdk", Assert.Throws<PluginInstallException>(() => source.Select("sample", "9.0.0")).Code);
+        Assert.Equal("incompatible_abi", Assert.Throws<PluginInstallException>(() => source.Select("sample", "8.0.0")).Code);
+        using var output = new MemoryStream();
+        await source.CopyPackageAsync(source.Select("sample", null), output, token);
+        Assert.Equal(zip, output.ToArray());
+        Assert.Equal(5, origin.Requests.Count);
+        var previews = new PluginSource(null, await GitHubReleases.DiscoverAsync(true, client, token), client);
+        Assert.Equal("2.0.0-rc.11", previews.Select("sample", null).Version);
+        Assert.True(PluginPaths.VersionKey("2.0.0").CompareTo(PluginPaths.VersionKey("2.0.0-rc.11")) > 0);
+    }
+
+    private const string AssetUrl = "https://release-assets.githubusercontent.com/github-production-release-asset/" +
+        "1475297083/11111111-1111-1111-1111-111111111111?secret=redacted";
+
+    private static HttpResponseMessage Redirect(string target)
+    {
+        var response = new HttpResponseMessage(HttpStatusCode.Found);
+        response.Headers.Location = new Uri(target);
+        return response;
+    }
+
+    [Theory]
+    [InlineData("http://release-assets.githubusercontent.com")]
+    [InlineData("https://release-assets.githubusercontent.com.evil.invalid")]
+    [InlineData("https://user@release-assets.githubusercontent.com")]
+    [InlineData("https://release-assets.githubusercontent.com:444")]
+    [InlineData("https://127.0.0.1")]
+    [InlineData("https://release-assets.githubusercontent.com/other")]
+    [InlineData("https://release-assets.githubusercontent.com")]
+    public async Task ReleaseRedirectRequiresExactOriginAndStopsAfterOneHop(string host)
+    {
+        const string prefix = "https://release-assets.githubusercontent.com";
+        using var origin = new ControlledOrigin(_ => Redirect(host + AssetUrl[prefix.Length..]));
+        using var client = new HttpClient(origin);
+        var error = await Assert.ThrowsAsync<PluginInstallException>(() => PluginTransfer.CopyAsync(
+            GitHubReleases.Asset("test", "catalog.json"), Stream.Null, true, CancellationToken.None, client));
+        Assert.Equal("source_redirect", error.Code);
+        Assert.DoesNotContain("redacted", error.Message, StringComparison.Ordinal);
+        Assert.Equal(host == prefix ? 2 : 1, origin.Requests.Count);
+    }
+
+    [Fact]
+    public async Task OldReleasesWithoutCatalogAreReportedEvenWhenThereIsNoStableRelease()
+    {
+        using var origin = new ControlledOrigin(_ => Reply("""[{"draft":false,"prerelease":true,"assets":[]}]"""u8.ToArray()));
+        using var client = new HttpClient(origin);
+        var result = await Assert.ThrowsAsync<PluginInstallException>(() =>
+            GitHubReleases.DiscoverAsync(false, client, CancellationToken.None));
+        Assert.Equal("catalog_unavailable", result.Code);
+        Assert.Single(origin.Requests);
+    }
+
+    [Fact]
+    public async Task PublicReleaseChecksumDownloadWhenExplicitlyRequested()
+    {
+        if (Environment.GetEnvironmentVariable("FABER_TEST_PUBLIC_RELEASE") != "1")
+            return;
+        using var actual = new MemoryStream();
+        await PluginTransfer.CopyAsync(GitHubReleases.Asset("v0.2.0-rc.1", "SHA256SUMS"),
+            actual, true, CancellationToken.None);
+        Assert.Equal("098d96d2ca6b5f4315a862af6cc03d87892905dff0ba4f0cbee9693416286340", Digest(actual.ToArray()));
+    }
+
     private static async Task VerifyInstallAndUpdateAsync(DirectoryInfo home)
     {
         byte[] zip = CreatePackage();
@@ -116,8 +216,8 @@ public sealed class PluginSourceTests
         });
         using var client = new HttpClient(origin);
         var token = CancellationToken.None;
-        var missing = await Assert.ThrowsAsync<PluginInstallException>(() => PluginSource.OpenAsync(null, token, client));
-        Assert.Equal("source_required", missing.Code);
+        var missing = await Assert.ThrowsAsync<PluginInstallException>(() => PluginSource.OpenAsync(null, token, client, offline: true));
+        Assert.Equal("offline", missing.Code);
         Assert.Empty(origin.Requests);
         PluginSourceSettings.Save(CatalogAddress, Digest(catalog));
         var installed = await PluginStore.InstallAsync(first.Id, null, null, false, token, client);
@@ -204,6 +304,9 @@ public sealed class PluginSourceTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Assert.Equal(HttpMethod.Get, request.Method);
+            Assert.Null(request.Headers.Authorization);
+            Assert.Null(request.Headers.Referrer);
+            Assert.False(request.Headers.Contains("Cookie"));
             var uri = request.RequestUri!;
             Requests.Add(uri.AbsoluteUri);
             return Task.FromResult(respond(uri));

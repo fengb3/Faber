@@ -37,10 +37,10 @@ internal static class PluginStore
     }
 
     internal static async Task<PluginItem[]> InstallAsync(string id, string? source, string? version, bool update,
-        CancellationToken cancellationToken, HttpClient? client = null)
+        CancellationToken cancellationToken, HttpClient? client = null, bool preview = false, bool offline = false)
     {
         CheckId(id);
-        var catalog = await PluginSource.OpenAsync(source, cancellationToken, client);
+        var catalog = await PluginSource.OpenAsync(source, cancellationToken, client, preview, offline);
         var release = catalog.Select(id, version);
         var root = Root ?? throw new PluginInstallException("home_required", "请设置 FABER_HOME。");
         Prepare(root);
@@ -52,7 +52,7 @@ internal static class PluginStore
 
         if (previous is not null)
         {
-            var comparison = Version.Parse(release.Version).CompareTo(Version.Parse(previous.Version));
+            var comparison = PluginPaths.VersionKey(release.Version).CompareTo(PluginPaths.VersionKey(previous.Version));
             if (comparison == 0 && release.Sha256 != previous.Sha256)
                 throw new PluginInstallException("version_conflict", "同版本的包校验值已变化，请使用新的插件版本。");
             if (comparison == 0 || (comparison < 0 && version is null))

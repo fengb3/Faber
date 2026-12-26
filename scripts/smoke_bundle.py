@@ -554,7 +554,7 @@ def smoke_core(cli, home):
     assert "bambu" not in help_text and "moonraker" not in help_text
     assert json.loads(run("printer", "status")) == []
     assert json.loads(run("plugin", "list", "--output", "json")) == {"action": "list", "plugins": [], "error": None}
-    assert json.loads(run("plugin", "search", code=1))["error"]["code"] == "source_required"
+    assert json.loads(run("plugin", "search", "--offline", code=1))["error"]["code"] == "offline"
     assert "faber plugin search" in run("printer", "register", "--help")
     run("printer", "register", "absent", code=1)
     assert not (home / "plugins").exists()

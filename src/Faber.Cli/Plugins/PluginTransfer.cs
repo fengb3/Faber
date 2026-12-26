@@ -2,7 +2,7 @@ using System.Net;
 
 namespace Faber;
 
-internal sealed record PluginLocation(string Value, Uri? Address)
+internal sealed record PluginLocation(string Value, Uri? Address, bool ReleaseAsset = false)
 {
     internal static PluginLocation Parse(string? value, bool requireAbsolute = false)
     {
@@ -35,7 +35,7 @@ internal sealed record PluginLocation(string Value, Uri? Address)
         if (Address is null)
             return new(Path.Combine(Path.GetDirectoryName(Value)!, name), null);
         var sibling = new Uri(Address, name);
-        return new(sibling.AbsoluteUri, sibling);
+        return new(sibling.AbsoluteUri, sibling, ReleaseAsset);
     }
 
     private static PluginInstallException InvalidLocation() =>
@@ -45,9 +45,13 @@ internal sealed record PluginLocation(string Value, Uri? Address)
 internal static class PluginTransfer
 {
     internal const long MaxPackageBytes = 256L * 1024 * 1024;
-    private static readonly HttpClient Network = new(new SocketsHttpHandler
+    private static readonly HttpClient Network = CreateClient(useProxy: true);
+    private static readonly HttpClient Loopback = CreateClient(useProxy: false);
+
+    private static HttpClient CreateClient(bool useProxy) => new(new SocketsHttpHandler
     {
         AllowAutoRedirect = false,
+        UseProxy = useProxy,
         UseCookies = false,
         ConnectTimeout = TimeSpan.FromSeconds(10),
     });
@@ -69,10 +73,8 @@ internal static class PluginTransfer
         deadline.CancelAfter(TimeSpan.FromSeconds(catalog ? 15 : 60));
         try
         {
-            using var response = await (client ?? Network).GetAsync(location.Address, HttpCompletionOption.ResponseHeadersRead,
-                deadline.Token);
-            if ((int)response.StatusCode is >= 300 and < 400)
-                throw new PluginInstallException("source_redirect", "插件源返回重定向。请直接配置可信清单的最终地址。");
+            client ??= location.Address.IsLoopback ? Loopback : Network;
+            using var response = await DownloadAsync(client, location.Address, location.ReleaseAsset, deadline.Token);
             if (response.StatusCode != HttpStatusCode.OK)
                 throw new PluginInstallException("source_http", $"插件源返回 HTTP {(int)response.StatusCode}。");
             CheckSize(response.Content.Headers.ContentLength, max, catalog);
@@ -88,6 +90,28 @@ internal static class PluginTransfer
             token.ThrowIfCancellationRequested();
             throw new PluginInstallException("source_unavailable", "无法从可信 HTTPS 插件源读取文件。请检查网络和证书。");
         }
+    }
+
+    private static async Task<HttpResponseMessage> DownloadAsync(HttpClient client, Uri address, bool releaseAsset,
+        CancellationToken token)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, address);
+        request.Headers.UserAgent.ParseAdd("Faber-Plugin-Manager/1");
+        var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+        if ((int)response.StatusCode is < 300 or >= 400)
+            return response;
+
+        using (response)
+        {
+            if (releaseAsset && response.StatusCode == HttpStatusCode.Found
+                && response.Headers.Location is { IsAbsoluteUri: true } target && GitHubReleases.IsAssetRedirect(target))
+            {
+                // A fresh anonymous GET, with no further redirects, shares the original request deadline.
+                return await DownloadAsync(client, target, releaseAsset: false, token);
+            }
+        }
+
+        throw new PluginInstallException("source_redirect", "已拒绝插件源重定向。自定义源请使用可信清单的最终地址。");
     }
 
     private static async Task CopyBoundedAsync(Stream input, Stream output, long max, bool catalog, CancellationToken token)

@@ -137,7 +137,8 @@ def run_smoke(command, feed, work, fixture):
         finally:
             env["FABER_HOME"] = str(home)
     (cwd / "catalog.json").write_bytes(catalog.read_bytes())
-    plugin("search", code=1, error="source_required")
+    plugin("search", "--offline", code=1, error="offline")
+    assert json.loads(cli("plugin", "source").stdout)["source"]["location"] == "https://github.com/fengb3/Faber/releases"
     available = plugin("search", "--source", str(catalog), "--driver", "moonraker/lan", state="available")
     assert available[0]["id"] == "moonraker"
     configured = json.loads(cli("plugin", "source", "feed/catalog.json", "--output", "json").stdout)
@@ -149,7 +150,14 @@ def run_smoke(command, feed, work, fixture):
     assert {p["id"] for p in plugin("search")} == {p["id"] for p in packages}
     env["FABER_PLUGIN_SOURCE"] = str(catalog)
     assert plugin("search", "--driver", "bambu/lan", state="available")[0]["id"] == "bambu"
+    env["FABER_PLUGIN_SOURCE"] = str(work / "absent.json")
+    plugin("search", code=1, error="local_io")
+    assert plugin("search", "bambu", "--offline", "--source", str(catalog))[0]["id"] == "bambu"
     env.pop("FABER_PLUGIN_SOURCE")
+    cli("plugin", "source", "--reset")
+    plugin("search", "--offline", code=1, error="offline")
+    cli("plugin", "source", str(catalog))
+    assert plugin("search", "moonraker", "--offline")[0]["id"] == "moonraker"
 
     write_catalog(bambu, {**moon, "rid": "wrong-platform"})
     plugin("install", "moonraker", code=1, error="incompatible_platform")
