@@ -4,6 +4,7 @@ using Faber.Drivers.Bambu;
 using Faber.Sdk;
 using Microsoft.Extensions.DependencyInjection;
 using MQTTnet;
+using MQTTnet.Diagnostics.PacketInspection;
 
 namespace Faber.Tests;
 
@@ -167,11 +168,30 @@ public sealed class BambuWatchTests
     public async Task Initial_timeout_ignores_irrelevant_reports()
     {
         await using var broker = await BrokerPrinter.StartAsync(DeviceId, AccessCode);
-        await using var watch = new BambuWatch(new Current(), broker.Port, [broker.Root], TimeSpan.FromSeconds(3));
         using var limit = new CancellationTokenSource(Limit);
-        var initial = watch.NextAsync(limit.Token);
-        await broker.Request.Task.WaitAsync(limit.Token);
-        await broker.ReportAsync("""{"print":{"ipcam":{"ipcam_dev":"1"},"lights_report":[]}}""", limit.Token);
+        var token = limit.Token;
+
+        // NextAsync starts its three-second deadline before CONNECT. Prepare the loopback
+        // session under the test limit so a slow handshake cannot consume that deadline.
+        using var client = new MqttClientFactory().CreateMqttClient();
+        var options = BambuLanReader.CreateOptions("127.0.0.1", DeviceId, AccessCode, broker.Port, [broker.Root]);
+        var connection = await client.ConnectAsync(options, token);
+        var subscription = await client.SubscribeAsync($"device/{DeviceId}/report", cancellationToken: token);
+        await using var watch = new BambuWatch(new Current(), broker.Port, [broker.Root], TimeSpan.FromSeconds(3),
+            new PreparedSession(client, connection, subscription));
+        var initial = watch.NextAsync(token);
+        Assert.Same(broker.Request.Task, await Task.WhenAny(initial, broker.Request.Task).WaitAsync(token));
+
+        // Registered after the watch handler, so delivery proves the report was processed.
+        var delivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.ApplicationMessageReceivedAsync += _ =>
+        {
+            delivered.TrySetResult();
+            return Task.CompletedTask;
+        };
+        var first = Task.WhenAny(initial, delivered.Task);
+        await broker.ReportAsync("""{"print":{"ipcam":{"ipcam_dev":"1"},"lights_report":[]}}""", token);
+        Assert.Same(delivered.Task, await first.WaitAsync(token));
         var error = await Assert.ThrowsAsync<TimeoutException>(() => initial);
         Assert.Contains("超时", error.Message);
     }
@@ -282,6 +302,69 @@ public sealed class BambuWatchTests
 
     private static PrintStatus Status(PrinterObservation observation) =>
         JsonSerializer.Deserialize(Payload(observation, "faber.print-status"), ComponentJson.Default.PrintStatus)!;
+
+    // Reuse the broker's acknowledgements. The watch still publishes its own pushall
+    // and handles the response on the live client owned by the test.
+    private sealed class PreparedSession(IMqttClient client, MqttClientConnectResult connection,
+        MqttClientSubscribeResult subscription) : IMqttClient
+    {
+        public Task<MqttClientConnectResult> ConnectAsync(MqttClientOptions options, CancellationToken cancellationToken = default)
+            => Task.FromResult(connection);
+
+        public Task<MqttClientSubscribeResult> SubscribeAsync(MqttClientSubscribeOptions options, CancellationToken cancellationToken = default)
+        {
+            Assert.Equal(Assert.Single(subscription.Items).TopicFilter.Topic, Assert.Single(options.TopicFilters).Topic);
+            return Task.FromResult(subscription);
+        }
+
+        public Task<MqttClientPublishResult> PublishAsync(MqttApplicationMessage applicationMessage, CancellationToken cancellationToken = default)
+            => client.PublishAsync(applicationMessage, cancellationToken);
+
+        public event Func<MqttApplicationMessageReceivedEventArgs, Task> ApplicationMessageReceivedAsync
+        {
+            add => client.ApplicationMessageReceivedAsync += value;
+            remove => client.ApplicationMessageReceivedAsync -= value;
+        }
+
+        public event Func<MqttClientDisconnectedEventArgs, Task> DisconnectedAsync
+        {
+            add => client.DisconnectedAsync += value;
+            remove => client.DisconnectedAsync -= value;
+        }
+
+        public event Func<MqttClientConnectedEventArgs, Task> ConnectedAsync
+        {
+            add => client.ConnectedAsync += value;
+            remove => client.ConnectedAsync -= value;
+        }
+
+        public event Func<MqttClientConnectingEventArgs, Task> ConnectingAsync
+        {
+            add => client.ConnectingAsync += value;
+            remove => client.ConnectingAsync -= value;
+        }
+
+        public event Func<InspectMqttPacketEventArgs, Task> InspectPacketAsync
+        {
+            add => client.InspectPacketAsync += value;
+            remove => client.InspectPacketAsync -= value;
+        }
+
+        public bool IsConnected => client.IsConnected;
+        public MqttClientOptions Options => client.Options;
+        public Task DisconnectAsync(MqttClientDisconnectOptions options, CancellationToken cancellationToken = default)
+            => client.DisconnectAsync(options, cancellationToken);
+        public Task PingAsync(CancellationToken cancellationToken = default) => client.PingAsync(cancellationToken);
+        public Task SendEnhancedAuthenticationExchangeDataAsync(MqttEnhancedAuthenticationExchangeData data, CancellationToken cancellationToken = default)
+            => client.SendEnhancedAuthenticationExchangeDataAsync(data, cancellationToken);
+        public Task<MqttClientUnsubscribeResult> UnsubscribeAsync(MqttClientUnsubscribeOptions options, CancellationToken cancellationToken = default)
+            => client.UnsubscribeAsync(options, cancellationToken);
+
+        public void Dispose()
+        {
+            // The test owns the client, including when session setup fails.
+        }
+    }
 
     private sealed class Current(string serial = DeviceId) : ICurrentPrinter
     {
