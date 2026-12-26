@@ -61,7 +61,9 @@ def run_smoke(command, feed, work, fixture):
     source = work / "feed"
     shutil.copytree(feed, source)
     catalog = source / "catalog.json"
-    packages = json.loads(catalog.read_text(encoding="utf-8"))["packages"]
+    from scripts.publish_bundle import current_rid
+    packages = [p for p in json.loads(catalog.read_text(encoding="utf-8"))["packages"] if p["rid"] == current_rid()]
+    preview = any("-rc." in p["version"] for p in packages)
     moon, = [p for p in packages if p["id"] == "moonraker"]
     bambu, = [p for p in packages if p["id"] == "bambu"]
     for package in packages:
@@ -84,7 +86,8 @@ def run_smoke(command, feed, work, fixture):
         return result
 
     def plugin(*args, code=0, error=None, state=None):
-        result = cli("plugin", *args, "--output", "json", code=code)
+        flags = ["--preview"] if preview and args[0] in ("install", "search", "update") else []
+        result = cli("plugin", *args, *flags, "--output", "json", code=code)
         assert not result.stderr, result.stderr
         payload = json.loads(result.stdout)
         assert payload["action"] == args[0] and set(payload) == {"action", "plugins", "error"}

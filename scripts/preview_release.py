@@ -1,4 +1,4 @@
-"""Build, collect and verify unsigned preview files. Never publish or tag."""
+"""Build, collect and verify unsigned core and plugin candidates. Never publish or tag."""
 
 import argparse
 import hashlib
@@ -13,11 +13,13 @@ import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
 from scripts import publish_bundle as native
-from scripts import rehearse_release as local
+from scripts import rehearse_release as local, plugin_release, publish_plugin
 
 
-VERSION = "0.2.0-rc.1"
-PY_VERSION = "0.2.0rc1"
+BASE = publish_plugin.version_of(native.CLI)
+VERSION = BASE
+PY_VERSION = BASE
+PREVIEW = False
 COMMON_RID = "linux-x64"
 MAIN = "@fengb3/faber"
 LAUNCHER = """#!/usr/bin/env node
@@ -44,7 +46,7 @@ process.exitCode = result.status ?? 1;
 def manifest(rid=None):
     data = {"name": MAIN, "version": VERSION, "license": native.LICENSE_EXPRESSION,
             "repository": "github:fengb3/Faber", "engines": {"node": ">=22"},
-            "publishConfig": {"access": "public", "tag": "rc"}}
+            "publishConfig": {"access": "public", "tag": "rc" if PREVIEW else "latest"}}
     if rid:
         system, cpu, _ = local.PLATFORMS[rid]
         data.update(name=f"{MAIN}-{system}-{cpu}", os=[system], cpu=[cpu])
@@ -68,7 +70,7 @@ def npm_packages(bundle, rid, work, output):
             shutil.copytree(bundle, package / "native")
         else:
             (package / "faber.cjs").write_text(LAUNCHER, encoding="utf-8", newline="\n")
-        for name in native.CLI_NOTICES:
+        for name in native.CORE_NOTICES:
             (package / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(bundle / name, package / name)
         (package / "package.json").write_text(json.dumps(manifest(target)), encoding="utf-8")
@@ -79,7 +81,7 @@ def install_npm(bundle, rid, work, output):
     # Resolve the exact optional dependency from the local tarball, without a registry.
     modules = local.install_npm_tarballs(work, output / tarball(), output / tarball(rid))
     launcher = modules / ".bin" / ("faber.cmd" if os.name == "nt" else "faber")
-    local.verify_install(bundle, modules / manifest(rid)["name"] / "native", launcher)
+    local.verify_install(bundle, modules / manifest(rid)["name"] / "native", launcher, core=True)
 
 
 def archive_name(rid):
@@ -118,17 +120,9 @@ def delivery_files(rid, directory):
 
 
 def check_native_files(bundle, rid):
-    library = {"win-x64": "dll", "linux-x64": "so", "osx-arm64": "dylib"}[rid]
-    allowed = set(native.CLI_NOTICES + native.RUNTIME_NOTICES)
-    allowed.update({"faber.exe" if rid == "win-x64" else "faber", "Faber.Sdk.xml"})
-    for brand in ("Bambu", "Moonraker"):
-        prefix = f"plugins/{brand.lower()}/"
-        allowed.update({prefix + f"Faber.Drivers.{brand}.{library}",
-                        prefix + f"Faber.Drivers.{brand}.supercli.json", prefix + "Faber.Sdk.xml"})
-    for path in bundle.rglob("*"):
-        relative = path.relative_to(bundle).as_posix()
-        if path.is_symlink() or (path.is_file() and relative not in allowed):
-            raise RuntimeError(f"Unexpected file in native distribution: {relative}")
+    native.check_core_files(bundle, rid)
+    if any(path.is_symlink() for path in bundle.rglob("*")):
+        raise RuntimeError("Unexpected link in native distribution")
 
 
 def check_packages(directory, rid, revision):
@@ -145,7 +139,7 @@ def check_packages(directory, rid, revision):
                     or metadata.findtext("{*}license[@type='expression']") != native.LICENSE_EXPRESSION
                     or metadata.find("{*}repository").get("commit") != revision):
                 raise RuntimeError(f"Wrong metadata in {name}")
-            notices(z.read, native.PROJECT_NOTICES if name == "Faber.Sdk" else native.CLI_NOTICES, name)
+            notices(z.read, native.PROJECT_NOTICES if name == "Faber.Sdk" else native.CORE_NOTICES, name)
             if name == "Faber.Cli":
                 settings = ET.fromstring(z.read("tools/any/any/DotnetToolSettings.xml"))
                 mappings = sorted((e.get("RuntimeIdentifier"), e.get("Id"))
@@ -157,7 +151,7 @@ def check_packages(directory, rid, revision):
             data = json.load(tar.extractfile("package/package.json"))
             if data != manifest(target):
                 raise RuntimeError(f"Wrong manifest in {tarball(target)}")
-            notices(lambda path: tar.extractfile("package/" + path).read(), native.CLI_NOTICES, tarball(target))
+            notices(lambda path: tar.extractfile("package/" + path).read(), native.CORE_NOTICES, tarball(target))
             if not target and tar.extractfile("package/faber.cjs").read() != LAUNCHER.encode():
                 raise RuntimeError("Wrong npm launcher")
     wheel = wheel_name(rid, directory)
@@ -170,7 +164,7 @@ def check_packages(directory, rid, revision):
         tag = wheel.removeprefix(f"faber_cli-{PY_VERSION}-").removesuffix(".whl")
         if f"Tag: {tag}" not in z.read(f"{info}/WHEEL").decode().splitlines():
             raise RuntimeError(f"Wrong platform tag in {wheel}")
-        notices(lambda path: z.read(f"{info}/licenses/{path}"), native.CLI_NOTICES, wheel)
+        notices(lambda path: z.read(f"{info}/licenses/{path}"), native.CORE_NOTICES, wheel)
 
 
 def empty(directory):
@@ -191,7 +185,7 @@ def build(rid, output):
         raise SystemExit(f"Run on {rid}, not {native.current_rid()}")
     head = revision()
     empty(output)
-    archive = native.build(rid, output, verify=True, preview_version=VERSION)
+    archive = native.build(rid, output, verify=True, preview_version=VERSION if PREVIEW else None)
     with tempfile.TemporaryDirectory(prefix="faber-rc-") as tmp:
         work = Path(tmp)
         bundle = work / "bundle"
@@ -199,10 +193,27 @@ def build(rid, output):
         check_native_files(bundle, rid)
         npm_packages(bundle, rid, work, output)
         install_npm(bundle, rid, work, output)
-        local.python_package(bundle, rid, PY_VERSION, work, output)
+        local.python_package(bundle, rid, PY_VERSION, work, output, core=True)
         check_packages(output, rid, head)
-        expected = filenames(rid, output)
+        for key in publish_plugin.projects():
+            publish_plugin.publish(key, rid, output, preview=PREVIEW)
+        expected = filenames(rid, output) | plugin_release.catalog(output, [rid], head, preview=PREVIEW)
+        verify_plugins(bundle, output, work, rid)
         local.checksums(output, [output / name for name in expected])
+
+
+def verify_plugins(bundle, directory, work, rid):
+    from tests.plugins.verify_delivery import check
+    feed = work / "feed"
+    feed.mkdir()
+    shutil.copyfile(directory / "catalog.json", feed / "catalog.json")
+    for item in json.loads((feed / "catalog.json").read_bytes())["packages"]:
+        if item["rid"] == rid:
+            shutil.copyfile(directory / item["file"], feed / item["file"])
+    # Legacy discovery creates executable-relative files in a disposable copy.
+    core = work / "legacy-core"
+    shutil.copytree(bundle, core)
+    check(core, rid, feed, work, work / "stream" if (work / "stream").exists() else None)
 
 
 def copy_selected(chosen, output):
@@ -216,9 +227,11 @@ def copy_selected(chosen, output):
 def stage_delivery(source, output):
     rid = native.current_rid()
     empty(output)
-    check_inventory(source, filenames(rid, source))
-    check_packages(source, rid, revision())
-    copy_selected({name: source / name for name in delivery_files(rid, source)}, output)
+    head = revision()
+    plugins = plugin_release.catalog(source, [rid], head, preview=PREVIEW)
+    check_inventory(source, filenames(rid, source) | plugins)
+    check_packages(source, rid, head)
+    copy_selected({name: source / name for name in delivery_files(rid, source) | plugins}, output)
 
 
 def collect(inputs, output, *, delivery=False):
@@ -228,15 +241,23 @@ def collect(inputs, output, *, delivery=False):
     for rid in native.SUPPORTED:
         folder = inputs / rid
         names = delivery_files(rid, folder) if delivery else filenames(rid, folder)
-        check_inventory(folder, names)
+        plugins = plugin_release.catalog(folder, [rid], head, preview=PREVIEW)
+        check_inventory(folder, names | plugins)
         if not delivery:
             check_packages(folder, rid, head)
-        for name in names:
+        for name in names | (plugins - {"catalog.json"}):
             if name not in chosen or rid == COMMON_RID:
                 chosen[name] = folder / name
-    if len(chosen) != 15:
-        raise RuntimeError("Expected 15 unique release files")
-    copy_selected(chosen, output)
+    if len(chosen) != 15 + len(native.SUPPORTED) * len(publish_plugin.projects()):
+        raise RuntimeError("Unexpected number of unique release files")
+    for name, source in chosen.items():
+        (output / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, output / name)
+    plugin_release.catalog(output, native.SUPPORTED, head, create=True, preview=PREVIEW)
+    (output / "SOURCE.md").write_bytes(native.source_notice(head))
+    selected = set(chosen) | {"catalog.json", "SOURCE.md"}
+    local.checksums(output, [output / name for name in selected])
+    check_inventory(output, selected)
     for rid in native.SUPPORTED:
         check_packages(output, rid, head)
     print("SHA256SUMS digest:", hashlib.sha256((output / "SHA256SUMS").read_bytes()).hexdigest())
@@ -249,21 +270,27 @@ def verify(directory, manifest=None):
     if manifest is not None and digest != manifest:
         raise RuntimeError("Combined manifest differs from the collection job")
     names = set().union(*(filenames(r, directory) for r in native.SUPPORTED))
-    check_inventory(directory, names)
+    names |= plugin_release.catalog(directory, native.SUPPORTED, head, preview=PREVIEW)
+    if (directory / "SOURCE.md").read_bytes().replace(b"\r\n", b"\n") != native.source_notice(head).replace(b"\r\n", b"\n"):
+        raise RuntimeError("Unexpected release source notice")
+    check_inventory(directory, names | {"SOURCE.md"})
     print("SHA256SUMS digest:", digest)
     for target in native.SUPPORTED:
         check_packages(directory, target, head)
     with tempfile.TemporaryDirectory(prefix="faber-verify-") as tmp:
         work = Path(tmp)
         bundle = native.verify_archive(directory / archive_name(rid), directory / "packages",
-                                       VERSION, rid, head, work, combined=True)
+                                       VERSION, rid, head, work, combined=True, core=True)
+        check_native_files(bundle, rid)
         install_npm(bundle, rid, work, directory)
-        local.install_wheel(bundle, directory / wheel_name(rid, directory), work)
-    print(f"Verified combined preview on {rid} at {head}")
+        local.install_wheel(bundle, directory / wheel_name(rid, directory), work, core=True)
+        verify_plugins(bundle, directory, work, rid)
+    print(f"Verified combined release on {rid} at {head}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--preview", action="store_true", help="use the first RC of each project version")
     commands = parser.add_subparsers(dest="command", required=True)
     stage = commands.add_parser("build")
     stage.add_argument("--rid", required=True, choices=native.SUPPORTED)
@@ -279,6 +306,10 @@ if __name__ == "__main__":
     verify_cmd.add_argument("--directory", required=True, type=Path)
     verify_cmd.add_argument("--manifest")
     args = parser.parse_args()
+    PREVIEW = args.preview
+    if PREVIEW:
+        VERSION = BASE + "-rc.1"
+        PY_VERSION = BASE + "rc1"
     os.environ["FaberStrictBuild"] = "true"
     if args.command == "build":
         build(args.rid, args.output.resolve())

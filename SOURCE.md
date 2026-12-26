@@ -14,7 +14,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 
 解压后在根目录按 `global.json` 和 `README.md` 准备 .NET 10 SDK、Native AOT 工具链和包装工具。用 `dotnet pack src/Faber.Sdk -c Release` 构建 SDK。用 `python -B -m scripts.rehearse_release --rid win-x64` 构建并离线试装四种候选包，Linux 和 macOS 分别换成 `linux-x64` 和 `osx-arm64`。依赖还原需要联网。包装器源码在 `scripts/rehearse_release.py`，驱动构建见 `scripts/publish_plugin.py`，机型转换见 `scripts/import_bambu_models.py`。
 
-重建未签名预览版时，在该提交的干净 Git 检出中运行 `python -B -m scripts.preview_release build --rid win-x64 --output artifacts/preview/win-x64`。将命令中的两处 RID 换成构建平台。该脚本同时包含 npm 预览入口和版本映射，组合复验步骤见源码的 `docs/preview-release.md`。
+重建未签名发行候选时，在该提交的干净 Git 检出中运行 `python -B -m scripts.preview_release build --rid win-x64 --output artifacts/preview/win-x64`。将命令中的两处 RID 换成构建平台。预览构建在 `build` 前加 `--preview`。npm 入口、版本映射和组合复验步骤见源码的 `docs/plugin-install.md`。
 
 独立分发方案的核心源码归档、插件 ZIP 以及本地安装步骤见源码中的 [核心与驱动插件](docs/plugin-install.md)。核心归档含构建核心和包装器所需的项目源文件，插件 ZIP 的对应源码还需匹配完整仓库中各自的驱动和构建材料。
 
@@ -22,4 +22,4 @@ SPDX-License-Identifier: AGPL-3.0-only
 
 上述归档仅含 Faber 仓库。按 `LICENSE` 第 1、4–6 节核对修改记录、声明和完整对应源码，包括构建、安装和运行所需脚本、接口定义、生成输入及应覆盖的链接组件。对每个分发渠道，应在二进制下载处清楚标明如何免费取得匹配源码，验证匿名访问并持续维护。若修改版支持通过计算机网络远程交互，须按第 13 节向远程交互用户显著提供免费获取该版本对应源码的机会。
 
-原生 CLI 和驱动使用的 [SuperCli 0.2.2 对应源码](https://github.com/fengb3/SuperCli/archive/0e03e172f4396391d9a31fbf76db3fd8b217fe36.tar.gz) 包含 SuperCli、SuperCli.SourceGenerator、SuperCli.PluginSdk 和 `SuperCli.slnx`。其生成代码保留 MIT 条款。另须核实 Native AOT 实际链接依赖和所需生成材料。Bambu 机型表及 CA 证书的资源级许可尚未单独确认，详见第三方声明。
+原生 CLI 和驱动使用的 [SuperCli 0.2.2 对应源码](https://github.com/fengb3/SuperCli/archive/0e03e172f4396391d9a31fbf76db3fd8b217fe36.tar.gz) 包含 SuperCli、SuperCli.SourceGenerator、SuperCli.PluginSdk 和 `SuperCli.slnx`。其生成代码保留 MIT 条款。另须核实 Native AOT 实际链接依赖和所需生成材料。2026-12-26 维护者决定，对固定 Bambu Studio 版本的 18 份机型配置衍生表与 5 张公开 CA 证书按 AGPL-3.0 处理。来源、修改与校验值见完整源码和 Bambu 插件内的 THIRD-PARTY-NOTICES.md。此决定不代表拓竹专项许可或背书。

@@ -1,5 +1,7 @@
 # Faber 0.2.0-rc.1 未签名预览
 
+> 2026-12-26 补注。以下是 0.2.0-rc.1 的历史流程。现行分包、汇集和复验见[插件交付](plugin-install.md)。[维护者决定](../THIRD-PARTY-NOTICES.md#bambu-studio)已解除下文当时的资源授权等待项，验包和分发仍需核对声明、来源、摘要与对应源码。
+
 此版已在四个渠道发布。实际下载结果见[合并与发布记录](versions/0.2.x-print-jobs.md#合并与发布记录)。下文保留当时的准备步骤和检查要求。2026-12-16 核对时，npm 主包和三个平台包的 `rc` 与 `latest` 均指向 `0.2.0-rc.1`，与下文只设置 `rc` 的预期有差异。安装时请[指定版本](../README.md#安装)。
 
 只允许操作员手动准备和检查。本地脚本不推送、不打标签、不上传，无需发布凭据。常规 [发行演练](../README.md#在本机演练四种发行包)保留私有 npm 包。预览命令才会生成可公开发布的 npm 包。正式 CLI 和 SDK 项目保持 0.2.0，预览使用单独的构建目录和 MSBuild 版本覆盖。
@@ -34,7 +36,7 @@ python -B -m scripts.preview_release verify --directory artifacts/combined
 
 ## 操作员分发前检查
 
-- 对照 [SOURCE.md](../SOURCE.md) 和 [第三方声明](../THIRD-PARTY-NOTICES.md) 核实完整对应源码可免费获得，确认 Bambu 机型数据和 CA 集合可再分发。未核清前只在受控环境验包。确认各包名、作用域和版本可用，审核最终哈希及可信构建来源。只有操作员在明确批准后才可使用发布凭据。
+- 对照 [SOURCE.md](../SOURCE.md) 和 [第三方声明](../THIRD-PARTY-NOTICES.md) 核实完整对应源码可免费获得，确认 Bambu 机型数据和 CA 集合可再分发。当时要求未核清前只在受控环境验包，此项已由文首补注更新。确认各包名、作用域和版本可用，审核最终哈希及可信构建来源。只有操作员在明确批准后才可使用发布凭据。
 - **NuGet** 使用同一组五个包。三个 `Faber.Cli.<rid>` 与 `Faber.Sdk` 可用后再放出 `Faber.Cli` 索引。固定 `0.2.0-rc.1` 复测三平台安装和插件消费。
 - **npm** 三个同版本 `@fengb3/faber-{win32-x64,linux-x64,darwin-arm64}` 就绪后再放出 `@fengb3/faber`。先核实 `@fengb3` 作用域的写入权限，逐件确认公开访问和 [rc 标签](https://docs.npmjs.com/cli/v11/commands/npm-dist-tag/)，不移动 `latest`。用空缓存仅安装主包验证可选依赖分派，不省略可选包。手工试装必须在新建临时目录内先创建独立的私有 `package.json`，显式指定该目录为 `--prefix`，使用 `--no-save --package-lock=false --ignore-scripts`。禁止依赖 npm 自动寻找上层项目。Linux x64 面向 glibc，其他架构及 musl 未验收。
 - **PyPI** 仅选择 `faber-cli` 的三个 `0.2.0rc1` wheel。Windows 使用 win_amd64，Linux 按本次 auditwheel 输出，macOS 以实测主版本标记 arm64。复测限定版本的安装。

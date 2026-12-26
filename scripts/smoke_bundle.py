@@ -448,7 +448,7 @@ def smoke(cli, home, bundle, catalog=None):
 
     if catalog:
         for plugin in ("bambu", "moonraker"):
-            assert json.loads(run("plugin", "install", plugin, "--source", str(catalog)))["plugins"][0]["state"] == "installed"
+            assert json.loads(run("plugin", "install", plugin, "--source", str(catalog), "--preview"))["plugins"][0]["state"] == "installed"
     check_camera_help()
     assert "--filament" in run("job", "send", "--help")
     assert "--object-id" in run("job", "skip", "--help")
