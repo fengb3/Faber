@@ -1,6 +1,6 @@
 # Faber Agent Skill 路线与验证
 
-[安装方法](../README.md#安装-faber-agent-skill) · [Skill 入口](../skills/faber/SKILL.md) · [Agent Skills 规范](https://agentskills.io/specification)
+[安装方法](cli.md#安装-faber-agent-skill) · [Skill 入口](../skills/faber/SKILL.md) · [Agent Skills 规范](https://agentskills.io/specification)
 
 Skill 版本独立于 [CLI 路线图](../ROADMAP.md)。每个里程碑在独立分支开发，先同步最新主线，核对公开包与源码版本，重跑该阶段及此前的离线用例。涉及机器的验证另行取得授权，记录平台、驱动、设备、实测和缺口。验收后逐次评估是否提 PR，按仓库要求通过 Code quality 后再合入。合入、分发和 CLI 发布分别决策。
 

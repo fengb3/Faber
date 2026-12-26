@@ -12,7 +12,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 
 从本文件末尾的提交归档获取 [Faber 源码](https://github.com/fengb3/Faber)，或在仓库检出该完整提交。若没有提交号、链接不可用或构建含本地修改，请向提供该副本的分发者索取匹配源码。相同版本号可能对应多个构建。
 
-解压后在根目录按 `global.json` 和 `README.md` 准备 .NET 10 SDK、Native AOT 工具链和包装工具。用 `dotnet pack src/Faber.Sdk -c Release` 构建 SDK。用 `python -B -m scripts.rehearse_release --rid win-x64` 构建并离线试装四种候选包，Linux 和 macOS 分别换成 `linux-x64` 和 `osx-arm64`。依赖还原需要联网。包装器源码在 `scripts/rehearse_release.py`，驱动构建见 `scripts/publish_plugin.py`，机型转换见 `scripts/import_bambu_models.py`。
+解压后在根目录按 `global.json` 和 [CLI 手册](docs/cli.md#打包和安装)准备 .NET 10 SDK、Native AOT 工具链和包装工具。用 `dotnet pack src/Faber.Sdk -c Release` 构建 SDK。用 `python -B -m scripts.rehearse_release --rid win-x64` 构建并离线试装四种候选包，Linux 和 macOS 分别换成 `linux-x64` 和 `osx-arm64`。依赖还原需要联网。包装器源码在 `scripts/rehearse_release.py`，驱动构建见 `scripts/publish_plugin.py`，机型转换见 `scripts/import_bambu_models.py`。
 
 重建未签名发行候选时，在该提交的干净 Git 检出中运行 `python -B -m scripts.preview_release build --rid win-x64 --output artifacts/preview/win-x64`。将命令中的两处 RID 换成构建平台。预览构建在 `build` 前加 `--preview`。npm 入口、版本映射和组合复验步骤见源码的 `docs/plugin-install.md`。
 

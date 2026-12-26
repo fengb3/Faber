@@ -37,7 +37,7 @@ python -m http.server 8790 --bind 127.0.0.1 --directory examples/dashboard-integ
 - 未配置时，跨源浏览器 API 请求和 iframe 嵌入默认关闭。根页面始终禁止嵌入。`/embed` 用响应的 `frame-ancestors` 检查整条祖先链，遵循浏览器的 CSP 来源匹配规则，包括 HTTP 到 HTTPS 的安全升级规则。[CSP 来源规则](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy)
 - API 对携带 `Origin` 的 HTTP 和 WebSocket 请求核对服务自身来源或所配置的确切来源。跨源 HTTP 通过 CORS 开放 GET。未携带 Origin 的原生请求也必须通过连接来源和 Host 校验。服务按实际对端判断，转发头不能扩大范围。
 - IPv6 地址需保留方括号，例如 `http://[::1]:8790` 可用于跨源 API 许可。整页嵌入优先用主机名配置宿主页来源，各浏览器对 CSP 中 IP 字面地址的支持存在差异。[CSP 主机匹配规则](https://www.w3.org/TR/CSP3/#match-hosts)
-- 同网段直接查看需[显式开启共享](../README.md#常驻服务)。允许的宿主页面能读取所有设备状态和相机，请仅设置可信精确来源。公网部署必须由外层代理统一认证并保护 WebSocket、截图和实况。旧 `FABER_DASHBOARD_ORIGINS` 不会自动生效。
+- 同网段直接查看需[显式开启共享](cli.md#常驻服务)。允许的宿主页面能读取所有设备状态和相机，请仅设置可信精确来源。公网部署必须由外层代理统一认证并保护 WebSocket、截图和实况。旧 `FABER_DASHBOARD_ORIGINS` 不会自动生效。
 - `/sdk.js` 和 `/integration.js` 是无凭据的公开静态模块，可从服务导入或复制到宿主静态目录。内网明文 HTTP 的网络边界与 `faber serve` 相同，浏览器的混合内容、权限委派和本地网络访问策略仍适用。
 
 ## SDK

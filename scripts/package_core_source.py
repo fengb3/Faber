@@ -9,7 +9,7 @@ from scripts import publish_bundle as native
 
 FILES = (
     ".editorconfig", "Directory.Build.props", "global.json", "README.md",
-    "docs/plugin-install.md", "scripts/Faber.RuntimeNotices.targets",
+    "install.txt", "docs/cli.md", "docs/plugin-install.md", "scripts/Faber.RuntimeNotices.targets",
     "scripts/publish_bundle.py", "scripts/rehearse_release.py", "scripts/smoke_bundle.py",
     "scripts/auditwheel-requirements.txt", "tests/plugins/third_party_smoke.py",
     "src/Faber.Dashboard/index.html", "src/Faber.Dashboard/package.json", "src/Faber.Dashboard/package-lock.json",

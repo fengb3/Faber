@@ -92,7 +92,7 @@ node src/Faber.Dashboard/tests/integration-browser.mjs ./core/faber.exe artifact
 
 ## 发行候选
 
-从同一干净提交在三个原生平台各运行一次 `build`，替换 RID。准备工具见[四渠道演练](../README.md#在本机演练四种发行包)。这里使用正式 npm 主包与可选依赖布局，只在临时目录离线试装。`build`、`stage-delivery`、`collect`、`verify` 均不创建标签、Release 或向注册中心发包。预览演练在每个子命令前加 `--preview`，从项目版本派生首个 RC，Python 使用 `rc1`。
+从同一干净提交在三个原生平台各运行一次 `build`，替换 RID。准备工具见[四渠道演练](cli.md#在本机演练四种发行包)。这里使用正式 npm 主包与可选依赖布局，只在临时目录离线试装。`build`、`stage-delivery`、`collect`、`verify` 均不创建标签、Release 或向注册中心发包。预览演练在每个子命令前加 `--preview`，从项目版本派生首个 RC，Python 使用 `rc1`。
 
 ```sh
 python -B -m scripts.preview_release build --rid win-x64 --output artifacts/inputs/win-x64
