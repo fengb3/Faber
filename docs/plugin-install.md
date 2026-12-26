@@ -102,6 +102,9 @@ python -B -m scripts.preview_release verify --directory artifacts/combined --man
 
 1. 仅从受信任构建机收集原始目录，分别放在 `win-x64`、`linux-x64`、`osx-arm64` 下。先核对构建日志中的摘要，再执行一次 `collect`。公共 NuGet 索引、SDK 与 npm 主包取 Linux 构建。将同一份汇总目录和独立记录的清单摘要交给三台主机运行 `verify`。核对四渠道实际安装、第三方驱动、兼容性、失败回退和卸载。三平台均成功后再考虑分发。
 2. [Driver bundles](../.github/workflows/driver-bundles.yml) 默认只在各平台执行构建和测试，不上传。公开仓库只有在明确批准公开候选后才允许所有者选 `deliver`，此模式上传公开 Actions 附件并自动汇集复验。非公开演练可改填一次性 RSA 证书的公开 DER 的 Base64 到 `recipient`，与 `deliver` 互斥。仅上传加密的 `transfer.cms` 一天。用 OpenSSL 3 在本地执行 `openssl cms -decrypt -binary -inform DER -in transfer.cms -inkey key.pem -out transfer.zip`，核对该任务日志中的 ZIP SHA-256 后再解压到相应 RID 目录。此方式和手工使用 `stage-delivery` 时在 `collect` 后加 `--delivery`。私钥始终留在本机。
+
+   要在三台原构建机上复装同批汇总包，所有者可单选 `sealed_verify`（需要预览版本时另选 `preview`），不要选 `deliver` 或填写 `recipient`。三台机器各自生成一次性密钥，只上传公开证书和加密的输入包，保留一天。私钥留在各自的临时目录，解密后删除。三端分别执行 `collect --delivery` 和完整 `verify`，对照同一次运行同一次尝试中的三份传输摘要及汇总 `SHA256SUMS` 摘要。任一不一致即停止验收。若等待超时或构建失败，重新运行全部平台。此模式不会上传明文候选，不能代替正式发布后的匿名下载验收。
+
 3. 组合共 23 个文件及总清单。三个原生包、五个 NuGet 包、四个 npm 包、三个 wheel、六个插件 ZIP、`catalog.json` 和 `SOURCE.md`。检查对应提交和固定上游源码可匿名取得，核对 [声明与摘要](../THIRD-PARTY-NOTICES.md#bambu-studio)、许可、生成脚本和修改记录。核对签名状态、系统保护下的安装体验、包名及版本。历史 PyPI 入口仅适用于其原审核清单。
 4. 取得具体版本的发布授权后，使用完整单段标签，将原生包、目录、插件 ZIP、源码说明与校验清单作为同一 GitHub Release 的同级附件，核对 GitHub 生成的 `sha256:` 摘要，预览标为预发布。清单也列出其他渠道的文件，NuGet 文件保留 `packages/` 相对路径。新建空 `FABER_HOME`，移除源覆盖，再用开头的按名命令验证匿名下载和安装。未正式发布前不能用模拟结果代替此项。
 5. 仅发布某一插件时，提升其项目版本，分别在三个原生平台运行 `scripts.publish_plugin` 输出到对应 RID 子目录，再运行 `python -B -m scripts.plugin_release --inputs artifacts/inputs --output artifacts/plugin-only --plugin moonraker`。这会单独汇集该驱动的三个 ZIP、目录、源码说明及摘要。用目标核心复验，再按相同授权流程单独发布，无需重发核心。仅更新核心时可不附插件目录。保持可用目录在发现窗口内，同版本复用原始 ZIP，不要重建同版本覆盖旧摘要。

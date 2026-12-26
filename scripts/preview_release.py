@@ -82,6 +82,7 @@ def install_npm(bundle, rid, work, output):
     modules = local.install_npm_tarballs(work, output / tarball(), output / tarball(rid))
     launcher = modules / ".bin" / ("faber.cmd" if os.name == "nt" else "faber")
     local.verify_install(bundle, modules / manifest(rid)["name"] / "native", launcher, core=True)
+    return launcher
 
 
 def archive_name(rid):
@@ -254,7 +255,8 @@ def collect(inputs, output, *, delivery=False):
         (output / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, output / name)
     plugin_release.catalog(output, native.SUPPORTED, head, create=True, preview=PREVIEW)
-    (output / "SOURCE.md").write_bytes(native.source_notice(head))
+    # The combined manifest must be identical on CRLF and LF checkouts.
+    (output / "SOURCE.md").write_bytes(native.source_notice(head).replace(b"\r\n", b"\n"))
     selected = set(chosen) | {"catalog.json", "SOURCE.md"}
     local.checksums(output, [output / name for name in selected])
     check_inventory(output, selected)
@@ -264,6 +266,8 @@ def collect(inputs, output, *, delivery=False):
 
 
 def verify(directory, manifest=None):
+    from tests.plugins.install_smoke import check_channel
+
     head = revision()
     rid = native.current_rid()
     digest = hashlib.sha256((directory / "SHA256SUMS").read_bytes()).hexdigest()
@@ -279,11 +283,15 @@ def verify(directory, manifest=None):
         check_packages(directory, target, head)
     with tempfile.TemporaryDirectory(prefix="faber-verify-") as tmp:
         work = Path(tmp).resolve(strict=True)
-        bundle = native.verify_archive(directory / archive_name(rid), directory / "packages",
-                                       VERSION, rid, head, work, combined=True, core=True)
+        bundle, tool = native.verify_archive(directory / archive_name(rid), directory / "packages",
+                                             VERSION, rid, head, work, combined=True, core=True)
         check_native_files(bundle, rid)
-        install_npm(bundle, rid, work, directory)
-        local.install_wheel(bundle, directory / wheel_name(rid, directory), work, core=True)
+        npm = install_npm(bundle, rid, work, directory)
+        wheel = local.install_wheel(bundle, directory / wheel_name(rid, directory), work, core=True)
+        exe = bundle / ("faber.exe" if os.name == "nt" else "faber")
+        for channel, cli in (("native", exe), ("NuGet", tool), ("npm", npm), ("wheel", wheel)):
+            check_channel(cli, directory / "catalog.json", work / f"{channel}-home", rid, PREVIEW)
+            print(f"{rid} {channel}: installed, loaded and uninstalled bambu and moonraker (JSON)", flush=True)
         verify_plugins(bundle, directory, work, rid)
     print(f"Verified combined release on {rid} at {head}")
 

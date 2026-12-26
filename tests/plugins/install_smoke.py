@@ -58,6 +58,44 @@ def foreground_service(command, env, cli):
                         service.kill()
 
 
+def check_channel(cli, catalog, home, rid, preview):
+    """Exercise the actual launcher with a fresh home and the unmodified combined feed."""
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("FABER_")}
+    env["FABER_HOME"] = str(home)
+
+    def run(*args, code=0):
+        result = subprocess.run([cli, *args], env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, encoding="utf-8", timeout=30)
+        assert result.returncode == code, (args, result.returncode, result.stdout, result.stderr)
+        return result
+
+    def plugin(action, *args):
+        result = run("plugin", action, *args, "--output", "json")
+        data = json.loads(result.stdout)
+        assert not result.stderr and data == {"action": action, "plugins": data["plugins"], "error": None}
+        return data["plugins"]
+
+    assert not plugin("list")
+    flags = ["--preview"] if preview else []
+    for name in ("bambu", "moonraker"):
+        item, = plugin("install", name, "--offline", "--source", str(catalog), *flags)
+        assert (item["id"], item["rid"], item["state"]) == (name, rid, "installed")
+    assert {p["id"] for p in plugin("list")} == {"bambu", "moonraker"}
+    registered = run("printer", "register", "bambu", "--printerName", "bambu", "--host", "127.0.0.1")
+    assert json.loads(registered.stdout)["driver"] == "bambu"
+    assert "--device-id" in run("printer", "status", "--printerName", "bambu", code=1).stderr
+    with moonraker() as endpoint:
+        env["FABER_MOONRAKER_API_KEY"] = "smoke-key"
+        registered = run("printer", "register", "moonraker", "--printerName", "moon", "--host", endpoint)
+        assert json.loads(registered.stdout)["driver"] == "moonraker"
+        env.pop("FABER_MOONRAKER_API_KEY")
+        assert json.loads(run("printer", "status", "--printerName", "moon").stdout)["progressPercent"] == 50
+    for name in ("bambu", "moonraker"):
+        removed, = plugin("uninstall", name)
+        assert (removed["id"], removed["state"]) == (name, "uninstalled")
+    assert not plugin("list")
+
+
 def run_smoke(command, feed, work, fixture):
     source = work / "feed"
     shutil.copytree(feed, source)

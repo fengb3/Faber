@@ -210,7 +210,7 @@ def verify_archive(archive, feed, version, rid, revision, temp, *, combined=Fals
     fixtures = publish_test_drivers(rid, feed, version, temp)
     run(sys.executable, "-B", ROOT / "tests/plugins/third_party_smoke.py", unpacked / exe, *fixtures)
 
-    return unpacked
+    return unpacked, launcher
 
 
 def check_core_files(bundle, rid):
