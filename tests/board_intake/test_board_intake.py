@@ -55,6 +55,7 @@ class BoardIntakeTests(unittest.TestCase):
         self.project = {"id": intake.PROJECT, "closed": False, "viewerCanUpdate": True}
         self.item = {"id": "card", "isArchived": False, "project": {"id": intake.PROJECT}}
         self.items = connection()
+        self.inventory = [dict(totalCount=0, **connection())]
         self.board_parent = None
         self.requests, self.posts = [], []
         self.status = 204
@@ -93,6 +94,10 @@ class BoardIntakeTests(unittest.TestCase):
                     return response({"data": {"user": {"databaseId": 45181245, "projectV2": case.project},
                                               "node": {"id": "I", "parent": case.board_parent,
                                                        "projectItems": case.items}}})
+                if data["query"] == intake.INVENTORY:
+                    page = case.inventory.pop(0) if len(case.inventory) > 1 else case.inventory[0]
+                    return response({"data": {"user": {"databaseId": 45181245,
+                                                        "projectV2": dict(case.project, items=page)}}})
                 if data["query"] == intake.ADD:
                     case.adds += 1
                     case.items["nodes"].append(case.item)
@@ -140,6 +145,36 @@ class BoardIntakeTests(unittest.TestCase):
         self.execute()
         self.assertEqual((self.adds, self.reads, len(self.posts)), (0, 2, 1))
         self.assertNotIn("updateProject", str(self.requests))
+        self.assertNotIn(intake.INVENTORY, [json.loads(r[4])["query"] for r in self.requests
+                                            if r[0] == "api.github.com" and r[4]])
+
+    def test_inventory_checks_later_pages_drafts_archives_and_missing_content_before_add(self):
+        self.event["issue"]["title"] = "修正看板通知重复"
+        for content in (dict(title="修正 看板通知重复！"), dict(title="旧版：修正看板通知重复"),
+                        dict(title="修正看板通知重发"), None):
+            self.inventory = [
+                dict(totalCount=2, nodes=[dict(id="A", content=dict(title="打印机"))],
+                     pageInfo=dict(hasNextPage=True, endCursor="next")),
+                dict(totalCount=2, **connection(dict(id="B", content=content)))]
+            self.execute(1)
+        self.inventory = [dict(totalCount=2, **connection())]
+        self.execute(1)
+        self.assertEqual((self.adds, self.posts), (0, []))
+
+    def test_stop_labels_are_case_insensitive_at_every_stage(self):
+        for name in ("Agent:Paused", "Acceptance:Blocked", "AGENT:RUNNING"):
+            label = dict(name=name, id="stop")
+            self.event["issue"]["labels"].append(label)
+            self.execute()
+            self.event["issue"]["labels"].pop()
+            self.issue["labels"]["nodes"].append(label)
+            self.execute()
+            self.issue["labels"]["nodes"].pop()
+            history = self.issue["timelineItems"]["nodes"]
+            history.append({"__typename": "UnlabeledEvent", "label": label, "createdAt": self.stamp})
+            self.execute()
+            history.pop()
+        self.assertEqual((self.adds, self.posts), (0, []))
 
     def test_rejects_untrusted_events_before_network(self):
         for source, changes in (

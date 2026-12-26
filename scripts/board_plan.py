@@ -11,6 +11,20 @@ import sys
 MAX_ISSUES = 256
 MAX_DEPTH = 8
 READY, RUNNING, PAUSED = "agent:ready", "agent:running", "agent:paused"
+FABER = "fengb3/Faber"
+OWNER_ID = 45181245
+ROOT_QUERY = """
+query($number:Int!) {
+  repository(owner:"fengb3", name:"Faber") {
+    databaseId nameWithOwner defaultBranchRef{name} owner{...person}
+    issue(number:$number) {
+      id number title body state parent{id} lastEditedAt editor{...person} author{...person}
+      labels(first:100){pageInfo{hasNextPage} nodes{name}}
+    }
+  }
+}
+fragment person on User { login databaseId }
+"""
 
 
 def require(condition, message):
@@ -42,6 +56,52 @@ def github(path, pages=False):
     require(isinstance(data, list) and data and all(isinstance(p, list) for p in data),
             "GitHub 分页响应不完整")
     return [item for page in data for item in page]
+
+
+def query(text, number):
+    result = subprocess.run(["gh", "api", "--hostname", "github.com", "graphql",
+                             "-f", "query=" + text, "-F", f"number={number}"],
+                            capture_output=True, timeout=60)
+    require(result.returncode == 0, "GitHub 只读查询失败")
+    response = json.loads(result.stdout)
+    require(not response.get("errors"), "GitHub 查询不完整")
+    return response["data"]["repository"]
+
+
+def authorization(row, root, events):
+    """Bind the actual text and edit epoch, ignoring incidental updatedAt changes."""
+    repo = query(ROOT_QUERY, root["number"])
+    issue = repo["issue"]
+    owner = {"login": "fengb3", "databaseId": OWNER_ID}
+    require(repo["databaseId"] == 1475297083 and repo["nameWithOwner"] == FABER
+            and repo["defaultBranchRef"]["name"] == "main" and repo["owner"] == owner
+            and issue["id"] == row["node_id"] and issue["number"] == root["number"]
+            and issue["parent"] is None and issue["state"].lower() == row["state"]
+            and issue["labels"]["pageInfo"]["hasNextPage"] is False
+            and sorted(i["name"].casefold() for i in issue["labels"]["nodes"]) == root["labels"],
+            "根项身份或状态已变化")
+    if not root["grant"] or issue["author"] != owner or root["author"] != OWNER_ID:
+        return None
+    changes = [e for e in events if e["event"] in ("closed", "reopened", "renamed", "transferred",
+                                                   "parent_issue_added", "parent_issue_removed")
+               or (e["event"] in ("labeled", "unlabeled")
+                   and e["label"]["name"].casefold() in (READY, RUNNING, PAUSED, "acceptance:blocked"))]
+    if (not changes or changes[-1]["id"] != root["grant"] or changes[-1]["event"] != "labeled"
+            or (changes[-1]["actor"] or {}).get("id") != OWNER_ID):
+        return None
+    grant = changes[-1]
+    # Only the owner's contiguous ready -> remove ready -> running handoff carries approval.
+    if (len(changes) >= 2 and grant["label"]["name"].casefold() == RUNNING
+            and changes[-2]["event"] == "unlabeled" and changes[-2]["label"]["name"].casefold() == READY):
+        if (len(changes) < 3 or changes[-3]["event"] != "labeled" or changes[-3]["label"]["name"].casefold() != READY
+                or any((e["actor"] or {}).get("id") != OWNER_ID for e in changes[-3:])):
+            return None
+        grant = changes[-3]
+    edited = issue["lastEditedAt"]
+    if edited is not None and (issue["editor"] != owner or edited >= grant["created_at"]):
+        return None
+    return dict(node=issue["id"], source=grant["id"], edited=edited,
+                content=fingerprint([issue["title"], issue["body"]]))
 
 
 def git(*args):
@@ -125,7 +185,10 @@ def read_snapshot(repo, root, records=None):
         labels = sorted(label["name"].casefold() for label in row["labels"])
         author = row["user"]["id"]
         reopened = grant = 0
-        for event in github(f"{path}/events?per_page=100", True):
+        events = github(f"{path}/events?per_page=100", True)
+        if number == root:
+            original = row
+        for event in events:
             kind = event["event"]
             if kind == "reopened":
                 require(positive(event["id"]), "缺少重开事件编号")
@@ -145,7 +208,12 @@ def read_snapshot(repo, root, records=None):
                            children=children, blocked_by=blockers))
     main = github(f"{prefix}/commits/main")["sha"]
     require(sha(main), "主线提交无效")
-    return dict(repo=repo, root=root, main=main, issues=issues, git=git_evidence(records, main))
+    snapshot = dict(repo=repo, root=root, main=main, issues=issues, git=git_evidence(records, main))
+    if repo.casefold() == FABER.casefold():
+        # A large graph may take time. Recheck the event sequence before trusting the original grant.
+        latest = github(f"{prefix}/issues/{root}/events?per_page=100", True)
+        snapshot["authorization"] = authorization(original, issues[0], latest)
+    return snapshot
 
 
 def graph(snapshot):
@@ -270,7 +338,11 @@ def evaluate_attempt(result, task, prefix, records, snapshot):
     # A retry has a new key. Replays of the same attempt retain the original key.
     status = task["status"]
     failures = task["failures"]
-    key = prefix + str(failures if status == "failed" else failures + 1)
+    attempt = failures if status == "failed" else failures + 1
+    if status == "succeeded":
+        attempt = task.get("attempt", attempt)
+        require(positive(attempt) and attempt <= 2, "尝试序号无效")
+    key = prefix + str(attempt)
     result["key"] = key
     if status != "idle" and task.get("key") != key:
         result["reasons"].append("stale_dispatch")
@@ -311,7 +383,7 @@ def allocate(results, tasks, occupied, limit):
         result["state"] = "blocked" if result["reasons"] else "ready"
 
 
-def plan(snapshot, records=None, limit=3):
+def plan(snapshot, records=None, limit=3, pending=()):
     require(positive(limit) and limit <= 3, "并发上限必须为 1 到 3")
     nodes, edges, lineage, errors = graph(snapshot)
     leaves = {n for n in nodes if not nodes[n]["children"]}
@@ -327,6 +399,9 @@ def plan(snapshot, records=None, limit=3):
           or records["authorized"] is not True or not positive(records["grant"])
           or records["grant"] != parent["grant"]):
         gates.append("unauthorized")
+    if records and repo == FABER.casefold() and (not snapshot.get("authorization")
+            or records.get("authorization") != snapshot["authorization"] or parent["author"] != OWNER_ID):
+        gates.append("scope_unverified")
     if len({READY, RUNNING}.intersection(parent["labels"])) != 1 or not parent["grant"]:
         gates.append("authorization_missing")
     if parent["state"] != "open":
@@ -338,6 +413,10 @@ def plan(snapshot, records=None, limit=3):
         if (task.get("status") == "active" or nodes[n]["claimed"]
                 or (n != root and RUNNING in nodes[n]["labels"])):
             occupied[n] = conflict_scopes(task)
+    for receipt in [*snapshot.get("pending", []), *pending]:
+        n = receipt["issue"]
+        require(n in leaves and receipt["scopes"], "存在已移除或无范围的未结认领，请核对")
+        occupied.setdefault(n, set()).update(conflict_scopes(receipt))
 
     results, receipts = {}, {}
     # Resolve a node only after all its predecessors, without recursive traversal.
@@ -387,7 +466,14 @@ def plan(snapshot, records=None, limit=3):
 
             scopes = sorted(conflict_scopes(task))
             epochs = [(i, nodes[i]["reopened"]) for i in lineage[n]]
-            digest = fingerprint([snapshot["main"], epochs, scopes, inputs])
+            base = snapshot["main"]
+            if status == "succeeded" and task.get("base", base) != base:
+                proof = task.get("revalidations", {}).get(base)
+                tip = snapshot["git"]["heads"].get(records["integration_branch"])
+                if (tested(proof, tip) and proof.get("key") == task.get("key")
+                        and proof.get("head") == task.get("head") and sha(task["base"])):
+                    base = task["base"]
+            digest = fingerprint([base, snapshot.get("authorization"), parent["grant"], epochs, scopes, inputs])
             prefix = f"{repo}#{root}/{n}/{digest}/"
             evaluate_attempt(result, task, prefix, records, snapshot)
             if result["state"] == "done":
@@ -411,6 +497,10 @@ def load(path):
     return json.loads(path.read_bytes(), object_pairs_hook=unique_object)
 
 
+def pending_claims(directory, root):
+    return [load(path) for path in directory.glob(f"faber-{root}-leaf-*.json")]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="只读预览 GitHub 子任务依赖和 Orca 派工状态")
     source = parser.add_mutually_exclusive_group(required=True)
@@ -429,6 +519,9 @@ def main(argv=None):
         else:
             require(args.repo, "在线模式需要 --repo")
             snapshot = read_snapshot(args.repo, args.root, records)
+        if args.records and args.root:
+            snapshot["pending"] = [dict(issue=r["issue"], scopes=r["scopes"])
+                                   for r in pending_claims(args.records.parent, args.root)]
         output = snapshot if args.dump else plan(snapshot, records, args.limit)
         print(json.dumps(output, indent=2))
         return 0

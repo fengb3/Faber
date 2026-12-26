@@ -12,6 +12,7 @@
 | --- | --- |
 | `agent:ready` | 维护者本人授权当前范围。移除可撤回尚未消费的授权。 |
 | `agent:paused` | 暂停。解除后需要重新授权。 |
+| `acceptance:blocked` | 验收阻塞，同样停止接单。停止类标签忽略大小写，曾暂停后解除也需重新授权。 |
 | `agent:running` | 协调者已认领。先核对现有任务，勿为补发而清除此标签。 |
 | Status、版本、类别 | 入口不写这些字段。新卡遵循项目默认规则，协调者按仓库约定维护。 |
 
@@ -21,14 +22,15 @@
 
 1. 经评审将入口合入默认分支 `main`。确认上述三个仓库标签存在，检查项目内置自动化和仓库工作流写入权限。只允许受信任的维护者修改工作流和接触仓库 Secrets。
 2. 沿用 [Dashboard 的项目凭据](dashboard-coordination.md) `FABER_PROJECT_TOKEN`，需要读取本仓 Issue 和读写 fengb3 的个人 Projects。仅项目查询与添加卡片使用此令牌。内置 `GITHUB_TOKEN` 只读 Contents、Issues 和 Actions，分别用于检出默认分支脚本、核验当前状态和查询本工作流运行记录。
-3. 由仓库主人在 **Settings → Secrets and variables → Actions → Repository secrets** 设置 `FABER_ORCA_BOARD_URL`。只在此界面填入接收端的完整 HTTPS 地址。不要发给 Agent、写到命令行、日志或 Issue。确认 **Actions → Board intake** 已启用。缺少任一密钥时，脚本在加卡前失败并提示配置与补发方式。
+3. 核对仓库外已有的 Orca `webhook.call` 自动化。过滤 `body.kind = faber.board.ready.v1` 和 `body.repo = fengb3/Faber`，仅选 `pick=body.kind,body.repo,body.issue`，按 `subject-from=body.issue` 分组，`runs-in chat`、`results-to chat` 指向负责协调的同一 Bot 聊天。确认使用[协调提示和持久目录](board-coordination.md)，不要为同一入口再建一份自动化。
+4. 由所有者在本机 Orca 自动化卡片点 **Copy URL**，亲自在 GitHub **Settings → Secrets and variables → Actions → Repository secrets** 设置 `FABER_ORCA_BOARD_URL`。CLI 不能显示或推导该地址。不要把地址发给 Agent、写到命令行、日志或 Issue。确认 **Actions → Board intake** 已启用。缺少任一密钥时在加卡前失败。
 
 ## 授权、去重和投递
 
 - 仓库 ID 必须为 `1475297083`，仓库所有者、Issue 作者、运行发起人、事件发送者、当前授权的加标人均需匹配 fengb3（用户 ID `45181245`）。脚本核验 Issue 和标签节点 ID、开放状态、原生父项、最近编辑者和时间线。只接受一个小时内的首次运行。Issue 更新和加标时间允许相差最多 5 秒，以较早者为界，同秒或此后发生的编辑、改标题、撤标、暂停、认领、关闭重开、转移或父项变化均使授权失效。已有编辑需由本人最后编辑。
 - 每个 Issue 串行处理。工作流查询[运行记录](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow)，同一编号和事件更新时间仅最早的授权运行可以继续。Actions 记录和相关时间线从事件前一分钟起查询。任一列表超过 100 条、数据不全或权限不足均停止，需人工核对。
-- 按 Issue 节点查询含归档项的项目关联。只复用唯一有效的 #4 卡，归档或重复时停下。缺卡则在重新核验后[添加到项目](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/using-the-api-to-manage-projects)，已有卡和新卡都回读核对卡片 ID。不会转换草稿或按标题合并。
-- 通知前再次核对同一授权。只向密钥指定的 HTTPS 地址 POST 一次 JSON，例如 `{"kind":"faber.board.ready.v1","repo":"fengb3/Faber","issue":91}`。不转发正文、标题、令牌、日志或运行参数。连接和读写超时设为 10 秒，不跟随重定向，不输出响应正文。只有 HTTP 2xx 记为接收成功。
+- 按 Issue 节点查询含归档项的项目关联。只复用唯一有效的 #4 卡。缺卡时先分页遍历全项目（含草稿、旧主项和归档），核对总数和唯一 ID。标题经 Unicode 规范化、忽略大小写和标点后相互包含或序列相似度至少 0.8、清单不完整或不可见时停下。由维护者核对范围，明确复用或手动关联正确 Issue 后再授权。标题比较不能识别所有同义改写，协调者仍须按范围复查。不会转换或覆盖草稿。无歧义时重新核权后[添加到项目](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/using-the-api-to-manage-projects)，已有卡和新卡都回读核对卡片 ID。
+- 通知前再次核对同一授权。只向密钥指定的 HTTPS 地址 POST 一次 JSON，例如 `{"kind":"faber.board.ready.v1","repo":"fengb3/Faber","issue":91}`。不转发正文、标题、令牌、日志或运行参数。连接和读写超时设为 10 秒，不跟随重定向，不输出响应正文。HTTP 2xx 只证明端点回应，不能证明已入队、唤醒或认领。
 - GitHub 与接收端之间没有事务。运行记录可能延迟、被删除，排队运行可能被替换，最后一次读取后仍可能撤回或重复通知。**协调者必须独立回查当前授权和任务状态，按根 Issue 去重并认领后才能派工。** 接收成功无法证明已经认领、合并或验收。
 
 ## 排查、重投和回退

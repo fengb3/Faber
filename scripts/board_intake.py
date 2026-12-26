@@ -1,10 +1,12 @@
 """Validate one owner label event, ensure Project membership and notify Orca."""
 from datetime import datetime, timedelta, timezone
+from difflib import SequenceMatcher
 from http.client import HTTPSConnection
 import json
 import os
 from pathlib import Path
 import sys
+import unicodedata
 from urllib.parse import urlencode, urlsplit
 
 REPO = "fengb3/Faber"
@@ -13,7 +15,7 @@ OWNER = "fengb3"
 OWNER_ID = 45181245
 PROJECT = "PVT_kwHOArFpPc4Bv0ck"
 READY = "agent:ready"
-STOP = {"agent:paused", "agent:running"}
+STOP = {"agent:paused", "agent:running", "acceptance:blocked"}
 RETRY = "核对认领状态后，由 fengb3 移除并重新添加 agent:ready。"
 
 ISSUE = """
@@ -52,6 +54,20 @@ query($id:ID!) {
     id parent{id} projectItems(first:100, includeArchived:true) {
       pageInfo{hasNextPage}
       nodes{id isArchived project{id}}
+    }
+  }}
+}
+"""
+INVENTORY = """
+query($cursor:String) {
+  user(login:"fengb3"){databaseId projectV2(number:4){
+    id items(first:100, after:$cursor, archivedStates:[ARCHIVED, NOT_ARCHIVED]){
+      totalCount pageInfo{hasNextPage endCursor}
+      nodes{id content{
+        ... on DraftIssue{title}
+        ... on Issue{title}
+        ... on PullRequest{title}
+      }}
     }
   }}
 }
@@ -170,7 +186,7 @@ def validate_event(event, env):
     eligible(event["label"]["node_id"] and any(
         label["name"] == READY and label["node_id"] == event["label"]["node_id"]
         for label in issue["labels"]), "事件没有匹配的授权标签。")
-    eligible(not STOP.intersection(label["name"] for label in issue["labels"]), "事件已暂停或已认领。")
+    eligible(not STOP.intersection(label["name"].casefold() for label in issue["labels"]), "事件已暂停或已认领。")
     stamp = timestamp(issue["updated_at"])
     eligible(timedelta(0) <= datetime.now(timezone.utc) - stamp <= timedelta(hours=1),
              "事件过期或时间异常。")
@@ -199,12 +215,12 @@ def approval(token, event, since):
              and issue and issue["id"] == original["node_id"] and issue["number"] == original["number"]
              and issue["state"] == "OPEN" and issue["parent"] is None and owner(issue["author"]),
              "仓库、作者或根 Issue 状态已变化。")
-    labels = {label["name"]: label["id"] for label in nodes(issue["labels"])}
+    labels = {label["name"].casefold(): label["id"] for label in nodes(issue["labels"])}
     eligible(labels.get(READY) == label_id and STOP.isdisjoint(labels), "已撤回、暂停或认领。")
 
     history = nodes(issue["timelineItems"])
     changes = [item for item in history if item["__typename"] not in ("LabeledEvent", "UnlabeledEvent")
-               or item["label"]["name"] in STOP | {READY}]
+               or item["label"]["name"].casefold() in STOP | {READY}]
     grants = [item for item in changes if item["__typename"] == "LabeledEvent"
               and item["label"]["id"] == label_id]
     require(grants, "未读到授权记录，请核对标签时间线。")
@@ -236,6 +252,40 @@ def card(token, issue_id):
     return matches[0]["id"] if matches else None
 
 
+def scope_title(title):
+    return "".join(c for c in unicodedata.normalize("NFKC", title).casefold() if c.isalnum())
+
+
+def check_inventory(token, issue):
+    """Use titles only to stop for human reconciliation, never to choose an item."""
+    target = scope_title(issue["title"])
+    require(target, "无法判断任务范围，请人工核对。")
+    cursor = total = None
+    seen = set()
+    while True:
+        user = github(token, data={"query": INVENTORY, "variables": {"cursor": cursor}})["user"]
+        project = user["projectV2"]
+        page = project["items"]
+        if total is None:
+            total = page["totalCount"]
+        require(user["databaseId"] == OWNER_ID and project["id"] == PROJECT and total == page["totalCount"],
+                "项目清单已变化，请重新核对。")
+        for item in page["nodes"]:
+            require(item["id"] not in seen and item["content"], "项目卡片重复或不可见，请人工核对。")
+            seen.add(item["id"])
+            other = scope_title(item["content"]["title"])
+            require(other and target not in other and other not in target
+                    and SequenceMatcher(None, target, other).ratio() < 0.8,
+                    "项目已有相近任务或草稿，请协调者人工核对。")
+        info = page["pageInfo"]
+        if info["hasNextPage"] is False:
+            require(len(seen) == total, "项目清单不完整，请人工核对。")
+            return
+        require(page["nodes"] and info["endCursor"] and info["endCursor"] != cursor and len(seen) < total,
+                "项目分页不完整，请人工核对。")
+        cursor = info["endCursor"]
+
+
 def intake(event, env):
     since = validate_event(event, env)
     token, project = env.get("GH_TOKEN"), env.get("FABER_PROJECT_TOKEN")
@@ -248,6 +298,7 @@ def intake(event, env):
     issue_id = issue["node_id"]
     item = card(project, issue_id)
     if item is None:
+        check_inventory(project, issue)
         eligible(approval(token, event, since) == granted, "加入前授权已变化。")
         variables = {"project": PROJECT, "issue": issue_id}
         result = github(project, data={"query": ADD, "variables": variables})
@@ -270,7 +321,7 @@ def main():
     except Exception:
         print("事件或 API 响应异常。", RETRY, file=sys.stderr)
         return 1
-    print("已确认 Project #4 卡片，Orca 已接收通知。")
+    print("已确认 Project #4 卡片，通知端返回 2xx，仍需核对认领回执。")
     return 0
 
 
