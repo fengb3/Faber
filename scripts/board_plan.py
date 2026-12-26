@@ -136,6 +136,11 @@ def git_evidence(records, main):
         commit = task.get("integrated")
         if not all(map(sha, (tip, head, commit))):
             continue
+        if task.get("dependency_mode") == "code":
+            start = task.get("start")
+            if (not sha(start) or start == head
+                    or git("merge-base", "--is-ancestor", start, head).returncode != 0):
+                continue
         # A main-only commit cannot prove that a worker delivered a change.
         if (git("merge-base", "--is-ancestor", head, main).returncode == 1
                 and all(git("merge-base", "--is-ancestor", a, b).returncode == 0
@@ -339,9 +344,11 @@ def evaluate_attempt(result, task, prefix, records, snapshot):
     status = task["status"]
     failures = task["failures"]
     attempt = failures if status == "failed" else failures + 1
-    if status == "succeeded":
+    if status == "succeeded" or task.get("repairs"):
         attempt = task.get("attempt", attempt)
-        require(positive(attempt) and attempt <= 2, "尝试序号无效")
+        repairs = task.get("repairs", 0)
+        require(type(repairs) is int and 0 <= repairs <= 2 and positive(attempt)
+                and repairs < attempt <= 2 + repairs, "尝试序号无效")
     key = prefix + str(attempt)
     result["key"] = key
     if status != "idle" and task.get("key") != key:
@@ -471,9 +478,23 @@ def plan(snapshot, records=None, limit=3, pending=()):
                 proof = task.get("revalidations", {}).get(base)
                 tip = snapshot["git"]["heads"].get(records["integration_branch"])
                 if (tested(proof, tip) and proof.get("key") == task.get("key")
-                        and proof.get("head") == task.get("head") and sha(task["base"])):
+                        and proof.get("head") == task.get("head") and proof.get("integrated") == task.get("integrated")
+                        and sha(task["base"])):
                     base = task["base"]
-            digest = fingerprint([base, snapshot.get("authorization"), parent["grant"], epochs, scopes, inputs])
+            identity = [base, snapshot.get("authorization"), parent["grant"], epochs, scopes, inputs]
+            mode = task.get("dependency_mode")
+            if mode not in (None, "order", "code") or (repo == FABER.casefold() and inputs and not mode):
+                result["reasons"].append("dependency_mode_required")
+                continue
+            if mode == "code":
+                tip = snapshot["git"]["heads"].get(records["integration_branch"])
+                start = tip if status == "idle" else task.get("start")
+                if not inputs or not sha(start) or (status == "idle" and not tested(records.get("tests"), start)):
+                    result["reasons"].append("start_unverified")
+                    continue
+                result["start"] = start
+                identity.append(start)
+            digest = fingerprint(identity)
             prefix = f"{repo}#{root}/{n}/{digest}/"
             evaluate_attempt(result, task, prefix, records, snapshot)
             if result["state"] == "done":

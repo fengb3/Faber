@@ -31,6 +31,7 @@ class CoordinationTests(unittest.TestCase):
         self.snapshot = dict(repo=coordinator.REPO, root=60, main="a" * 40,
                              issues=list(self.nodes.values()), git=dict(heads={}, integrated=[]))
         self.tasks = {str(n): dict(status="idle", failures=0, scopes=[str(n)], task=f"task_{n}") for n in (61, 62, 63)}
+        self.tasks["63"]["dependency_mode"] = "order"
         self.records = dict(repo=coordinator.REPO, owner=coordinator.OWNER_ID, root=60, grant=1,
                             authorized=True, integration_branch="stage", tasks=self.tasks)
         approval = dict(node="root", source=1, edited=None, content="confirmed")
@@ -363,12 +364,17 @@ class CoordinationTests(unittest.TestCase):
         self.records["tests"] = passed(tip)
         self.assertEqual(self.step("pr"), "reconcile")
         for task in self.tasks.values():
-            task["revalidations"] = {main: dict(passed(tip), key=task["key"], head=task["head"])}
+            task["revalidations"] = {main: dict(passed(tip), key=task["key"], head=task["head"],
+                                                 integrated=task["integrated"])}
         self.assertEqual(self.step("pr"), "recheck")
         self.review()
         self.assertEqual(self.step("pr"), "coordinator_decision")
         for n, task in self.tasks.items():
             self.assertEqual(original[n], {k: v for k, v in task.items() if k != "revalidations"})
+        leaf = self.tasks["63"]
+        self.snapshot["git"]["integrated"].append([main, leaf["head"], tip, tip])
+        with patch.dict(leaf, integrated=tip):
+            self.assertEqual(self.step("pr"), "reconcile")
         self.tasks["61"]["revalidations"][main]["key"] = "different"
         self.assertEqual(self.step("pr"), "reconcile")
 
@@ -508,3 +514,197 @@ class CoordinationTests(unittest.TestCase):
         ledger.write_text(json.dumps(self.records))
         self.assertEqual(run("pr"), "coordinator_decision")
         process.assert_not_called()
+
+    def test_finished_worker_repair_recovers_without_resend_and_rechecks_same_pr(self):
+        # A synthetic Home Chat and an absolute, isolated state directory. No Orca calls.
+        self.records["session"] = "chat:00000000-0000-4000-8000-000000000001"
+        self.prepare_pr()
+        self.github.side_effect = lambda *args: [self.pr] if len(args) == 2 else self.pr
+        self.review()
+        old = self.tasks["63"]
+        review = self.records["review"]
+        ledger = self.directory / "records.json"
+        ledger.write_text(json.dumps(self.records))
+        (self.directory / "coordinator.json").write_text(json.dumps(dict(session=self.records["session"])))
+        leaf = self.directory / "faber-60-leaf-63.json"
+        receipt, link = self.directory / "send.json", self.directory / "link.json"
+        self.enterContext(patch.object(board, "read_snapshot", return_value=self.snapshot))
+        process = self.enterContext(patch.object(subprocess, "run"))
+
+        def run(action, *args, code=0):
+            output = io.StringIO()
+            with redirect_stdout(output), redirect_stderr(output):
+                status = coordinator.main([action, "--session", self.records["session"], "--records", str(ledger),
+                                           "--issue", "63", *args])
+            self.assertEqual(status, code, output.getvalue())
+            if not code:
+                return json.loads(output.getvalue())
+
+        self.assertTrue(ledger.is_absolute())
+        self.assertEqual(run("pr")["next"], "coordinator_decision")
+        self.assertFalse(leaf.exists())
+        repair = ("repair", "--key", old["key"], "--evidence", "review-1")
+        prepared = run(*repair)
+        self.assertEqual(prepared["next"], "reserved")
+        self.assertEqual(prepared["followUpOf"], old["dispatch"])
+        self.assertEqual(prepared["attempt"], 2)
+        key = prepared["key"]
+        prior = board.load(leaf)
+        self.assertEqual(prior["previous"], old)
+        self.assertEqual(prior["review"], review)
+        self.assertNotIn("review", board.load(ledger))
+        self.assertEqual(run("pr")["next"], "reconcile")
+        pending = board.pending_claims(self.directory, 60)
+        self.assertNotIn(63, board.plan(self.snapshot, board.load(ledger), pending=pending)["done"])
+        # Crash after the one send, before writing back its result.
+        self.snapshot["main"] = "d" * 40
+        self.assertEqual(run(*repair)["next"], "reconcile")
+        self.assertEqual(run("dispatch")["next"], "reconcile")
+        self.snapshot["main"] = self.live["baseRefOid"]
+        settle = ("settle", "--key", key, "--evidence", "exit-2", "--outcome")
+        self.assertEqual(run("bind", "--key", key)["next"], "reconcile")
+        for outcome in ("not_started", "exited"):
+            run(*settle, outcome, code=2)
+        answer = dict(taskId="task_next", dispatchId="ctx_next", followUpOf=old["dispatch"])
+        identity = dict(run_id=self.records["run"], task_id="task_next", id="ctx_next",
+                        follow_up_of_dispatch_id=old["dispatch"])
+        bind = ("bind", "--key", key, "--receipt", str(receipt), "--link", str(link))
+        run(*bind, code=2)
+        for bad, wrong_link in ((dict(followUpOf="other"), {}), (dict(runId="other"), {}),
+                                ({}, dict(run_id="other")), ({}, dict(follow_up_of_dispatch_id="other")),
+                                (dict(taskId=old["task"]), dict(task_id=old["task"])),
+                                (dict(dispatchId=old["dispatch"]), dict(id=old["dispatch"])),
+                                (dict(taskId="task_bogus"), {}), (dict(dispatchId="ctx_bogus"), {})):
+            receipt.write_text(json.dumps(dict(result=dict(answer, **bad))))
+            link.write_text(json.dumps(dict(identity, **wrong_link)))
+            run(*bind, code=2)
+            self.assertEqual(board.load(leaf), prior)
+        receipt.write_text(json.dumps(dict(ok=True, result=answer)))
+        link.write_text(json.dumps(identity))
+        self.assertEqual(run(*bind)["next"], "bound")
+        self.assertEqual(run(*bind)["next"], "reconcile")
+        self.assertEqual(run(*repair)["next"], "reconcile")
+        active = board.load(ledger)
+        task = active["tasks"]["63"]
+        self.assertEqual((task["task"], task["dispatch"], task["attempt"]), ("task_next", "ctx_next", 2))
+        self.assertEqual(board.plan(self.snapshot, active)["active"], [63])
+        self.assertNotIn("tests", task)
+        run(*settle, "exited", code=2)
+        head, tip = "b" * 40, "c" * 40
+        task.update(status="succeeded", branch="63", head=head, tests=passed(head),
+                    integrated=tip, acceptance="not_required")
+        active["tests"] = passed(tip)
+        for change in (dict(dispatch=old["dispatch"]), dict(task=old["task"]), dict(key=old["key"])):
+            with patch.dict(task, change):
+                ledger.write_text(json.dumps(active))
+                run(*settle, "exited", code=2)
+        ledger.write_text(json.dumps(active))
+        self.assertEqual(run(*settle, "exited")["next"], "settled")
+        self.assertFalse(leaf.exists())
+        self.assertEqual(len(list(self.directory.glob("*-audit-*.json"))), 4)
+        self.snapshot["git"]["heads"].update({"stage": tip, "63": head})
+        for row in self.snapshot["git"]["integrated"]:
+            row[3] = tip
+        self.snapshot["git"]["integrated"].append([self.snapshot["main"], head, tip, tip])
+        self.pr["head"]["sha"] = self.live["headRefOid"] = self.live["commits"]["nodes"][0]["commit"]["oid"] = tip
+        self.assertEqual(run("pr")["next"], "recheck")
+        active["review"] = review
+        ledger.write_text(json.dumps(active))
+        self.assertNotEqual(run("pr")["next"], "coordinator_decision")
+        self.records = active
+        self.review()
+        ledger.write_text(json.dumps(self.records))
+        result = run("pr")
+        self.assertEqual((result["pr"], result["next"]), (90, "coordinator_decision"))
+        run(*repair, code=2)
+        # A second fix targets the new Dispatch. Neither the previous link nor a third fix is valid.
+        second = run("repair", "--key", key, "--evidence", "review-2")
+        self.assertEqual((second["followUpOf"], second["attempt"]), ("ctx_next", 3))
+        again = ("bind", "--key", second["key"], "--receipt", str(receipt), "--link", str(link))
+        run(*again, code=2)
+        receipt.write_text(json.dumps(dict(taskId="task_last", dispatchId="ctx_last", followUpOf="ctx_next")))
+        link.write_text(json.dumps(dict(identity, task_id="task_last", id="ctx_last",
+                                        follow_up_of_dispatch_id="ctx_next")))
+        self.assertEqual(run(*again)["next"], "bound")
+        last = board.load(ledger)
+        self.assertEqual(board.plan(self.snapshot, last)["active"], [63])
+        last["tasks"]["63"].update(status="failed", failures=1)
+        ledger.write_text(json.dumps(last))
+        self.assertEqual(run("settle", "--key", second["key"], "--evidence", "exit-3",
+                             "--outcome", "exited")["next"], "settled")
+        run("repair", "--key", second["key"], "--evidence", "review-3", code=2)
+        process.assert_not_called()
+
+    def test_code_dependency_uses_verified_start_and_not_just_integration_ancestry(self):
+        self.git("init", "-b", "main")
+        self.git("config", "user.name", "Test")
+        self.git("config", "user.email", "test@example.invalid")
+        self.git("config", "commit.gpgsign", "false")
+        self.git("config", "core.hooksPath", "unused-hooks")
+        self.git("commit", "--allow-empty", "-m", "main")
+        base = self.snapshot["main"] = self.git("rev-parse", "HEAD")
+        self.start()
+        raw_git = board.git
+        self.enterContext(patch.object(board, "git", lambda *args: raw_git("-C", str(self.directory), *args)))
+
+        def preview():
+            self.snapshot["git"] = board.git_evidence(self.records, self.snapshot["main"])
+            return board.plan(self.snapshot, self.records)
+
+        self.git("switch", "-c", "stage")
+        for n in (61, 62):
+            self.dispatch(n)
+            self.git("switch", "-c", f"work/{n}", base)
+            (self.directory / str(n)).write_text("dependency")
+            self.git("add", str(n))
+            self.git("commit", "-m", str(n))
+            head = self.git("rev-parse", "HEAD")
+            self.git("switch", "stage")
+            self.git("merge", "--no-ff", "--no-edit", f"work/{n}")
+            start = self.git("rev-parse", "HEAD")
+            self.finish(n, status="succeeded", branch=f"work/{n}", head=head, tests=passed(head),
+                        integrated=start, acceptance="not_required")
+            self.records["tests"] = passed(start)
+            preview()
+        task = self.tasks["63"]
+        self.assertNotIn("start", preview()["items"]["63"])
+        del task["dependency_mode"]
+        self.assertNotIn(63, preview()["ready"])
+        task["dependency_mode"] = "code"
+        self.assertEqual(preview()["items"]["63"]["start"], start)
+        self.dispatch(63)
+        self.assertEqual(board.pending_claims(self.directory, 60)[0]["start"], start)
+        self.assertNotEqual(base, start)
+        wrong = self.commit("wrong", base, "without dependencies")
+        self.git("switch", "stage")
+        self.git("merge", "--no-ff", "--no-edit", "wrong")
+        tip = self.git("rev-parse", "HEAD")
+        self.records["tests"] = passed(tip)
+        task.update(status="succeeded", branch="wrong", start=base, head=wrong, tests=passed(wrong),
+                    integrated=tip, acceptance="not_required")
+        with self.assertRaises(ValueError):
+            self.finish(63)
+        task["start"] = start
+        self.assertNotIn(63, preview()["done"])
+        head = self.commit("work/63", start, "with dependencies")
+        self.assertTrue(all((self.directory / str(n)).is_file() for n in (61, 62)))
+        self.git("switch", "stage")
+        self.git("merge", "--no-ff", "-s", "ort", "-X", "theirs", "--no-edit", "work/63")
+        tip = self.git("rev-parse", "HEAD")
+        self.records["tests"] = passed(tip)
+        self.finish(63, branch="work/63", head=head, tests=passed(head), integrated=tip)
+        self.assertIn(63, preview()["done"])
+        self.git("switch", "main")
+        self.git("commit", "--allow-empty", "-m", "advance")
+        main = self.snapshot["main"] = self.git("rev-parse", "HEAD")
+        self.git("switch", "stage")
+        self.git("merge", "--no-edit", "main")
+        new_tip = self.git("rev-parse", "HEAD")
+        self.records["tests"] = passed(new_tip)
+        for t in self.tasks.values():
+            t["revalidations"] = {main: dict(passed(new_tip), key=t["key"], head=t["head"],
+                                             integrated=t["integrated"])}
+        self.assertIn(63, preview()["done"])
+        task["integrated"] = new_tip
+        self.assertNotIn(63, preview()["done"])
+        self.assertIn([main, head, new_tip, new_tip], self.snapshot["git"]["integrated"])
