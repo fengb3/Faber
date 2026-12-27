@@ -163,6 +163,23 @@ X2D 的 `job send --print` 在上传前及发送启动指令前，都会将所�
 
 发送回执的 `success` 为 `true`、`false` 或 `null`（发出后结果未知）。加 `--print` 时成功表示设备接受了开打请求。每次发送都有独立 `jobId`，只传文件或尚未核实设备编号时 `deviceTaskId` 为空。用 `printer status` 和 `watch` 查看设备报告及任务关联。切片包开打标题带本次发送编号，便于后续进程核对延迟到达的设备编号。
 
+**开打已受理或结果未知时，请核对原设备，勿重发。** 脚本应读取标准输出中的单份回执，不能仅凭非零退出码重发。正常完成返回 0，发生错误返回 1，取消等待返回 130。诊断写入标准错误。正常回执仍只有上述三个字段。
+
+`job send --print` 异常退出时，回执另用 `startOutcome` 区分开打结果。上传结果不明但尚未请求开打时，可能同时看到 `success=null` 和 `startOutcome=notSent`。
+
+| `startOutcome` | 含义 |
+| --- | --- |
+| `accepted` | 设备已受理，`success=true`。保留本次编号，即使本地处理失败或等待被取消。 |
+| `unknown` | 未能确认设备是否受理，`success=null`。 |
+| `rejected` | 设备明确拒绝，文件已存储。 |
+| `notSent` | 未发送开打请求，文件是否已存储请查看标准错误。 |
+
+已受理后若有本地错误，`localErrors` 数组列出失败步骤。`association` 表示保存任务关联失败，后续查询可能无法用本次 `jobId` 对上任务。登记变更后，请先确认别名仍指向原设备。`cleanup` 表示本地资源清理失败。例如，设备已受理但本地登记无法写入时，退出码为 1，回执示例如下。
+
+```json
+{"success":true,"jobId":"job-42","deviceTaskId":"701","startOutcome":"accepted","localErrors":["association"]}
+```
+
 ```powershell
 faber job objects --printerName home
 faber job skip --printerName home --object-id 444

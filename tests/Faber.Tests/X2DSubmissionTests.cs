@@ -10,6 +10,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Faber.Drivers.Bambu;
+using Faber.Registry;
 using Faber.Sdk;
 using Microsoft.Extensions.DependencyInjection;
 using SuperCli;
@@ -38,7 +39,14 @@ public sealed class X2DSubmissionTests
     [InlineData(true, true, true)]
     [InlineData(true, true, false, 2)]
     [InlineData(true, true, false, 3)]
-    public async Task OneCliInvocationUploadsReadsBackAndStartsOnlyWhenRequested(bool package, bool print, bool twoPlates, int mismatchAt = 0)
+    public Task OneCliInvocationUploadsReadsBackAndStartsOnlyWhenRequested(bool package, bool print, bool twoPlates, int mismatchAt = 0) =>
+        RunSubmissionAsync(package, print, twoPlates, mismatchAt, changeConnection: false);
+
+    [Fact]
+    public Task AcceptedStartAfterConnectionChangeKeepsReceiptWithoutRetrying() =>
+        RunSubmissionAsync(package: true, print: true, twoPlates: false, mismatchAt: 0, changeConnection: true);
+
+    private static async Task RunSubmissionAsync(bool package, bool print, bool twoPlates, int mismatchAt, bool changeConnection)
     {
         var home = Directory.CreateTempSubdirectory("faber-job-loopback-");
         try
@@ -54,21 +62,17 @@ public sealed class X2DSubmissionTests
             var content = SliceBytes(package, twoPlates, print);
             await File.WriteAllBytesAsync(path, content, token);
             var transfer = ServeFilesAsync(files, leaf, content, name, (print, mismatchAt), token);
-            var commands = print ? ServeMqttAsync(mqtt, name, package, twoPlates, mismatchAt, token) : Task.CompletedTask;
             var registry = ManagedDrivers.Registry(home.FullName);
             registry.Add("home", "bambu", "lan", "127.0.0.1", Serial, Code);
-            var builder = CliApplication.CreateBuilder();
-            builder.Services.AddSingleton(registry);
-            builder.Services.AddSingleton(new DriverCatalog(new HashSet<string>(StringComparer.Ordinal) { "bambu/lan" }));
-            builder.Services.AddKeyedScoped<IPrinterDriver>("bambu/lan", (sp, _) => new BambuLanDriver(sp.GetRequiredService<CurrentPrinter>()));
-            builder.Services.AddScoped(sp => new BambuStorage(sp.GetRequiredService<CurrentPrinter>(), ((IPEndPoint)files.LocalEndpoint).Port, [mqtt.Root]));
-            builder.Services.AddKeyedScoped<IPrinterStorageDriver>("bambu/lan", (sp, _) => sp.GetRequiredService<BambuStorage>());
-            builder.Services.AddKeyedScoped<IPrinterJobDriver>("bambu/lan", (sp, _) => new BambuJobs(sp.GetRequiredService<BambuStorage>(),
-                ct => BambuJobSession.OpenAsync(BambuLanDriver.Bind(sp.GetRequiredService<CurrentPrinter>(), ct), mqtt.Port, [mqtt.Root], ct)));
-            await using var app = PrinterApplication.Build(builder);
+            Action? beforeReceipt = changeConnection ? () => registry.SetConnection("home", "lan", "127.0.0.2", Serial) : null;
+            var commands = print ? ServeMqttAsync(mqtt, name, package, twoPlates, mismatchAt, beforeReceipt, token) : Task.CompletedTask;
+            await using var app = BuildSubmissionApp(registry, files, mqtt);
             using var output = new StringWriter();
+            using var error = new StringWriter();
             var previous = Console.Out;
+            var previousError = Console.Error;
             Console.SetOut(output);
+            Console.SetError(error);
             try
             {
                 string[] options = (print, twoPlates) switch
@@ -79,12 +83,51 @@ public sealed class X2DSubmissionTests
                 };
                 var cli = app.RunAsync(["job", "send", "--printerName", "home", "--file", path, .. options]);
                 await Task.WhenAll(transfer, commands, cli).WaitAsync(token);
-                Assert.Equal(mismatchAt == 0 ? 0 : 1, await cli);
+                Assert.Equal(mismatchAt == 0 && !changeConnection ? 0 : 1, await cli);
             }
-            finally { Console.SetOut(previous); }
+            finally
+            {
+                Console.SetOut(previous);
+                Console.SetError(previousError);
+            }
+            if (changeConnection)
+            {
+                VerifyChangedConnection(output.ToString(), error.ToString(), registry.Get("home"), mqtt);
+                return;
+            }
             VerifySubmission(output.ToString(), print, registry.Get("home").Association?.JobId, mismatchAt, files, mqtt);
         }
         finally { home.Delete(recursive: true); }
+    }
+
+    private static CliApplication BuildSubmissionApp(PrinterRegistry registry, TcpListener files, BrokerPrinter mqtt)
+    {
+        var builder = CliApplication.CreateBuilder();
+        builder.Services.AddSingleton(registry);
+        builder.Services.AddSingleton(new DriverCatalog(new HashSet<string>(StringComparer.Ordinal) { "bambu/lan" }));
+        builder.Services.AddKeyedScoped<IPrinterDriver>("bambu/lan", (sp, _) => new BambuLanDriver(sp.GetRequiredService<CurrentPrinter>()));
+        builder.Services.AddScoped(sp => new BambuStorage(sp.GetRequiredService<CurrentPrinter>(), ((IPEndPoint)files.LocalEndpoint).Port, [mqtt.Root]));
+        builder.Services.AddKeyedScoped<IPrinterStorageDriver>("bambu/lan", (sp, _) => sp.GetRequiredService<BambuStorage>());
+        builder.Services.AddKeyedScoped<IPrinterJobDriver>("bambu/lan", (sp, _) => new BambuJobs(sp.GetRequiredService<BambuStorage>(),
+            ct => BambuJobSession.OpenAsync(BambuLanDriver.Bind(sp.GetRequiredService<CurrentPrinter>(), ct), mqtt.Port, [mqtt.Root], ct)));
+        return PrinterApplication.Build(builder);
+    }
+
+    private static void VerifyChangedConnection(string output, string error, RegisteredPrinter updated, BrokerPrinter mqtt)
+    {
+        Assert.Equal(5, mqtt.RequestCount);
+        Assert.Equal("127.0.0.2", updated.Host);
+        Assert.Null(updated.Association);
+        using var receipt = JsonDocument.Parse(output);
+        Assert.True(receipt.RootElement.GetProperty("success").GetBoolean());
+        Assert.Equal("701", receipt.RootElement.GetProperty("deviceTaskId").GetString());
+        Assert.StartsWith("job-", receipt.RootElement.GetProperty("jobId").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("重试", error);
+        Assert.Contains("已受理", error);
+        Assert.Contains("关联", error);
+        Assert.Contains("核对原设备", error);
+        Assert.Contains("勿重发", error);
+        Assert.Equal("association", Assert.Single(receipt.RootElement.GetProperty("localErrors").EnumerateArray()).GetString());
     }
 
     private static void VerifySubmission(string output, bool print, string? trackedJob, int mismatchAt, TcpListener files, BrokerPrinter mqtt)
@@ -431,7 +474,8 @@ public sealed class X2DSubmissionTests
         writer.Write(content);
     }
 
-    private static async Task ServeMqttAsync(BrokerPrinter broker, string name, bool package, bool twoPlates, int mismatchAt, CancellationToken token)
+    private static async Task ServeMqttAsync(BrokerPrinter broker, string name, bool package, bool twoPlates, int mismatchAt,
+        Action? beforeReceipt, CancellationToken token)
     {
         string? title = null;
         int expected = mismatchAt == 0 ? 5 : mismatchAt;
@@ -454,6 +498,7 @@ public sealed class X2DSubmissionTests
             else Assert.Equal("/media/usb0/" + name, command.GetProperty("param").GetString());
             title = package ? command.GetProperty("subtask_name").GetString() : name;
             string? seq = command.GetProperty("sequence_id").GetString();
+            beforeReceipt?.Invoke();
             await broker.ReportAsync($$$"""{"print":{"command":"{{{action}}}","sequence_id":"{{{seq}}}","result":"SUCCESS","err_code":0}}""", token);
         }
         Assert.Equal(mismatchAt == 0, title is not null);

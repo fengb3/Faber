@@ -8,7 +8,14 @@ using SuperCli.Attributes;
 
 namespace Faber;
 
-internal sealed record SendReceipt(bool? Success, string JobId, string? DeviceTaskId);
+internal sealed record SendReceipt(bool? Success, string JobId, string? DeviceTaskId)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? StartOutcome { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? LocalErrors { get; init; }
+}
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(SendReceipt))]
@@ -37,8 +44,8 @@ internal partial class JobCommands(PrinterRegistry registry, PrinterSession sess
         string? storage = null, bool print = false, string? plate = null, string? filament = null,
         string? option = null, bool allowColorMismatch = false)
     {
-        string jobId = PrinterRegistry.NewJobId();
-        var attempt = new Submission(jobId);
+        var attempt = new Submission();
+        Exception? failure = null;
         try
         {
             var printer = registry.Get(printername);
@@ -57,29 +64,62 @@ internal partial class JobCommands(PrinterRegistry registry, PrinterSession sess
 
                 var settings = new PrintRequest(new(storage ?? printer.Defaults?.Storage ?? string.Empty, source, name), plateNumber,
                     JobArgumentFilter.Settings(filament), allowColorMismatch, JobArgumentFilter.Settings(option));
-                await session.RunAsync(printer, (bound, ct) => SubmitAsync(printer, bound, print, settings, attempt, ct), cancellationToken);
+                await session.RunAsync(printer, (bound, ct) => SubmitAsync(printer, bound, print, settings, attempt, ct),
+                    attempt.RecordCleanupFailure, cancellationToken);
             }
             finally { spool.Delete(recursive: true); }
-            return 0;
         }
         catch (Exception ex)
         {
-            string stage = attempt.Stored && print ? "文件已存储。" : string.Empty;
-            await Console.Error.WriteLineAsync(stage + (ex is OperationCanceledException ? "已取消等待。" : ex.Message));
-            return cancellationToken.IsCancellationRequested ? 130 : 1;
+            failure = ex;
+            // Disposing the temporary copy or submission lock can also fail after the session ends.
+            if (ex is not OperationCanceledException) attempt.RecordCleanupFailure();
         }
-        finally
+
+        bool failed = failure is not null || attempt.LocalErrors.Count > 0;
+        var receipt = new SendReceipt(attempt.Success, attempt.JobId, attempt.DeviceTaskId)
         {
-            Write(JsonSerializer.Serialize(new SendReceipt(attempt.Success, jobId, attempt.DeviceTaskId), JobJson.Default.SendReceipt));
-        }
+            StartOutcome = print && failed ? attempt.StartOutcome : null,
+            LocalErrors = attempt.LocalErrors.Count > 0 ? [.. attempt.LocalErrors] : null,
+        };
+        Write(JsonSerializer.Serialize(receipt, JobJson.Default.SendReceipt));
+        if (!failed) return 0;
+        await Console.Error.WriteLineAsync(attempt.DescribeFailure(print, failure));
+        return cancellationToken.IsCancellationRequested ? 130 : 1;
     }
 
-    private sealed class Submission(string jobId)
+    private sealed class Submission
     {
-        internal string JobId { get; } = jobId;
+        internal string JobId { get; } = PrinterRegistry.NewJobId();
         internal bool? Success { get; set; } = false;
         internal bool Stored { get; set; }
         internal string? DeviceTaskId { get; set; }
+        internal string StartOutcome { get; set; } = "notSent";
+        internal HashSet<string> LocalErrors { get; } = new(StringComparer.Ordinal);
+
+        internal void RecordCleanupFailure()
+        {
+            if (StartOutcome == "accepted") LocalErrors.Add("cleanup");
+        }
+
+        internal string DescribeFailure(bool print, Exception? failure)
+        {
+            string canceled = failure is OperationCanceledException ? "已取消等待。" : string.Empty;
+            string detail = canceled.Length > 0 ? canceled : failure?.Message ?? string.Empty;
+            if (!print) return detail;
+            const string verify = "请核对原设备的任务状态，勿重发开打请求。";
+            string stage = Stored ? "文件已存储。" : string.Empty;
+            return stage + (StartOutcome switch
+            {
+                "accepted" => "设备已受理开打请求。"
+                    + (LocalErrors.Contains("association") ? "本地任务关联保存失败，请检查打印机登记和写入权限。" : string.Empty)
+                    + (LocalErrors.Contains("cleanup") ? "本地资源清理失败。" : string.Empty)
+                    + canceled + verify,
+                "unknown" => "开打结果未知。" + canceled + verify,
+                "rejected" => "设备拒绝开打请求。" + detail,
+                _ => "开打请求未发送。" + detail,
+            });
+        }
     }
 
     private async Task<int> SubmitAsync(RegisteredPrinter printer, BoundPrinter bound, bool print, PrintRequest settings, Submission attempt, CancellationToken ct)
@@ -102,16 +142,37 @@ internal partial class JobCommands(PrinterRegistry registry, PrinterSession sess
         }
         attempt.Stored = true;
         await Console.Error.WriteLineAsync(bound.Current.SafeError((saved.Reused ? "已复用 " : "已存储并校验 ") + saved.Path));
-        if (jobs is not null)
+        if (jobs is null)
         {
-            var result = await jobs.StartAsync(request, saved, ct);
-            attempt.Success = Outcome(result);
-            if (attempt.Success != true) throw new InvalidOperationException(bound.Current.SafeError(result.Message));
-            attempt.DeviceTaskId = result.DeviceTaskId;
+            attempt.Success = true;
+            return 0;
+        }
+
+        // Once inside StartAsync, only a driver receipt can establish that nothing was sent.
+        ct.ThrowIfCancellationRequested();
+        attempt.StartOutcome = "unknown";
+        var result = await jobs.StartAsync(request, saved, ct);
+        attempt.Success = Outcome(result);
+        attempt.StartOutcome = attempt.Success.HasValue ? result.Outcome : "unknown";
+        if (attempt.Success != true) throw new InvalidOperationException(bound.Current.SafeError(result.Message));
+        SaveAssociation(printer, bound.Current, attempt, result);
+        return 0;
+    }
+
+    private void SaveAssociation(RegisteredPrinter printer, CurrentPrinter current, Submission attempt, JobResult result)
+    {
+        if (result.DeviceTaskId is { } id && current.ContainsCredential(id))
+            result = result with { DeviceTaskId = null };
+        attempt.DeviceTaskId = result.DeviceTaskId;
+        try
+        {
             registry.Accept(printer, attempt.JobId, result);
         }
-        attempt.Success = true;
-        return 0;
+        catch (Exception)
+        {
+            // Preserve acceptance and let the session report an independent teardown failure.
+            attempt.LocalErrors.Add("association");
+        }
     }
 
     internal static StorageTarget SelectTarget(PrinterStorage storage, string? selected, string name, bool print)

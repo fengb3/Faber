@@ -28,13 +28,16 @@ internal sealed class BoundPrinter(IServiceProvider provider, PrinterDriverRegis
 internal sealed class PrinterSession(Func<PluginServiceScope> createScope)
 {
     public Task<T> RunAsync<T>(RegisteredPrinter printer, Func<BoundPrinter, CancellationToken, Task<T>> operation,
-        CancellationToken token) => RunCoreAsync(printer, operation, savedOnly: false, token);
+        CancellationToken token) => RunCoreAsync(printer, operation, savedOnly: false, null, token);
+
+    internal Task<T> RunAsync<T>(RegisteredPrinter printer, Func<BoundPrinter, CancellationToken, Task<T>> operation,
+        Action onCleanupFailure, CancellationToken token) => RunCoreAsync(printer, operation, savedOnly: false, onCleanupFailure, token);
 
     internal Task<T> RunServiceAsync<T>(RegisteredPrinter printer, Func<BoundPrinter, CancellationToken, Task<T>> operation,
-        CancellationToken token) => RunCoreAsync(printer, operation, savedOnly: true, token);
+        CancellationToken token) => RunCoreAsync(printer, operation, savedOnly: true, null, token);
 
     private async Task<T> RunCoreAsync<T>(RegisteredPrinter printer, Func<BoundPrinter, CancellationToken, Task<T>> operation,
-        bool savedOnly, CancellationToken token)
+        bool savedOnly, Action? onCleanupFailure, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var scope = createScope();
@@ -56,6 +59,7 @@ internal sealed class PrinterSession(Func<PluginServiceScope> createScope)
             {
                 // Teardown diagnostics may contain private driver state.
                 cleanupFailed = true;
+                onCleanupFailure?.Invoke();
             }
         }
 
