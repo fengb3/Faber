@@ -111,6 +111,32 @@ class PlannerTests(unittest.TestCase):
                 self.reason(2, "start_unverified")
                 self.reason(3, "waiting:#2")
 
+    def test_repair_ancestry_proof_must_match_the_worker_and_last_delivery(self):
+        self.setup_graph([2, 3])
+        self.nodes[3]["blocked_by"] = [2]
+        self.nodes[1]["author"] = self.records["owner"] = board.OWNER_ID
+        self.snapshot["repo"] = self.records["repo"] = board.FABER
+        self.snapshot["authorization"] = self.records["authorization"] = dict(source=101)
+        self.tasks[3]["dependency_mode"] = "order"
+        self.claim(2)
+        task = self.tasks[2]
+        original, head = "c" * 40, "d" * 40
+        task.update(status="succeeded", base=MAIN, branch="work", head=head, integrated=TIP,
+                    key=task["key"].rsplit("/", 1)[0] + "/2", repairs=1, attempt=2,
+                    tests=self.passed(head), acceptance="not_required")
+        self.git["heads"]["work"] = head
+        self.git["integrated"] = [[MAIN, head, TIP, TIP]]
+        self.git["starts"] = {"work": [original, head]}
+        self.reason(2, "start_unverified")
+        task["repair_from"] = original
+        for proofs in ({}, {"other": [original, head]}, {"work": [MAIN, head]}, {"work": [original, TIP]}):
+            with patch.dict(self.git, starts=proofs):
+                self.reason(2, "start_unverified")
+                self.reason(3, "waiting:#2")
+        with patch.dict(task, repair_from=head), patch.dict(self.git, starts={"work": [head, head]}):
+            self.reason(2, "start_unverified")
+        self.assertEqual(self.preview()["ready"], [3])
+
     def test_diamond_replans_immediately_and_parent_waits_for_acceptance(self):
         self.assertEqual(self.preview()["ready"], [2, 3])
         self.claim(3)

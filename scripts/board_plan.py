@@ -150,8 +150,8 @@ def git_evidence(records, main):
                 continue
             # Different leaves may share an integration tuple. Keep this proof branch-specific.
             facts.setdefault("advances", {})[worker] = [observed, head]
-        if task.get("dependency_mode") == "code" or "start" in task:
-            start = task.get("start")
+        if task.get("dependency_mode") == "code" or "start" in task or task.get("repairs"):
+            start = work_base(task)
             if not strict_ancestor(start, head):
                 continue
             facts.setdefault("starts", {})[worker] = [start, head]
@@ -323,17 +323,27 @@ def tested(test, commit):
             and isinstance(test.get("run"), str) and bool(test["run"].strip()))
 
 
+def work_base(task):
+    """A resumed worker must extend its last delivery, even without a code dependency."""
+    if task.get("repairs") and task.get("dependency_mode") != "code":
+        return task.get("repair_from")
+    return task.get("start")
+
+
 def valid_start(task):
     if not sha(task.get("base")):
         return False
     mode = task.get("dependency_mode")
+    if "repair_from" in task and (not task.get("repairs") or mode == "code" or not sha(task["repair_from"])):
+        return False
     if mode == "code":
         return sha(task.get("start"))
     if mode not in (None, "order"):
         return False
-    # bind resumes the existing worker and only copies a start for code dependencies.
+    # Old failed repairs may lack a source head. They cannot count as a delivery.
     if task.get("repairs"):
-        return positive(task["repairs"]) and "start" not in task
+        return (positive(task["repairs"]) and "start" not in task
+                and (task.get("status") != "succeeded" or "repair_from" in task))
     return task.get("start") == task["base"]
 
 
@@ -349,10 +359,8 @@ def evidence(task, records, snapshot):
     if not tested(task.get("tests"), head):
         return "worker_tests"
     if records.get("repo", "").casefold() == FABER.casefold():
-        if not valid_start(task):
-            return "start_unverified"
-        if "start" in task and (task["start"] == head
-                                or facts.get("starts", {}).get(worker) != [task["start"], head]):
+        start = work_base(task)
+        if not valid_start(task) or start == head or facts.get("starts", {}).get(worker) != [start, head]:
             return "start_unverified"
     if "observed_head" in task and facts.get("advances", {}).get(worker) != [task["observed_head"], head]:
         return "integration_unverified"

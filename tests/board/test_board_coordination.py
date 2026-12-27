@@ -149,7 +149,7 @@ class CoordinationTests(unittest.TestCase):
         self.git("commit", "-m", branch)
         return self.git("rev-parse", "HEAD")
 
-    def test_real_git_conflict_failed_tests_reentry_and_moved_refs(self):
+    def init_git(self):
         self.git("init", "-b", "main")
         self.git("config", "user.name", "Test")
         self.git("config", "user.email", "test@example.invalid")
@@ -159,6 +159,10 @@ class CoordinationTests(unittest.TestCase):
         base = self.snapshot["main"] = self.git("rev-parse", "HEAD")
         raw_git = board.git
         self.enterContext(patch.object(board, "git", lambda *args: raw_git("-C", str(self.directory), *args)))
+        return base
+
+    def test_real_git_conflict_failed_tests_reentry_and_moved_refs(self):
+        base = self.init_git()
         self.start()
         for n in (61, 62):
             self.dispatch(n)
@@ -634,6 +638,7 @@ class CoordinationTests(unittest.TestCase):
         settle = (*settle[:-1], "--completion", str(done), "--outcome")
         run(*settle, "exited", code=2)
         head, tip = "b" * 40, "c" * 40
+        self.synthetic_start("63", old["head"], head)
         task.update(status="succeeded", branch="63", head=head, tests=passed(head),
                     integrated=tip, acceptance="not_required")
         active["tests"] = passed(tip)
@@ -642,13 +647,16 @@ class CoordinationTests(unittest.TestCase):
                 ledger.write_text(json.dumps(active))
                 run(*settle, "exited", code=2)
         ledger.write_text(json.dumps(active))
-        self.assertEqual(run(*settle, "exited")["next"], "settled")
-        self.assertFalse(leaf.exists())
-        self.assertEqual(len(list(self.directory.glob("*-audit-*.json"))), 4)
         self.snapshot["git"]["heads"].update({"stage": tip, "63": head})
         for row in self.snapshot["git"]["integrated"]:
             row[3] = tip
         self.snapshot["git"]["integrated"].append([self.snapshot["main"], head, tip, tip])
+        # The worker delivered a new commit and the tested integration still contains the old tip.
+        with patch.object(board, "git_evidence", return_value=self.snapshot["git"]), patch.object(
+                board, "git", side_effect=[subprocess.CompletedProcess([], c) for c in (1, 0)]):
+            self.assertEqual(run(*settle, "exited")["next"], "settled")
+        self.assertFalse(leaf.exists())
+        self.assertEqual(len(list(self.directory.glob("*-audit-*.json"))), 4)
         self.pr["head"]["sha"] = self.live["headRefOid"] = self.live["commits"]["nodes"][0]["commit"]["oid"] = tip
         self.assertEqual(run("pr")["next"], "recheck")
         active["review"] = review
@@ -675,6 +683,7 @@ class CoordinationTests(unittest.TestCase):
         self.assertEqual(run(*again)["next"], "bound")
         last = board.load(ledger)
         self.assertEqual(board.plan(self.snapshot, last)["active"], [63])
+        self.assertEqual(last["tasks"]["63"]["repair_from"], head)
         last["tasks"]["63"].update(status="failed", failures=1)
         ledger.write_text(json.dumps(last))
         done.write_text(json.dumps(completion(board.load(link), 11, "failed", "exit-3", session)))
@@ -829,6 +838,114 @@ class CoordinationTests(unittest.TestCase):
                     self.repair_step("settle", **args)
                 self.assertEqual(before, self.saved_json())
 
+    def bind_ordinary_repair(self):
+        # A real Git graph, with an order-only successor still waiting for acceptance.
+        self.nodes[60]["children"] = [61, 63]
+        self.nodes[63]["blocked_by"] = [61]
+        self.snapshot["issues"].remove(self.nodes[62])
+        del self.tasks["62"]
+        base = self.init_git()
+        self.start()
+        self.dispatch(61)
+        head = self.commit("work", base, "original")
+        self.git("switch", "main")
+        tip = self.git("commit-tree", "work^{tree}", "-p", head, "-m", "prior integration")
+        self.git("branch", "stage", tip)
+        self.records["tests"] = passed(tip)
+        self.finish(61, status="succeeded", branch="work", worktree="wt", head=head, tests=passed(head),
+                    integrated=tip, acceptance="pending")
+        self.snapshot["git"] = board.git_evidence(self.records, base)
+        self.assertEqual(self.step("pr"), "reserved")
+        pr = dict(number=90, body="Refs #60", state="open", base=dict(ref="main", sha=base),
+                  head=dict(ref="stage", sha=tip, repo=dict(full_name=coordinator.REPO)))
+        self.github.side_effect = lambda *args: [pr] if len(args) == 2 else pr
+        old = self.tasks["61"]
+        key = coordinator.coordinate(self.snapshot, self.records, self.directory, "repair", 61,
+                                     key=old["key"], evidence="finding")["key"]
+        link = dict(run_id="run_1", task_id="task_c", id="ctx_c", follow_up_of_dispatch_id=old["dispatch"])
+        origin = dict(link, task_id=old["task"], id=old["dispatch"], follow_up_of_dispatch_id=None)
+        proof = dict(target=old["dispatch"], key=key, reason="finding", reserved=4, sent=5,
+                     creator="owner-chat", pr=90, head=head, integrated=tip, tip=tip, task="task_c",
+                     dispatch="ctx_c", run="run_1", worker="author", evidence="send-c")
+        response = dict(taskId="task_c", dispatchId="ctx_c", followUpOf=old["dispatch"])
+        bound = coordinator.coordinate(self.snapshot, self.records, self.directory, "bind", 61,
+                                       key=key, response=response, link=link, proof=proof,
+                                       origin=completion(origin, 1, "succeeded", "worker_done"))
+        self.assertEqual(bound["next"], "bound")
+        return head, tip, dict(key=key, outcome="exited", evidence="done-c",
+                               completion=completion(link, 6, "succeeded", "done-c"))
+
+    def test_ordinary_repair_ancestry_required_before_settlement_and_dispatch(self):
+        original, prior, args = self.bind_ordinary_repair()
+        base = self.snapshot["main"]
+        tree = self.git("rev-parse", "work^{tree}")
+        orphan = self.git("commit-tree", tree, "-m", "other root")
+        sibling = self.git("commit-tree", tree, "-p", base, "-m", "sibling")
+        child = self.git("commit-tree", tree, "-p", original, "-m", "repair")
+
+        def deliver(head):
+            # A merge containing both histories must not substitute for a worker fast-forward.
+            tip = self.git("commit-tree", tree, "-p", prior, "-p", head, "-m", "merge")
+            self.git("branch", "-f", "work", head)
+            self.git("branch", "-f", "stage", tip)
+            self.tasks["61"].update(status="succeeded", head=head, tests=passed(head), integrated=tip,
+                                    acceptance="not_required")
+            self.records["tests"] = passed(tip)
+            self.snapshot["git"] = board.git_evidence(self.records, base)
+            return board.plan(self.snapshot, self.records)
+
+        def settle():
+            return coordinator.coordinate(None, self.records, self.directory, "settle", 61, **args)["next"]
+
+        before = self.saved_json()
+        for head in (orphan, sibling, original):
+            plan = deliver(head)
+            with self.subTest(preview=head):
+                self.assertNotIn(61, plan["done"])
+                self.assertNotIn(63, plan["ready"])
+            for _ in range(2):
+                with self.assertRaises(ValueError):
+                    settle()
+                with self.assertRaises(ValueError):
+                    self.step("dispatch", 63)
+                self.assertEqual(before, self.saved_json())
+        # Neither the ledger nor the bound copy can replace the audited delivery with main.
+        deliver(sibling)
+        leaf = self.directory / "faber-60-leaf-61.json"
+        bound = board.load(leaf)
+        bound["active"]["repair_from"] = base
+        leaf.write_text(json.dumps(bound))
+        with patch.dict(self.tasks["61"], repair_from=base), self.assertRaises(ValueError):
+            settle()
+        leaf.write_bytes(before[leaf.name])
+        self.assertIn(63, deliver(child)["ready"])
+        with patch.dict(self.records, tests=passed(prior)), self.assertRaises(ValueError):
+            settle()
+        self.git("branch", "-f", "work", sibling)
+        with self.assertRaises(ValueError):
+            settle()
+        self.assertEqual(before, self.saved_json())
+        self.git("branch", "-f", "work", child)
+        self.assertEqual(settle(), "settled")
+        self.assertEqual(self.step("dispatch", 63), "reserved")
+        self.assertEqual(self.step("dispatch", 63), "reconcile")
+
+    def test_ordinary_repair_ancestry_cannot_reuse_an_integrated_commit(self):
+        original, prior, args = self.bind_ordinary_repair()
+        tree = self.git("rev-parse", "work^{tree}")
+        child = self.git("commit-tree", tree, "-p", original, "-m", "new work")
+        tip = self.git("commit-tree", tree, "-p", prior, "-p", child, "-m", "new integration")
+        before = self.saved_json()
+        # Each pair passes a naive strict ancestor check from the original work commit.
+        for head, stage in ((prior, tip), (child, child)):
+            self.git("branch", "-f", "work", head)
+            self.git("branch", "-f", "stage", stage)
+            self.records["tests"] = passed(stage)
+            self.tasks["61"].update(status="succeeded", head=head, tests=passed(head), integrated=stage)
+            with self.subTest(head=head), self.assertRaises(ValueError):
+                coordinator.coordinate(None, self.records, self.directory, "settle", 61, **args)
+            self.assertEqual(before, self.saved_json())
+
     def test_publication_repair_legacy_reservation_keeps_real_parent(self):
         self.publication()
         self.reserve_fix()
@@ -933,6 +1050,7 @@ class CoordinationTests(unittest.TestCase):
                          link=dict(self.link, task_id="task_last", id="ctx_last",
                                    follow_up_of_dispatch_id="ctx_fix"))["next"], "bound")
         records = board.load(self.ledger)
+        self.assertEqual(records["tasks"]["63"]["repair_from"], self.old["head"])
         records["tasks"]["63"].update(status="failed", failures=2)
         self.ledger.write_text(json.dumps(records))
         self.repair_step("settle", key=second["key"], evidence="exit-last", outcome="exited",

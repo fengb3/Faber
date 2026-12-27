@@ -235,18 +235,21 @@ def check_observations(history):
 
 
 def verify_final_head(receipt, task, records):
-    advance = receipt["advance"]
-    require(task.get("observed_head") == advance["head"] and task["branch"] == advance["branch"]
-            and task["worktree"] == advance["worktree"]
-            and records["integration_branch"] == receipt["integration_branch"]
-            and task["base"] == receipt["base"], "晚绑定的工作树、分支、基线或快进记录不符")
+    advance = receipt.get("advance")
+    if advance:
+        require(task.get("observed_head") == advance["head"] and task["branch"] == advance["branch"]
+                and task["worktree"] == advance["worktree"]
+                and records["integration_branch"] == receipt["integration_branch"]
+                and task["base"] == receipt["base"] and task.get("head") != receipt["verified_source"]["head"],
+                "晚绑定的工作树、分支、基线或快进记录不符")
     facts = board.git_evidence(records, receipt["base"])
     snapshot = dict(main=receipt["base"], git=facts)
     require(board.evidence(task, records, snapshot) in (None, "acceptance_pending"),
-            "最终提交未包含已核验快进，或测试、集成记录与当前引用不符")
+            "返修提交未延续原交付，或测试、集成记录与当前引用不符")
     tip = facts["heads"][records["integration_branch"]]
     prior = receipt["previous_tests"]["sha"]
-    require(board.sha(prior) and tip != prior and task["head"] != receipt["verified_source"]["head"]
+    require(board.sha(prior) and tip != prior
+            and board.git("merge-base", "--is-ancestor", task["head"], prior).returncode == 1
             and board.git("merge-base", "--is-ancestor", prior, tip).returncode == 0,
             "返修不得复用旧交付或丢失原集成历史")
 
