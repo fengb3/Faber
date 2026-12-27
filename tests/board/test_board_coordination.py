@@ -999,6 +999,191 @@ class CoordinationTests(unittest.TestCase):
         return dict(key=second["key"], response=dict(taskId="task_d", dispatchId="ctx_d", followUpOf="ctx_fix"),
                     link=link, proof=proof)
 
+    def saved_json(self):
+        return {p.name: p.read_bytes() for p in self.directory.glob("*.json")}
+
+    def failed_binding(self, args):
+        self.assertEqual(self.repair_step("bind", **args)["next"], "bound")
+        records = board.load(self.ledger)
+        task = records["tasks"]["63"]
+        task.update(status="failed", failures=task["failures"] + 1)
+        self.ledger.write_text(json.dumps(records))
+        done = completion(args["link"], 14, "failed", "done-final")
+        return dict(key=args["key"], evidence=done["evidence"], outcome="exited", completion=done)
+
+    def test_final_repair_send_cannot_recycle_prior_observations(self):
+        args = self.last_fix()
+        before = self.saved_json()
+        for ref in ("send-c", "trace-ctx_fix", "create-only", "trace-ctx_pr", "done-b", "exit-ctx_pr"):
+            with self.subTest(ref=ref), self.assertRaises(ValueError):
+                self.repair_step("bind", **dict(args, proof=dict(args["proof"], evidence=ref)))
+            self.assertEqual(before, self.saved_json())
+
+    def test_final_repair_unbound_failure_cannot_reuse_old_trace(self):
+        args = self.last_fix()
+        trace = dict(self.failure["git"], link=args["link"])
+        done = completion(args["link"], 14, "failed", "done-final")
+        failure = dict(completion=done, origin=self.failure["completion"], git=trace)
+        before = self.saved_json()
+        fresh = dict(failure, git=dict(trace, evidence="trace-d"))
+        with self.assertRaises(ValueError):
+            self.repair_step("fail-repair", **dict(args, proof=dict(args["proof"], evidence="send-c")), failure=fresh)
+        self.assertEqual(before, self.saved_json())
+        for ref in ("trace-ctx_fix", "send-c", "exit-ctx_63_0", "trace-ctx_pr"):
+            with self.subTest(ref=ref), self.assertRaises(ValueError):
+                self.repair_step("fail-repair", **args, failure=dict(failure, git=dict(trace, evidence=ref)))
+            self.assertEqual(before, self.saved_json())
+        self.assertEqual(self.repair_step("fail-repair", **args, failure=fresh)["next"], "failed")
+
+    def test_final_repair_bound_exit_cannot_reuse_prior_exit_or_send(self):
+        args = self.failed_binding(self.last_fix())
+        before = self.saved_json()
+        done = args["completion"]
+        for ref in ("exit-ctx_fix", "send-c", "trace-ctx_fix", "done-b", "create-only", "worker_done"):
+            with self.subTest(ref=ref), self.assertRaises(ValueError):
+                forged = dict(done, exit=dict(done["exit"], evidence=ref))
+                self.repair_step("settle", **dict(args, completion=forged))
+            self.assertEqual(before, self.saved_json())
+        self.assertEqual(self.repair_step("settle", **args)["next"], "settled")
+
+    def test_final_repair_mixed_upgrade_requires_completion(self):
+        self.publication()
+        self.reserve_fix()
+        self.legacy_leaf()
+        args = self.failed_binding(dict(key=self.key, response=self.send, link=self.link,
+                                        proof=self.proof, lineage=self.lineage))
+        before = self.saved_json()
+        done = args["completion"]
+        for invalid in (None, dict(done, outcome="outcome_unknown"), dict(done, worker="other"),
+                        dict(done, exit=dict(done["exit"], state="released"))):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.repair_step("settle", **dict(args, completion=invalid))
+            self.assertEqual(before, self.saved_json())
+        self.assertEqual(self.repair_step("settle", **args)["next"], "settled")
+
+    def test_final_repair_archive_interruption_never_writes_twice(self):
+        args = self.failed_binding(self.last_fix())
+        with patch.object(Path, "unlink", side_effect=OSError), self.assertRaises(OSError):
+            self.repair_step("settle", **args)
+        before = self.saved_json()
+        self.assertTrue(self.leaf.exists())
+        self.assertEqual(self.repair_step("settle", **args)["next"], "reconcile")
+        self.assertEqual(before, self.saved_json())
+        archive = next(p for p in self.directory.glob("*-audit-*.json") if board.load(p)["key"] == args["key"])
+        archive.rename(self.directory / ("faber-60-audit-" + "1" * 32 + ".json"))
+        before = self.saved_json()
+        self.assertEqual(self.repair_step("settle", **args)["next"], "reconcile")
+        self.assertEqual(before, self.saved_json())
+
+    def test_final_repair_concurrent_settlement_is_unique(self):
+        args = self.failed_binding(self.last_fix())
+
+        def settle(_):
+            return self.repair_step("settle", **args)["next"]
+
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            self.assertCountEqual(executor.map(settle, range(4)), ["settled"] + ["reconcile"] * 3)
+        self.assertFalse(self.leaf.exists())
+        audits = [board.load(p) for p in self.directory.glob("*-audit-*.json")]
+        self.assertEqual(sum(a["key"] == args["key"] for a in audits), 1)
+        self.assertEqual(board.load(self.ledger)["tasks"]["63"]["failures"], 2)
+
+    def test_final_repair_cannot_lose_earlier_trace_after_bind(self):
+        args = self.failed_binding(self.last_fix())
+        prior = next(p for p in self.directory.glob("*-audit-*.json") if board.load(p).get("failure"))
+        old = board.load(prior)
+        for invalid in (dict(old, failure=None), dict(old, evidence="other-result"),
+                        dict(old, lineage=dict(old["lineage"], publication=dict(self.lineage["publication"], worker="x"))),
+                        dict(old, proof=dict(old["proof"], evidence="done-final"))):
+            prior.write_text(json.dumps(invalid))
+            before = self.saved_json()
+            with self.assertRaises(ValueError):
+                self.repair_step("settle", **args)
+            self.assertEqual(before, self.saved_json())
+
+    def test_final_repair_upgrade_direct_preserves_requirement_across_reload(self):
+        self.publication()
+        self.reserve_fix()
+        self.legacy_leaf()
+        self.link["follow_up_of_dispatch_id"] = self.send["followUpOf"] = self.old["dispatch"]
+        args = self.failed_binding(dict(key=self.key, response=self.send, link=self.link,
+                                        proof=self.proof, origin=self.lineage["origin"]))
+        bound = board.load(self.leaf)
+        self.assertIs(bound["requires_completion"], True)
+        for marker in (True, None):
+            if marker is None:
+                bound.pop("requires_completion")
+            self.leaf.write_text(json.dumps(bound))
+            before = self.saved_json()
+            with self.assertRaises(ValueError):
+                self.repair_step("settle", **dict(args, completion=None))
+            self.assertEqual(before, self.saved_json())
+        self.assertEqual(self.repair_step("settle", **args)["next"], "settled")
+
+    def test_final_repair_direct_requires_open_pr_before_reservation(self):
+        self.publication()
+        records = board.load(self.ledger)
+        records.pop("review")
+        self.ledger.write_text(json.dumps(records))
+        self.github.side_effect = None
+        self.github.return_value = []
+        before = self.saved_json()
+        with self.assertRaises(ValueError):
+            self.reserve_fix()
+        self.assertEqual(before, self.saved_json())
+
+    def test_final_repair_late_success_direct(self):
+        self.late_success(False)
+
+    def test_final_repair_late_success_with_publication(self):
+        self.late_success(True)
+
+    def late_success(self, publication):
+        self.single_leaf_repair(publication=publication, late=True)
+        leaf = board.load(self.directory / "faber-60-leaf-60.json")
+        task = self.tasks["60"]
+        original, observed = leaf["previous"]["head"], leaf["advance"]["head"]
+        done = completion(leaf["link"], 10, "succeeded", "done-c")
+        args = dict(key=leaf["key"], evidence="done-c", outcome="exited", completion=done)
+
+        def settle():
+            return coordinator.coordinate(None, self.records, self.directory, "settle", 60, **args)
+
+        def deliver(head):
+            self.git("branch", "-f", "work", head)
+            self.git("branch", "-f", "stage", head)
+            self.records["tests"] = passed(head)
+            task.update(status="succeeded", head=head, tests=passed(head), integrated=head, acceptance="not_required")
+
+        sibling = self.commit("sibling", original, "not the observed repair")
+        final = self.commit("final", observed, "completed repair")
+        before = self.saved_json()
+        for rejected in (original, sibling):
+            deliver(rejected)
+            with self.assertRaises(ValueError):
+                settle()
+            self.assertEqual(before, self.saved_json())
+            self.snapshot["git"] = board.git_evidence(self.records, self.snapshot["main"])
+            self.assertNotIn(60, board.plan(self.snapshot, self.records)["done"])
+        deliver(final if publication else observed)
+        path = self.directory / "faber-60-leaf-60.json"
+        saved = path.read_bytes()
+        path.write_text(json.dumps(dict(leaf, advance=None)))
+        missing = self.saved_json()
+        with self.assertRaises(ValueError):
+            settle()
+        self.assertEqual(missing, self.saved_json())
+        path.write_bytes(saved)
+        for change in (dict(tests=passed(original)), dict(integrated=original), dict(head=sibling)):
+            with patch.dict(task, change), self.assertRaises(ValueError):
+                settle()
+            self.assertEqual(before, self.saved_json())
+        with patch.dict(self.records, tests=passed(original)), self.assertRaises(ValueError):
+            settle()
+        self.assertEqual(settle()["next"], "settled")
+        self.snapshot["git"] = board.git_evidence(self.records, self.snapshot["main"])
+        self.assertIn(60, board.plan(self.snapshot, self.records)["done"])
+
     def test_recheck_repair_archived_worker_and_order_before_binding(self):
         args = self.last_fix()
         before = self.leaf.read_bytes()

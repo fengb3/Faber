@@ -154,7 +154,7 @@ def publication_refs(lineage):
             lineage["instruction"]["evidence"], lineage["git"]["evidence"]}
 
 
-def publication(lineage, records, audit, pr, reservation):
+def publication(lineage, records, audit, number, current_tip, reservation):
     old, origin, step = audit["record"], lineage["origin"], lineage["publication"]
     require(set(lineage) == {"delivery", "origin", "publication", "instruction", "send", "git"}
             and old["status"] == "succeeded" and old.get("repairs", 0) == 0, "只支持原开发后唯一的提交 PR 步骤")
@@ -162,10 +162,10 @@ def publication(lineage, records, audit, pr, reservation):
     end = completed(origin, records, "succeeded")
     require(origin["evidence"] == audit["evidence"], "开发退出证据与原审计不符")
     branch, tip = records["integration_branch"], reservation["head"]
-    check_tip(old, tip, pr["head"]["sha"])
+    check_tip(old, tip, current_tip)
     delivery = dict(root=records["root"], issue=audit["issue"], key=old["key"], branch=old["branch"],
                     worktree=old["worktree"], head=old["head"], integrated=old["integrated"],
-                    integration_branch=branch, tip=tip, pr=pr["number"])
+                    integration_branch=branch, tip=tip, pr=number)
     instruction = lineage["instruction"]
     require(set(instruction) == {"kind", "target", "delivery", "sent", "evidence"}
             and reservation["branch"] == branch and instruction["kind"] == "create_pr"
@@ -178,6 +178,77 @@ def publication(lineage, records, audit, pr, reservation):
     unchanged(lineage["git"], step["link"], old, tip)
     require(len(publication_refs(lineage)) == 6, "中间步骤证据重复")
     return step["link"]
+
+
+def enhanced(receipt):
+    # A legacy reservation can acquire stronger evidence at bind time.
+    return ("protocol" in receipt or receipt.get("requires_completion") is True
+            or any(receipt.get(k) is not None for k in ("lineage", "proof", "advance", "origin")))
+
+
+def check_observations(history):
+    """Each observation belongs to one dispatch and purpose. Repeating an origin is a reference."""
+    owners, refs = {}, {}
+
+    def add(dispatch, purpose, ref):
+        slot = (dispatch, purpose)
+        require(reference(dispatch) and reference(ref) and ref.strip() == ref
+                and owners.setdefault(ref, slot) == slot and refs.setdefault(slot, ref) == ref,
+                "派工证据缺失、重复使用或与原用途冲突")
+
+    def terminal(step, dispatch):
+        require(step["link"]["id"] == dispatch, "完结证据派工错误")
+        add(dispatch, "result", step["evidence"])
+        add(dispatch, "exit", step["exit"]["evidence"])
+
+    for entry in history:
+        dispatch = entry.get("dispatch") or entry["record"]["dispatch"]
+        if "evidence" in entry:
+            add(dispatch, "result", entry["evidence"])
+        for purpose in ("proof", "advance"):
+            if entry.get(purpose):
+                add(dispatch, purpose, entry[purpose]["evidence"])
+        for record in (entry.get("active", {}), entry.get("record", {})):
+            if "observed_head" in record:
+                require(entry.get("advance") and record["observed_head"] == entry["advance"]["head"],
+                        "缺少对应的快进观测原件")
+        if entry.get("advance"):
+            advance = entry["advance"]
+            require(advance["link"] == entry["link"] and advance["key"] == entry["key"]
+                    and advance["worker"] == entry["proof"]["worker"], "快进观测与派工不符")
+        if entry.get("completion"):
+            terminal(entry["completion"], dispatch)
+        failure = entry.get("failure") or {}
+        if failure:
+            terminal(failure["completion"], dispatch)
+            add(dispatch, "trace", failure["git"]["evidence"])
+        lineage = entry.get("lineage") or {}
+        for source in (lineage, failure, entry):
+            if source.get("origin"):
+                terminal(source["origin"], entry["previous"]["dispatch"])
+        if lineage:
+            publication = lineage["publication"]
+            parent = publication["link"]["id"]
+            terminal(publication, parent)
+            add(parent, "instruction", lineage["instruction"]["evidence"])
+            add(parent, "trace", lineage["git"]["evidence"])
+
+
+def verify_final_head(receipt, task, records):
+    advance = receipt["advance"]
+    require(task.get("observed_head") == advance["head"] and task["branch"] == advance["branch"]
+            and task["worktree"] == advance["worktree"]
+            and records["integration_branch"] == receipt["integration_branch"]
+            and task["base"] == receipt["base"], "晚绑定的工作树、分支、基线或快进记录不符")
+    facts = board.git_evidence(records, receipt["base"])
+    snapshot = dict(main=receipt["base"], git=facts)
+    require(board.evidence(task, records, snapshot) in (None, "acceptance_pending"),
+            "最终提交未包含已核验快进，或测试、集成记录与当前引用不符")
+    tip = facts["heads"][records["integration_branch"]]
+    prior = receipt["previous_tests"]["sha"]
+    require(board.sha(prior) and tip != prior and task["head"] != receipt["verified_source"]["head"]
+            and board.git("merge-base", "--is-ancestor", prior, tip).returncode == 0,
+            "返修不得复用旧交付或丢失原集成历史")
 
 
 def check_send(receipt, records, audit, delivery, failure):
@@ -194,8 +265,8 @@ def check_send(receipt, records, audit, delivery, failure):
     if failure is not None and not lineage:
         require(failure.get("origin") and (origin is None or origin == failure["origin"]), "缺少或冲突的直接前序")
         origin = failure["origin"]
-    if not lineage and proof is None and failure is None and not (
-            {"protocol", "verified_source", "integration_branch"} & receipt.keys()):
+    if not enhanced(receipt) and failure is None and not (
+            {"verified_source", "integration_branch"} & receipt.keys()):
         require(not archived and not audit.get("proof") and origin is None and not receipt.get("advance"),
                 "已有加强审计，禁止按旧版简化绑定")
         return

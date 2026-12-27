@@ -333,6 +333,19 @@ class LiveReadTests(unittest.TestCase):
         read.assert_called_once_with("stage")
         self.assertEqual(facts, dict(heads={"stage": TIP}, integrated=[]))
 
+    def test_final_repair_requires_observed_ancestor_before_counting_integration(self):
+        worker, observed = "c" * 40, "e" * 40
+        task = dict(status="succeeded", head=worker, branch="work", integrated=TIP, observed_head=observed)
+        records = dict(integration_branch="stage", tasks={"2": task})
+        for code in (1, 128, 0):
+            codes = [code, 1, 0, 0, 0]
+            with patch.object(board, "branch_head", side_effect=[TIP, worker]), patch.object(
+                    board, "git", side_effect=[subprocess.CompletedProcess([], c) for c in codes]) as git:
+                facts = board.git_evidence(records, MAIN)
+            self.assertEqual(git.call_args_list[0].args, ("merge-base", "--is-ancestor", observed, worker))
+            self.assertEqual(facts["integrated"], [[MAIN, worker, TIP, TIP]] if code == 0 else [])
+            self.assertEqual(facts.get("advances", {}), {"work": [observed, worker]} if code == 0 else {})
+
     def test_repair_preserves_live_head_and_checks_only_audited_commit(self):
         worker, live = "c" * 40, "e" * 40
         task = dict(status="succeeded", head=worker, branch="work", integrated=TIP)

@@ -139,6 +139,12 @@ def git_evidence(records, main):
         commit = task.get("integrated")
         if not all(map(sha, (tip, head, commit))):
             continue
+        if "observed_head" in task:
+            observed = task["observed_head"]
+            if not sha(observed) or git("merge-base", "--is-ancestor", observed, head).returncode != 0:
+                continue
+            # Different leaves may share an integration tuple. Keep this proof branch-specific.
+            facts.setdefault("advances", {})[worker] = [observed, head]
         if task.get("dependency_mode") == "code":
             start = task.get("start")
             if (not sha(start) or start == head
@@ -323,6 +329,8 @@ def evidence(task, records, snapshot):
         return "missing_or_stale_commit"
     if not tested(task.get("tests"), head):
         return "worker_tests"
+    if "observed_head" in task and facts.get("advances", {}).get(worker) != [task["observed_head"], head]:
+        return "integration_unverified"
     if [snapshot["main"], head, commit, tip] not in facts["integrated"]:
         return "integration_unverified"
     if not tested(records.get("tests"), tip):

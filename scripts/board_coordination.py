@@ -63,6 +63,13 @@ def receive(directory, session, message):
 def settle(directory, records, issue, key, outcome, evidence, completion=None):
     root = records["root"]
     path = directory / f"faber-{root}-leaf-{issue}.json"
+    if outcome == "exited":
+        # A crash after publication may leave both files. Never write a second
+        # archive or unlink the surviving reservation on a replay, even for old UUID receipts.
+        for archived in directory.glob(f"faber-{root}-audit-*.json"):
+            prior = board.load(archived)
+            if prior["outcome"] == "exited" and prior["key"] == key and prior["issue"] == issue:
+                return {"next": "reconcile", "receipt": archived.name}
     receipt = board.load(path)
     task = records["tasks"][str(issue)]
     if "previous" in receipt:
@@ -70,15 +77,17 @@ def settle(directory, records, issue, key, outcome, evidence, completion=None):
                       and receipt["dispatch"] == task.get("dispatch")
                       and receipt["attempt"] == task.get("attempt") and receipt["repairs"] == task.get("repairs"),
                       "返修尚未绑定或新派工不符，保留预留并核对")
-        if "protocol" in receipt or completion is not None:
+        if repair.enhanced(receipt):
             board.require(completion and completion["evidence"] == evidence, "缺少绑定派工完结记录")
-            repair.completed(completion, records, task["status"])
-            repair.check_execution(receipt, completion)
             board.require(all(task.get(k) == v for k, v in receipt["active"].items()
                               if k not in ("status", "failures")), "已绑定任务的身份、范围或起点改变")
             if task["status"] == "failed":
                 board.require(task["failures"] == receipt["active"]["failures"] + 1, "返修失败次数不符")
             receipt["completion"] = completion
+        else:
+            board.require(completion is None, "旧简化绑定缺少可对应的原发送证明")
+        if receipt.get("advance") and task["status"] == "succeeded":
+            repair.verify_final_head(receipt, task, records)
     board.require(receipt["session"] == records["session"] and receipt["run"] == records["run"]
                   and receipt["task"] == task["task"] and receipt["key"] == key
                   and evidence and evidence.strip(), "需核对原会话、Run、Task、键和退出证据")
@@ -92,8 +101,11 @@ def settle(directory, records, issue, key, outcome, evidence, completion=None):
         board.require(outcome == "not_started" and task["status"] in ("idle", "failed")
                       and task.get("key") != key, "须确认该尝试从未启动")
     # Archive first. An interrupted write leaves the original reservation in force.
-    result = reserve(directory, root, "audit-" + uuid4().hex,
-                     dict(receipt, outcome=outcome, evidence=evidence, record=task))
+    archive = dict(receipt, outcome=outcome, evidence=evidence, record=task)
+    if "previous" in receipt:
+        check_history(directory, records, issue, archive)
+    suffix = board.fingerprint(key) if outcome == "exited" else uuid4().hex
+    result = reserve(directory, root, "audit-" + suffix, archive)
     board.require(result["next"] == "reserved", "归档失败")
     path.unlink()
     return dict(result, next="settled")
@@ -143,13 +155,42 @@ def source_delivery(audit, old):
                       and audit["dispatch"] == old["dispatch"] and audit["repairs"] == 1
                       and audit["active"]["key"] == old["key"]
                       and all(old.get(k) == v for k, v in audit["active"].items() if k not in ("status", "failures"))
-                      and ("protocol" not in audit or audit.get("completion") or audit.get("failure")),
+                      and (not repair.enhanced(audit) or audit.get("completion") or audit.get("failure")),
                       "失败审计与原交付不符")
         return dict(delivery, revalidations=old.get("revalidations", delivery.get("revalidations", {})))
     return old
 
 
-def check_source(snapshot, records, directory, issue, old, pending, lineage, review, strict,
+def check_history(directory, records, issue, current):
+    """Rebuild the chain from the occupied leaf and its unique exited predecessors."""
+    history = [current]
+    while "previous" in current:
+        old = current["previous"]
+        board.require(len(history) <= 2 and current["repairs"] == old.get("repairs", 0) + 1
+                      and current["attempt"] == old["attempt"] + 1 and current["issue"] == issue
+                      and current["grant"] == records["grant"] and current["authorization"] == records["authorization"],
+                      "返修链、授权或次数不符")
+        prior, _ = repair_audit(directory, records, issue, old)
+        if current.get("lineage"):
+            reservation = board.load(directory / f"faber-{records['root']}-pr.json")
+            repair.publication(current["lineage"], records, prior, current["pr"],
+                               current["previous_tests"]["sha"], reservation)
+        if repair.enhanced(current) or current.get("link"):
+            repair.check_send(current, records, prior, source_delivery(prior, old), current.get("failure"))
+        if repair.enhanced(current) and "record" in current:
+            board.require(current["dispatch"] == current["record"]["dispatch"]
+                          and bool(current.get("completion")) != bool(current.get("failure")),
+                          "加强绑定缺少唯一完结审计")
+            if current.get("completion"):
+                repair.completed(current["completion"], records, current["record"]["status"])
+                repair.check_execution(current, current["completion"])
+        history.append(prior)
+        current = prior
+    board.require(not current["record"].get("repairs"), "缺少返修前序审计")
+    repair.check_observations(history)
+
+
+def check_source(snapshot, records, directory, issue, old, pending, lineage, review,
                  advance=None, historical=None):
     audit, audits = repair_audit(directory, records, issue, old)
     delivery = source_delivery(audit, old)
@@ -165,31 +206,26 @@ def check_source(snapshot, records, directory, issue, old, pending, lineage, rev
                   "原键、集成点、起点或当前基线未经验证")
     branch = records["integration_branch"]
     pr = pull_request(records["root"], branch)
-    if pr or strict or lineage is not None or review or audit.get("pr"):
-        tip = snapshot["git"]["heads"].get(branch)
-        board.require(pr and pr["state"] == "open" and board.positive(pr["number"])
-                      and pr["base"]["sha"] == snapshot["main"] and pr["head"]["sha"] == tip
-                      and board.tested(records.get("tests"), tip)
-                      and (not review or review["pr"] == pr["number"])
-                      and (not audit.get("pr") or audit["pr"] == pr["number"]), "原 PR 或当前集成尖端不符")
+    tip = snapshot["git"]["heads"].get(branch)
+    board.require(pr and pr["state"] == "open" and board.positive(pr["number"])
+                  and pr["base"]["sha"] == snapshot["main"] and pr["head"]["sha"] == tip
+                  and board.tested(records.get("tests"), tip)
+                  and (not review or review["pr"] == pr["number"])
+                  and (not audit.get("pr") or audit["pr"] == pr["number"]), "原 PR 或当前集成尖端不符")
+    check_history(directory, records, issue, audit)
     parent = old["dispatch"]
     if delivery is not old:
         original, _ = repair_audit(directory, records, issue, delivery)
         if audit.get("lineage"):
             reservation = board.load(directory / f"faber-{records['root']}-pr.json")
-            repair.publication(audit["lineage"], records, original, pr, reservation)
+            repair.publication(audit["lineage"], records, original, pr["number"], tip, reservation)
         board.require(audit.get("link") and audit.get("response"), "缺少已结清返修的原始发送及独立回读")
-        repair.check_send(audit, records, original, delivery, audit.get("failure"))
-        if audit.get("completion"):
-            repair.completed(audit["completion"], records, "failed")
-            repair.check_execution(audit, audit["completion"])
-            board.require(audit["completion"]["evidence"] == audit["evidence"], "退出证据与审计不符")
     if lineage is not None:
         reservation = board.load(directory / f"faber-{records['root']}-pr.json")
-        link = repair.publication(lineage, records, audit, pr, reservation)
+        link = repair.publication(lineage, records, audit, pr["number"], tip, reservation)
         repair.unique(records, audits, pending, link["task_id"], link["id"])
         parent = link["id"]
-    return audits, audit, delivery, parent, pr and pr["number"]
+    return audits, delivery, parent, pr["number"]
 
 
 def prepare_repair(snapshot, records, directory, issue, previous_key, reason, pending, lineage):
@@ -198,8 +234,8 @@ def prepare_repair(snapshot, records, directory, issue, previous_key, reason, pe
     board.require(repair.reference(reason) and old["status"] in ("succeeded", "failed")
                   and old["key"] == previous_key and old["failures"] < 2 and old.get("repairs", 0) < 2
                   and not old.get("paused"), "返修依据、尝试次数或旧任务不符")
-    audits, _, delivery, parent, pr = check_source(snapshot, records, directory, issue, old, pending, lineage,
-                                                   records.get("review"), False)
+    audits, delivery, parent, pr = check_source(snapshot, records, directory, issue, old, pending, lineage,
+                                                records.get("review"))
     board.require(delivery["status"] == "succeeded", "返修须有可核实的已测试原交付")
     if any(a.get("previous", {}).get("dispatch") == old["dispatch"] for a in audits):
         return {"next": "reconcile"}
@@ -273,8 +309,8 @@ def bind_repair(snapshot, records, directory, issue, pending, response, link, le
             board.require(board.sha(receipt["start"]) and board.sha(advance["head"])
                           and board.git("merge-base", "--is-ancestor", receipt["start"], advance["head"]).returncode == 0,
                           "返修提交未包含预留的代码起点")
-    audits, audit, delivery, _, pr = check_source(snapshot, records, directory, issue, old, others,
-                                                  lineage, receipt["review"], failing, advance, receipt if moved else None)
+    audits, delivery, _, pr = check_source(snapshot, records, directory, issue, old, others,
+                                           lineage, receipt["review"], advance, receipt if moved else None)
     if "protocol" in receipt:
         board.require(receipt["protocol"] == 2 and receipt["integration_branch"] == records["integration_branch"]
                       and receipt["lineage"] == lineage and receipt["pr"] == pr
@@ -296,12 +332,15 @@ def bind_repair(snapshot, records, directory, issue, pending, response, link, le
     bound = dict(receipt, task=task, dispatch=dispatch, lineage=lineage, pr=pr,
                  origin=resolution.get("origin"), advance=advance,
                  response=response, link=link, proof=resolution.get("proof"))
-    repair.check_send(bound, records, audit, delivery, failure)
+    bound["requires_completion"] = repair.enhanced(bound)
+    check_history(directory, records, issue, dict(bound, failure=failure) if failing else bound)
     active = dict(status="active", task=task, dispatch=dispatch, key=key, scopes=receipt["scopes"],
                   base=receipt["base"], attempt=receipt["attempt"], repairs=receipt["repairs"],
                   failures=old["failures"], dependency_mode=old.get("dependency_mode"))
     if receipt.get("start"):
         active["start"] = receipt["start"]
+    if advance:
+        active["observed_head"] = advance["head"]
     for field in ("branch", "worktree"):
         if field in old:
             active[field] = old[field]
