@@ -12,6 +12,56 @@ public sealed class JobControlAcceptanceTests
     private const string Serial = "20P000000000000";
     private const string Code = "FAKECODE";
 
+    [Theory]
+    [InlineData("702", null, false)]
+    [InlineData(null, null, false)]
+    [InlineData("702", """{"print":{"msg":1,"gcode_state":"PAUSE","bed_temper":45}}""", false)]
+    [InlineData("702", """{"print":{"msg":1,"gcode_state":"PAUSE","job_attr":32,"bed_temper":45}}""", false)]
+    [InlineData("702", """{"print":{"msg":1,"gcode_state":"PAUSE","job_attr":16,"bed_temper":45}}""", true)]
+    [InlineData("701", """{"print":{"msg":1,"task_id":"701","bed_temper":45}}""", true)]
+    [InlineData("701", """{"print":{"msg":1,"bed_temper":45}}""", true)]
+    public async Task JobSwitchResumeUsesOnlyCurrentStateAndPermission(string? id, string? update, bool allowed)
+    {
+        await using var broker = await BrokerPrinter.StartAsync(Serial, Code);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var token = deadline.Token;
+        using var session = await OpenWithReportAsync(broker,
+            """{"print":{"msg":0,"task_id":"701","gcode_state":"PAUSE","job_attr":16}}""", token);
+        if (id != "701")
+            await broker.ReportAsync($$$"""{"print":{"msg":1,"task_id":"{{{id ?? "0"}}}"}}""", token);
+        if (update is not null) await broker.ReportAsync(update, token);
+        // Broker injection is asynchronous. Observe the final delta under the dispatch lock.
+        while (!session.Read(r => r.Latest?.DeviceTaskId == id && (update is null || r.Latest?.BedCelsius.Equals(45d) == true)))
+        {
+            token.ThrowIfCancellationRequested();
+            await Task.Yield();
+        }
+
+        var driver = new BambuJobs(new BambuStorage(new LoopbackPrinter(), 1, [broker.Root]), _ => Task.FromResult(session));
+        var control = driver.ControlAsync("resume", token);
+        if (allowed)
+        {
+            await AcceptControlAsync(broker, "resume", token);
+            await broker.ReportAsync(Status("RUNNING", id!), token);
+            var result = await control;
+            Assert.Equal("accepted", result.Outcome);
+            Assert.True(result.Readback?.Matches);
+            Assert.Equal(3, broker.RequestCount);
+            return;
+        }
+
+        if (await Task.WhenAny(control, broker.SecondRequest.Task).WaitAsync(token) != control)
+        {
+            using var json = JsonDocument.Parse((await broker.SecondRequest.Task).Payload);
+            var print = json.RootElement.GetProperty("print");
+            Assert.Equal("resume", print.GetProperty("command").GetString());
+            string? sequence = print.GetProperty("sequence_id").GetString();
+            await broker.ReportAsync($$$"""{"print":{"command":"resume","sequence_id":"{{{sequence}}}","result":"rejected"}}""", token);
+        }
+        Assert.Equal("notSent", (await control).Outcome);
+        Assert.Equal(1, broker.RequestCount);
+    }
+
     [Fact]
     public void LateReportCannotBorrowTheIdOfADifferentJobWithTheSameDeviceNumber()
     {

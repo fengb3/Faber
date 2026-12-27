@@ -49,6 +49,7 @@ internal sealed partial class BambuReports
     // watches retain their existing delta and control semantics.
     internal bool IncludeJob { get; init; }
     internal bool Watching { get; init; }
+    internal bool ForJobCommands { get; init; }
     internal JobDetails? WatchJob { get; private set; }
     internal BambuCameraState Cameras { get; } = new();
     public PrinterSnapshot? Latest { get; private set; }
@@ -278,7 +279,9 @@ internal sealed partial class BambuReports
         bool discarded = SelectEndEvidence(print, task, full);
         bool switched = ProjectChanged(print, task);
         bool changed = IncludeJob && (discarded || switched || task != Latest?.DeviceTaskId || InvalidatesJobBaseline(print));
-        bool reset = full || changed;
+        // A watch may keep display fields across tasks. A command must establish
+        // state, permission and project evidence again, even on an ID-only delta.
+        bool reset = full || changed || (ForJobCommands && CommandJobChanged(print, task));
         MergeJob(print, full, reset);
         var previous = reset ? null : Latest;
         var temperatures = full ? null : Latest;

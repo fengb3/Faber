@@ -291,14 +291,22 @@ internal sealed partial class BambuReports
 
     private bool InvalidatesJobBaseline(JsonElement print) =>
         Latest?.State == "IDLE" || ReadString(print, "gcode_state", null) == "IDLE"
-        || (plateId.HasValue && ReadInt(print, "plate_idx", plateId) != plateId)
+        || ProjectFieldsChanged(print);
+
+    private bool CommandJobChanged(JsonElement print, string? task) =>
+        task != Latest?.DeviceTaskId || (task is null && print.TryGetProperty("task_id", out _))
+        || (printType is not null && ReadString(print, "print_type", printType) != printType)
+        || ProjectFieldsChanged(print);
+
+    private bool ProjectFieldsChanged(JsonElement print) =>
+        (plateId.HasValue && ReadInt(print, "plate_idx", plateId) != plateId)
         || (subtaskName is not null && ReadString(print, "subtask_name", subtaskName) != subtaskName)
         || (gcodeFile is not null && FileChanged(print));
 
     private bool FileChanged(JsonElement print)
     {
         var next = ReadString(print, "gcode_file", gcodeFile);
-        return IncludeJob ? CanonicalFile(next) != CanonicalFile(gcodeFile) : next != gcodeFile;
+        return IncludeJob || ForJobCommands ? CanonicalFile(next) != CanonicalFile(gcodeFile) : next != gcodeFile;
     }
 
     private void MergeJob(JsonElement print, bool full, bool reset)
@@ -364,6 +372,7 @@ internal sealed partial class BambuReports
     internal void CheckJob(string operation)
     {
         if (!ReadyForJobs) throw new InvalidOperationException("缺少 X2D 完整状态，无法预检。");
+        if (ConflictingPlatePath) throw new InvalidOperationException("当前任务的盘号与工程路径不一致。");
         string? state = Latest?.State;
         var active = JobActive(state) ?? throw new InvalidOperationException("无法确认打印机当前状态。");
         if (!active && operation != "start") throw new InvalidOperationException("没有正在打印的任务，操作不了");

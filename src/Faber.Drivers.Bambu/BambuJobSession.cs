@@ -40,7 +40,7 @@ internal sealed class BambuJobSession : IDisposable
     {
         deviceId = id;
         this.code = code;
-        reports = new(id);
+        reports = new(id) { ForJobCommands = true };
         client = new MqttClientFactory().CreateMqttClient();
         client.ApplicationMessageReceivedAsync += message =>
         {
@@ -109,7 +109,9 @@ internal sealed class BambuJobSession : IDisposable
         if (!receipt.Task.IsCompletedSuccessfully || receipt.Task.Result.Outcome != "accepted" || reports.Latest is not { } latest) return;
         if (title is not null)
         {
-            if (latest.DeviceTaskId is { } id && id != baseline && latest.JobName == title && BambuReports.JobActive(latest.State) == true)
+            var name = pending?.Command == "project_file" ? reports.JobTitle : latest.JobName;
+            if (latest.DeviceTaskId is { } id && id != baseline && name == title
+                && !reports.ConflictingPlatePath && BambuReports.JobActive(latest.State) == true)
                 confirmedId.TrySetResult(id);
             return;
         }
