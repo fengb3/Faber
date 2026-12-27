@@ -1138,8 +1138,52 @@ class CoordinationTests(unittest.TestCase):
     def test_final_repair_late_success_with_publication(self):
         self.late_success(True)
 
+    def test_late_bind_checks_start_on_direct_repair(self):
+        self.single_leaf_repair(observed=13)
+        self.check_late_timing()
+
+    def test_late_bind_checks_start_after_publication(self):
+        self.single_leaf_repair(publication=True, observed=13)
+        self.check_late_timing()
+
+    def check_late_timing(self):
+        leaf = board.load(self.directory / "faber-60-leaf-60.json")
+        head = leaf["advance"]["head"]
+        self.git("branch", "-f", "stage", head)
+        self.records["tests"] = passed(head)
+        self.tasks["60"].update(status="succeeded", head=head, tests=passed(head), integrated=head,
+                                acceptance="not_required")
+        self.snapshot["git"] = board.git_evidence(self.records, self.snapshot["main"])
+
+        def settle(done):
+            return coordinator.coordinate(None, self.records, self.directory, "settle", 60, key=leaf["key"],
+                                          outcome="exited", completion=done, evidence=done["evidence"])
+
+        observed = leaf["advance"]["observed"]
+        late = completion(leaf["link"], observed + 28_000, "succeeded", "done-c")
+        before = self.saved_json()
+        for started in (late["started"], observed):
+            with self.assertRaisesRegex(ValueError, "快进观测"):
+                settle(dict(late, started=started))
+            self.assertEqual(before, self.saved_json())
+            pending = board.pending_claims(self.directory, 60)
+            self.assertEqual(pending, [leaf])
+            self.assertNotIn(60, board.plan(self.snapshot, self.records, pending=pending)["done"])
+
+        # An independent observer can read the work branch after the worker has exited.
+        valid = completion(leaf["link"], 10, "succeeded", "done-c")
+        self.assertLess(valid["exit"]["observed"], observed)
+        result = settle(valid)
+        self.assertEqual(result["next"], "settled")
+        audit = board.load(self.directory / result["receipt"])
+        coordinator.check_history(self.directory, self.records, 60, audit)
+        for timestamp in (valid["started"] - 1, valid["started"], float(observed), None):
+            with self.subTest(timestamp=timestamp), self.assertRaisesRegex(ValueError, "快进观测"):
+                coordinator.check_history(self.directory, self.records, 60,
+                                          dict(audit, advance=dict(audit["advance"], observed=timestamp)))
+
     def late_success(self, publication):
-        self.single_leaf_repair(publication=publication, late=True)
+        self.single_leaf_repair(publication=publication, observed=11)
         leaf = board.load(self.directory / "faber-60-leaf-60.json")
         task = self.tasks["60"]
         original, observed = leaf["previous"]["head"], leaf["advance"]["head"]
@@ -1242,6 +1286,23 @@ class CoordinationTests(unittest.TestCase):
         self.assertTrue(self.leaf.exists())
 
     def test_recheck_repair_late_bind_preserves_verified_delivery(self):
+        self.bind_after_advance()
+        self.assertEqual(board.load(self.leaf)["previous"], self.old)
+
+    def test_late_bind_checks_start_on_failed_code_repair(self):
+        self.tasks["63"].update(dependency_mode="code", start="f" * 40)
+        self.bind_after_advance()
+        records = board.load(self.ledger)
+        self.assertEqual(records["tasks"]["63"]["start"], self.proof["tip"])
+        records["tasks"]["63"].update(status="failed", failures=1)
+        self.ledger.write_text(json.dumps(records))
+        before = self.saved_json()
+        with self.assertRaisesRegex(ValueError, "快进观测"):
+            self.repair_step("settle", key=self.key, outcome="exited", evidence="done-c",
+                             completion=completion(self.link, 13, "failed", "done-c"))
+        self.assertEqual(before, self.saved_json())
+
+    def bind_after_advance(self):
         self.publication()
         self.reserve_fix(lineage=self.lineage)
         self.snapshot["git"]["heads"]["63"] = "e" * 40
@@ -1256,7 +1317,6 @@ class CoordinationTests(unittest.TestCase):
                 board, "git", side_effect=lambda *a: subprocess.CompletedProcess(
                 a, int(a[-1] in (self.snapshot["main"], "f" * 40)), b"b" * 40)):
             self.assertEqual(self.repair_step("bind", **args, advance=advance)["next"], "bound")
-        self.assertEqual(board.load(self.leaf)["previous"], self.old)
         self.assertEqual(board.load(self.leaf)["advance"], advance)
 
     def test_recheck_repair_single_leaf_bound_failure_keeps_delivery(self):
@@ -1266,9 +1326,9 @@ class CoordinationTests(unittest.TestCase):
         self.single_leaf_repair(publication=True)
 
     def test_recheck_repair_real_git_late_bind_and_unrelated_history(self):
-        self.single_leaf_repair(late=True)
+        self.single_leaf_repair(observed=11)
 
-    def single_leaf_repair(self, publication=False, late=False):
+    def single_leaf_repair(self, publication=False, observed=None):
         self.nodes[60]["children"] = []
         self.snapshot["issues"] = [self.nodes[60]]
         self.tasks = self.records["tasks"] = {"60": self.tasks["61"]}
@@ -1320,11 +1380,11 @@ class CoordinationTests(unittest.TestCase):
                      dispatch="ctx_c", run="run_1", worker="author", evidence="send-c")
         send = dict(taskId="task_c", dispatchId="ctx_c", followUpOf=link["follow_up_of_dispatch_id"])
         args = dict(key=result["key"], response=send, link=link, proof=proof, origin=None if publication else prior)
-        if late:
+        if observed is not None:
             self.git("commit", "--allow-empty", "-m", "first repair commit")
             live = self.git("rev-parse", "HEAD")
             advance = dict(link=link, worker="author", worktree="wt", branch="work", key=result["key"],
-                           observed=11, start=tip, head=live, evidence="verified-history")
+                           observed=observed, start=tip, head=live, evidence="verified-history")
             self.git("switch", "main")
             self.git("branch", "-f", "work", base)
             self.snapshot["git"] = board.git_evidence(self.records, base)

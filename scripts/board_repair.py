@@ -313,6 +313,12 @@ def check_execution(receipt, completion):
             and proof["sent"] <= completion["started"]
             and proof["evidence"] not in (completion["evidence"], completion["exit"]["evidence"]),
             "实际执行身份、时序或退出证据与绑定记录不符")
+    advance = receipt.get("advance")
+    if advance is not None:
+        # The start is known only at completion. Observation may be after exit.
+        require(isinstance(advance, dict) and positive(advance.get("observed"))
+                and completion["started"] < advance["observed"],
+                "快进观测时间须明确晚于本次返修的开工时间")
 
 
 def failure_exit(failure, records, receipt, old):
