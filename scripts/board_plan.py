@@ -120,7 +120,8 @@ def branch_head(branch):
 def git_evidence(records, main):
     """Read local integration and worker refs. Never fetch or check out a branch."""
     facts = {"heads": {}, "integrated": []}
-    if not records or not any(task["status"] == "succeeded" for task in records["tasks"].values()):
+    if not records or not any(task["status"] == "succeeded" or task.get("repairs")
+                              for task in records["tasks"].values()):
         return facts
     branch = records["integration_branch"]
     tip = branch_head(branch)
@@ -131,8 +132,10 @@ def git_evidence(records, main):
         worker = task.get("branch")
         if not worker:
             continue
-        head = branch_head(worker)
-        facts["heads"][worker] = head
+        # Preserve the live ref even when only the original audited commit was integrated.
+        # evidence() still requires equality outside the coordinator's verified late bind.
+        facts["heads"][worker] = branch_head(worker)
+        head = task.get("head", facts["heads"][worker])
         commit = task.get("integrated")
         if not all(map(sha, (tip, head, commit))):
             continue
@@ -390,7 +393,7 @@ def allocate(results, tasks, occupied, limit):
         result["state"] = "blocked" if result["reasons"] else "ready"
 
 
-def plan(snapshot, records=None, limit=3, pending=()):
+def plan(snapshot, records=None, limit=3, pending=(), *, verify_reservation=None):
     require(positive(limit) and limit <= 3, "并发上限必须为 1 到 3")
     nodes, edges, lineage, errors = graph(snapshot)
     leaves = {n for n in nodes if not nodes[n]["children"]}
@@ -486,6 +489,20 @@ def plan(snapshot, records=None, limit=3, pending=()):
             if mode not in (None, "order", "code") or (repo == FABER.casefold() and inputs and not mode):
                 result["reasons"].append("dependency_mode_required")
                 continue
+            if verify_reservation is not None and verify_reservation["issue"] == n:
+                # Recompute an earlier repair key from today's verified dependency receipts.
+                # The current plan still evaluates the original worker with its own start.
+                prior = verify_reservation
+                historical = [prior["base"], *identity[1:]]
+                if mode == "code":
+                    require(sha(prior["start"]) and tested(prior["previous_tests"], prior["start"]),
+                            "旧返修缺少已测代码起点")
+                    historical.append(prior["start"])
+                else:
+                    require(prior["start"] is None, "非代码依赖携带了代码起点")
+                require(sha(prior["base"]) and positive(prior["attempt"])
+                        and prior["key"] == f"{repo}#{root}/{n}/{fingerprint(historical)}/{prior['attempt']}",
+                        "历史返修键、依赖、范围或起点不符")
             if mode == "code":
                 tip = snapshot["git"]["heads"].get(records["integration_branch"])
                 start = tip if status == "idle" else task.get("start")

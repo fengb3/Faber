@@ -19,6 +19,66 @@ def unique(records, audits, pending, task, dispatch):
             "任务或派工已经用于其他预留、提交 PR 或结清记录")
 
 
+def shared_claims(directory, records, issue, snapshot, link, lineage):
+    """Read all roots while holding the shared coordinator lock. Never edit another root."""
+    root = records["root"]
+    task = records["tasks"][str(issue)]
+    identities = [task]
+    if link:
+        identities.append(dict(task=link["task_id"], dispatch=link["id"]))
+    occupied = {}
+    foreign = []
+    for path in directory.glob("faber-*-leaf-*.json"):
+        receipt = board.load(path)
+        other_root = int(path.name.split("-")[1])
+        n = receipt["issue"]
+        require(board.positive(other_root) and board.positive(n) and isinstance(receipt["scopes"], list)
+                and receipt["scopes"] and all(reference(scope) and scope.strip() == scope for scope in receipt["scopes"])
+                and path.name == f"faber-{other_root}-leaf-{n}.json", "未结预留身份或范围不明")
+        if (other_root, n) == (root, issue):
+            lineage = receipt.get("lineage") or lineage
+            identities.extend([receipt, receipt.get("previous", {}), receipt.get("verified_source", {})])
+            continue
+        occupied[other_root, n] = board.conflict_scopes(receipt)
+        if other_root != root:
+            require(n != issue, "其他根已预留同一任务")
+            foreign.append(receipt)
+    for n, t in records["tasks"].items():
+        if int(n) != issue and t["status"] == "active":
+            occupied.setdefault((root, int(n)), set()).update(board.conflict_scopes(t))
+    if snapshot:
+        for row in snapshot["issues"]:
+            n = row["number"]
+            claimed = row["claimed"] or (n != root and board.RUNNING in row["labels"])
+            if n != issue and str(n) in records["tasks"] and claimed:
+                occupied.setdefault((root, n), set()).update(board.conflict_scopes(records["tasks"][str(n)]))
+    require(len(occupied) < 3 and all(board.conflict_scopes(task).isdisjoint(s) for s in occupied.values()),
+            "跨任务占位已满或范围冲突")
+    for path in directory.glob("faber-*-audit-*.json"):
+        if not path.name.startswith(f"faber-{root}-"):
+            foreign.append(board.load(path))
+        elif task.get("repairs"):
+            audit = board.load(path)
+            if audit["issue"] == issue:
+                identities.extend(audit_identities(audit))
+    if lineage:
+        step = lineage["publication"]["link"]
+        identities.append(dict(task=step["task_id"], dispatch=step["id"]))
+    for entry in foreign:
+        known = audit_identities(entry)
+        for identity in identities:
+            require(not any(identity.get(k) and identity[k] == t.get(k)
+                            for t in known for k in ("task", "dispatch")), "跨根任务或派工身份重复")
+
+
+def audit_identities(entry):
+    identities = [entry, entry.get("record", {}), entry.get("previous", {}), entry.get("verified_source", {})]
+    if entry.get("lineage"):
+        step = entry["lineage"]["publication"]["link"]
+        identities.append(dict(task=step["task_id"], dispatch=step["id"]))
+    return identities
+
+
 def check_link(link, run, task, dispatch, parent):
     require(re.fullmatch(r"task_[\w-]+", task) and re.fullmatch(r"ctx_[\w-]+", dispatch)
             and re.fullmatch(r"run_[\w-]+", run)
@@ -28,7 +88,7 @@ def check_link(link, run, task, dispatch, parent):
 
 def sent(response, link, run, parent):
     result = response.get("result", response)
-    require(("result" not in response or set(response) <= {"result", "ok"})
+    require(("result" not in response or set(response) == {"result", "ok"})
             and set(result) <= {"ok", "taskId", "dispatchId", "runId", "followUpOf"}
             and response.get("ok", True) is True and result.get("ok", True) is True
             and result.get("runId", run) == run and result["followUpOf"] == parent,
@@ -63,6 +123,22 @@ def unchanged(trace, link, old, tip):
             and trace["before"] == trace["after"] == state and trace["changes"] == []
             and trace["link"] == link and reference(trace["evidence"]),
             "缺少该派工前后干净快照或全程无改动记录")
+
+
+def advanced_snapshot(snapshot, delivery, advance):
+    """Verify the old delivery for this bind only. Never promote the later commit to tested."""
+    facts = snapshot["git"]
+    branch, head = delivery["branch"], delivery["head"]
+    live = facts["heads"][branch]
+    require(set(advance) == {"link", "worker", "worktree", "branch", "start", "head", "evidence", "key", "observed"}
+            and reference(advance["evidence"]) and reference(delivery["worktree"])
+            and advance["branch"] == branch and advance["worktree"] == delivery["worktree"]
+            and advance["start"] == head and advance["head"] == live and live != head
+            and board.sha(live) and board.sha(head) and board.sha(snapshot["main"])
+            and board.git("merge-base", "--is-ancestor", live, snapshot["main"]).returncode == 1
+            and board.git("merge-base", "--is-ancestor", head, live).returncode == 0,
+            "未能核实原工作树、分支与返修快进历史")
+    return dict(snapshot, git=dict(facts, heads={**facts["heads"], branch: head}))
 
 
 def check_tip(old, tip, current):
@@ -112,19 +188,27 @@ def check_send(receipt, records, audit, delivery, failure):
     require(link["id"] == receipt["dispatch"] and link["task_id"] == receipt["task"]
             and link["id"] != parent and (not lineage or link["task_id"] != lineage["publication"]["link"]["task_id"]),
             "返修身份重复或成环")
-    if not lineage and proof is None and failure is None:
-        return  # Original direct bind contract.
+    require(not ("completion" in audit and "failure" in audit), "前序完结记录不唯一")
+    archived = audit.get("completion") or audit.get("failure", {}).get("completion")
+    origin = receipt.get("origin")
+    if failure is not None and not lineage:
+        require(failure.get("origin") and (origin is None or origin == failure["origin"]), "缺少或冲突的直接前序")
+        origin = failure["origin"]
+    if not lineage and proof is None and failure is None and not (
+            {"protocol", "verified_source", "integration_branch"} & receipt.keys()):
+        require(not archived and not audit.get("proof") and origin is None and not receipt.get("advance"),
+                "已有加强审计，禁止按旧版简化绑定")
+        return
     require(proof, "缺少原发送记录")
-    previous_exit = 0
     if lineage:
+        require(origin is None, "提交 PR 路径不能另给直接前序")
         previous_exit = lineage["publication"]["exit"]["observed"]
         require(proof["worker"] == lineage["origin"]["worker"] and proof["evidence"] not in publication_refs(lineage),
                 "缺少独立的原作者返修发送记录")
-    elif failure is not None:
-        require(failure.get("origin"), "缺少直接前序退出记录")
-        previous_exit = direct_exit(failure["origin"], records, audit, proof)
-    elif "failure" in audit:
-        previous_exit = audit["failure"]["completion"]["exit"]["observed"]
+    else:
+        require(not archived or origin is None or origin == archived, "不可改写已归档的前序执行记录")
+        require(archived or origin, "缺少直接前序的执行与退出记录")
+        previous_exit = direct_exit(archived or origin, records, audit, proof)
     require(set(proof) == {"target", "key", "reason", "run", "task", "dispatch", "worker", "creator",
                            "evidence", "sent", "reserved", "pr", "head", "integrated", "tip"}
             and proof["creator"] == receipt["session"] and reference(proof["worker"])
@@ -144,9 +228,20 @@ def direct_exit(origin, records, audit, proof):
     old = audit["record"]
     parent = audit.get("link", {}).get("follow_up_of_dispatch_id")
     check_link(origin["link"], records["run"], old["task"], old["dispatch"], parent)
-    require(origin["worker"] == proof["worker"] and origin["evidence"] == audit["evidence"],
+    require(origin["worker"] == proof["worker"] and origin["evidence"] == audit["evidence"]
+            and proof["evidence"] not in (origin["evidence"], origin["exit"]["evidence"]),
             "返修发送记录与原派工不符")
+    if audit.get("proof"):
+        check_execution(audit, origin)
     return completed(origin, records, old["status"])
+
+
+def check_execution(receipt, completion):
+    proof = receipt["proof"]
+    require(completion["link"] == receipt["link"] and completion["worker"] == proof["worker"]
+            and proof["sent"] <= completion["started"]
+            and proof["evidence"] not in (completion["evidence"], completion["exit"]["evidence"]),
+            "实际执行身份、时序或退出证据与绑定记录不符")
 
 
 def failure_exit(failure, records, receipt, old):

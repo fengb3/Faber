@@ -22,6 +22,12 @@ def issue(n):
                 labels=[], reopened=0, grant=0, children=[], blocked_by=[])
 
 
+def completion(link, started, outcome, evidence, creator="owner-chat"):
+    return dict(link=link, creator=creator, worker="author", started=started,
+                finished=started + 1, outcome=outcome, evidence=evidence,
+                exit=dict(task=link["task_id"], dispatch=link["id"], run=link["run_id"],
+                          state="exited", observed=started + 2, evidence="exit-" + link["id"]))
+
 class CoordinationTests(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(TemporaryDirectory()))
@@ -568,14 +574,23 @@ class CoordinationTests(unittest.TestCase):
         answer = dict(taskId="task_next", dispatchId="ctx_next", followUpOf=old["dispatch"])
         identity = dict(run_id=self.records["run"], task_id="task_next", id="ctx_next",
                         follow_up_of_dispatch_id=old["dispatch"])
-        bind = ("bind", "--key", key, "--receipt", str(receipt), "--link", str(link))
+        session = self.records["session"]
+        proof = dict(target=old["dispatch"], key=key, reason="review-1", reserved=4, sent=5,
+                     creator=session, pr=90, head=old["head"], integrated="f" * 40, tip="f" * 40,
+                     task="task_next", dispatch="ctx_next", run="run_1", worker="author", evidence="send-c")
+        origin = dict(identity, id=old["dispatch"], task_id=old["task"], follow_up_of_dispatch_id=None)
+        proof_path, done = self.directory / "proof.json", self.directory / "done.json"
+        proof_path.write_text(json.dumps(proof))
+        done.write_text(json.dumps(completion(origin, 1, "succeeded", "worker_done", session)))
+        bind = ("bind", "--key", key, "--receipt", str(receipt), "--link", str(link),
+                "--proof", str(proof_path), "--origin", str(done))
         run(*bind, code=2)
         for bad, wrong_link in ((dict(followUpOf="other"), {}), (dict(runId="other"), {}),
                                 ({}, dict(run_id="other")), ({}, dict(follow_up_of_dispatch_id="other")),
                                 (dict(taskId=old["task"]), dict(task_id=old["task"])),
                                 (dict(dispatchId=old["dispatch"]), dict(id=old["dispatch"])),
                                 (dict(taskId="task_bogus"), {}), (dict(dispatchId="ctx_bogus"), {})):
-            receipt.write_text(json.dumps(dict(result=dict(answer, **bad))))
+            receipt.write_text(json.dumps(dict(ok=True, result=dict(answer, **bad))))
             link.write_text(json.dumps(dict(identity, **wrong_link)))
             run(*bind, code=2)
             self.assertEqual(board.load(leaf), prior)
@@ -589,6 +604,8 @@ class CoordinationTests(unittest.TestCase):
         self.assertEqual((task["task"], task["dispatch"], task["attempt"]), ("task_next", "ctx_next", 2))
         self.assertEqual(board.plan(self.snapshot, active)["active"], [63])
         self.assertNotIn("tests", task)
+        done.write_text(json.dumps(completion(identity, 6, "succeeded", "exit-2", session)))
+        settle = (*settle[:-1], "--completion", str(done), "--outcome")
         run(*settle, "exited", code=2)
         head, tip = "b" * 40, "c" * 40
         task.update(status="succeeded", branch="63", head=head, tests=passed(head),
@@ -620,7 +637,11 @@ class CoordinationTests(unittest.TestCase):
         # A second fix targets the new Dispatch. Neither the previous link nor a third fix is valid.
         second = run("repair", "--key", key, "--evidence", "review-2")
         self.assertEqual((second["followUpOf"], second["attempt"]), ("ctx_next", 3))
-        again = ("bind", "--key", second["key"], "--receipt", str(receipt), "--link", str(link))
+        proof_path.write_text(json.dumps(dict(proof, target="ctx_next", key=second["key"], reason="review-2",
+                                              reserved=9, sent=10, head=head, integrated=tip, tip=tip,
+                                              task="task_last", dispatch="ctx_last", evidence="send-d")))
+        again = ("bind", "--key", second["key"], "--receipt", str(receipt), "--link", str(link),
+                 "--proof", str(proof_path))
         run(*again, code=2)
         receipt.write_text(json.dumps(dict(taskId="task_last", dispatchId="ctx_last", followUpOf="ctx_next")))
         link.write_text(json.dumps(dict(identity, task_id="task_last", id="ctx_last",
@@ -630,8 +651,9 @@ class CoordinationTests(unittest.TestCase):
         self.assertEqual(board.plan(self.snapshot, last)["active"], [63])
         last["tasks"]["63"].update(status="failed", failures=1)
         ledger.write_text(json.dumps(last))
+        done.write_text(json.dumps(completion(board.load(link), 11, "failed", "exit-3", session)))
         self.assertEqual(run("settle", "--key", second["key"], "--evidence", "exit-3",
-                             "--outcome", "exited")["next"], "settled")
+                             "--outcome", "exited", "--completion", str(done))["next"], "settled")
         run("repair", "--key", second["key"], "--evidence", "review-3", code=2)
         process.assert_not_called()
 
@@ -706,7 +728,7 @@ class CoordinationTests(unittest.TestCase):
 
     def legacy_leaf(self):
         receipt = board.load(self.leaf)
-        for name in ("lineage", "pr"):
+        for name in ("lineage", "pr", "protocol", "verified_source", "integration_branch"):
             receipt.pop(name, None)
         self.leaf.write_text(json.dumps(receipt))
 
@@ -789,14 +811,17 @@ class CoordinationTests(unittest.TestCase):
                 self.repair_step("bind", key=second["key"],
                                  response=dict(taskId=task, dispatchId=dispatch, followUpOf="ctx_fix"),
                                  link=dict(self.link, task_id=task, id=dispatch, follow_up_of_dispatch_id="ctx_fix"))
-        self.assertEqual(self.repair_step("bind", key=second["key"],
+        proof = dict(self.proof, target="ctx_fix", key=second["key"], reason="confirmed-again",
+                     reserved=12, sent=13, task="task_last", dispatch="ctx_last", evidence="send-d")
+        self.assertEqual(self.repair_step("bind", key=second["key"], proof=proof,
                          response=dict(taskId="task_last", dispatchId="ctx_last", followUpOf="ctx_fix"),
                          link=dict(self.link, task_id="task_last", id="ctx_last",
                                    follow_up_of_dispatch_id="ctx_fix"))["next"], "bound")
         records = board.load(self.ledger)
         records["tasks"]["63"].update(status="failed", failures=2)
         self.ledger.write_text(json.dumps(records))
-        self.repair_step("settle", key=second["key"], evidence="exit-last", outcome="exited")
+        self.repair_step("settle", key=second["key"], evidence="exit-last", outcome="exited",
+                         completion=completion(board.load(self.leaf)["link"], 14, "failed", "exit-last"))
         with self.assertRaises(ValueError):
             self.repair_step("repair", key=second["key"], evidence="third")
 
@@ -963,6 +988,254 @@ class CoordinationTests(unittest.TestCase):
                 self.assertEqual(coordinator.main(args), 0)
             self.assertEqual(json.loads(output.getvalue())["next"], expected)
 
+    def last_fix(self):
+        self.publication()
+        self.reserve_fix(lineage=self.lineage)
+        self.fail_fix()
+        second = self.repair_step("repair", key=self.key, evidence="final")
+        link = dict(self.link, task_id="task_d", id="ctx_d", follow_up_of_dispatch_id="ctx_fix")
+        proof = dict(self.proof, key=second["key"], target="ctx_fix", reason="final", task="task_d",
+                     dispatch="ctx_d", evidence="send-d", reserved=12, sent=13)
+        return dict(key=second["key"], response=dict(taskId="task_d", dispatchId="ctx_d", followUpOf="ctx_fix"),
+                    link=link, proof=proof)
+
+    def test_recheck_repair_archived_worker_and_order_before_binding(self):
+        args = self.last_fix()
+        before = self.leaf.read_bytes()
+        for change in (dict(worker="other"), dict(reserved=10), dict(creator="other")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.repair_step("bind", **dict(args, proof=dict(args["proof"], **change)))
+            self.assertEqual(self.leaf.read_bytes(), before)
+        with self.assertRaises(ValueError):
+            self.repair_step("bind", **dict(args, proof=None))
+        self.assertEqual(self.repair_step("bind", **args)["next"], "bound")
+
+    def test_recheck_repair_rejects_rewritten_prior_exit(self):
+        args = self.last_fix()
+        exit_record = dict(task="task_d", dispatch="ctx_d", run="run_1", state="exited", observed=16, evidence="exit-d")
+        completion = dict(self.failure["completion"], link=args["link"], started=14, finished=15,
+                          evidence="done-d", exit=exit_record)
+        failure = dict(origin=self.failure["completion"], completion=completion,
+                       git=dict(self.failure["git"], link=args["link"], evidence="trace-d"))
+        before = self.leaf.read_bytes()
+        for changes in (dict(worker="other"), dict(finished=11),
+                        dict(exit=dict(self.failure["completion"]["exit"], observed=10))):
+            worker = changes.get("worker", "author")
+            forged = dict(failure, origin=dict(failure["origin"], **changes), completion=dict(completion, worker=worker))
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.repair_step("fail-repair", **dict(args, proof=dict(args["proof"], worker=worker)), failure=forged)
+            self.assertEqual(self.leaf.read_bytes(), before)
+        self.assertEqual(self.repair_step("fail-repair", **args, failure=failure)["next"], "failed")
+        with self.assertRaises(ValueError):
+            self.repair_step("repair", key=args["key"], evidence="third")
+
+    def test_recheck_repair_direct_mode_cannot_change_after_reservation(self):
+        self.publication()
+        self.reserve_fix()
+        with self.assertRaises(ValueError):
+            self.fail_fix()
+        self.assertTrue(self.leaf.exists())
+
+    def test_recheck_repair_send_envelope_requires_explicit_success(self):
+        self.publication()
+        self.reserve_fix(lineage=self.lineage)
+        self.send = dict(result=self.send)
+        with self.assertRaises(ValueError):
+            self.fail_fix()
+        self.assertTrue(self.leaf.exists())
+
+    def test_recheck_repair_foreign_root_conflict(self):
+        self.publication()
+        other = self.directory / "faber-70-leaf-71.json"
+        other.write_text(json.dumps(dict(issue=71, scopes=["63"], run="run_1", task="task_fix", dispatch="ctx_fix")))
+        with self.assertRaises(ValueError):
+            self.reserve_fix(lineage=self.lineage)
+        other.write_text(json.dumps(dict(issue=71, scopes=["71"], run="run_1", task="task_fix", dispatch="ctx_fix")))
+        self.reserve_fix(lineage=self.lineage)
+        with self.assertRaises(ValueError):
+            self.fail_fix()
+        self.assertTrue(self.leaf.exists())
+
+    def test_recheck_repair_late_bind_preserves_verified_delivery(self):
+        self.publication()
+        self.reserve_fix(lineage=self.lineage)
+        self.snapshot["git"]["heads"]["63"] = "e" * 40
+        advance = dict(link=self.link, worker="author", worktree="workspace-63", branch="63", observed=12, key=self.key,
+                       start=self.old["head"], head="e" * 40, evidence="verified-history")
+        args = dict(key=self.key, response=self.send, link=self.link, proof=self.proof)
+        with self.assertRaises(ValueError):
+            self.repair_step("bind", **args)
+        with self.assertRaises(ValueError):
+            self.repair_step("bind", **args, advance=dict(advance, branch="other"))
+        with patch.object(board, "branch_head", return_value="e" * 40), patch.object(
+                board, "git", side_effect=lambda *a: subprocess.CompletedProcess(
+                a, int(a[-1] in (self.snapshot["main"], "f" * 40)), b"b" * 40)):
+            self.assertEqual(self.repair_step("bind", **args, advance=advance)["next"], "bound")
+        self.assertEqual(board.load(self.leaf)["previous"], self.old)
+        self.assertEqual(board.load(self.leaf)["advance"], advance)
+
+    def test_recheck_repair_single_leaf_bound_failure_keeps_delivery(self):
+        self.single_leaf_repair()
+
+    def test_recheck_repair_single_leaf_bound_failure_after_publication(self):
+        self.single_leaf_repair(publication=True)
+
+    def test_recheck_repair_real_git_late_bind_and_unrelated_history(self):
+        self.single_leaf_repair(late=True)
+
+    def single_leaf_repair(self, publication=False, late=False):
+        self.nodes[60]["children"] = []
+        self.snapshot["issues"] = [self.nodes[60]]
+        self.tasks = self.records["tasks"] = {"60": self.tasks["61"]}
+        self.git("init", "-b", "main")
+        self.git("config", "user.name", "Test")
+        self.git("config", "user.email", "test@example.invalid")
+        self.git("config", "commit.gpgsign", "false")
+        self.git("config", "core.hooksPath", "unused-hooks")
+        self.git("commit", "--allow-empty", "-m", "main")
+        base = self.snapshot["main"] = self.git("rev-parse", "HEAD")
+        raw_git = board.git
+        self.enterContext(patch.object(board, "git", lambda *a: raw_git("-C", str(self.directory), *a)))
+        self.start()
+        self.dispatch(60)
+        tip = self.commit("work", base, "original")
+        self.git("branch", "stage", tip)
+        self.records["tests"] = passed(tip)
+        self.finish(60, status="succeeded", head=tip, tests=passed(tip), worktree="wt",
+                    branch="work", integrated=tip, acceptance="not_required")
+        self.snapshot["git"] = board.git_evidence(self.records, base)
+        self.assertEqual(self.step("pr"), "reserved")
+        pr = dict(number=90, body="Refs #60", state="open", base=dict(ref="main", sha=self.snapshot["main"]),
+                  head=dict(ref="stage", sha=tip, repo=dict(full_name=coordinator.REPO)))
+        self.github.side_effect = lambda *args: [pr] if len(args) == 2 else pr
+
+        def step(action, **kwargs):
+            return coordinator.coordinate(self.snapshot, self.records, self.directory, action, 60, **kwargs)
+
+        old = self.tasks["60"]
+        link = dict(run_id="run_1", task_id="task_c", id="ctx_c", follow_up_of_dispatch_id=old["dispatch"])
+        origin = dict(link, task_id=old["task"], id=old["dispatch"], follow_up_of_dispatch_id=None)
+        prior = completion(origin, 1, "succeeded", "worker_done")
+        lineage = None
+        if publication:
+            b = dict(link, id="ctx_b", task_id="task_b")
+            state = dict(branch="work", worktree="wt", head=tip, tip=tip, status=[],
+                         tree=self.git("rev-parse", "HEAD^{tree}"))
+            delivery = dict(root=60, issue=60, key=old["key"], branch="work", worktree="wt", head=tip,
+                            integrated=tip, integration_branch="stage", tip=tip, pr=90)
+            lineage = dict(delivery=delivery, origin=prior, publication=completion(b, 5, "succeeded", "done-b"),
+                           instruction=dict(kind="create_pr", target=old["dispatch"], sent=4,
+                                            evidence="create-pr", delivery=delivery),
+                           send=dict(taskId="task_b", dispatchId="ctx_b", followUpOf=old["dispatch"]),
+                           git=dict(link=b, before=state, after=state, evidence="trace-b", changes=[]))
+            link["follow_up_of_dispatch_id"] = "ctx_b"
+        result = step("repair", key=old["key"], evidence="review", lineage=lineage)
+        proof = dict(target=old["dispatch"], key=result["key"], reason="review", reserved=8, sent=9,
+                     creator="owner-chat", pr=90, head=tip, integrated=tip, tip=tip, task="task_c",
+                     dispatch="ctx_c", run="run_1", worker="author", evidence="send-c")
+        send = dict(taskId="task_c", dispatchId="ctx_c", followUpOf=link["follow_up_of_dispatch_id"])
+        args = dict(key=result["key"], response=send, link=link, proof=proof, origin=None if publication else prior)
+        if late:
+            self.git("commit", "--allow-empty", "-m", "first repair commit")
+            live = self.git("rev-parse", "HEAD")
+            advance = dict(link=link, worker="author", worktree="wt", branch="work", key=result["key"],
+                           observed=11, start=tip, head=live, evidence="verified-history")
+            self.git("switch", "main")
+            self.git("branch", "-f", "work", base)
+            self.snapshot["git"] = board.git_evidence(self.records, base)
+            with self.assertRaises(ValueError):
+                step("bind", **args, advance=dict(advance, head=base))
+            self.git("branch", "-f", "work", live)
+            self.snapshot["git"] = board.git_evidence(self.records, base)
+            self.assertNotIn(60, board.plan(self.snapshot, self.records)["done"])
+            with self.assertRaises(ValueError):
+                step("bind", **args)
+            self.assertEqual(step("bind", **args, advance=advance)["next"], "bound")
+            self.assertEqual(step("bind", **args, advance=advance)["next"], "reconcile")
+            self.assertEqual(self.snapshot["git"]["heads"]["work"], live)
+            self.assertNotIn("tests", self.tasks["60"])
+            return
+        self.assertEqual(step("bind", **args)["next"], "bound")
+        self.tasks["60"].update(status="failed", failures=1)
+        step("settle", key=result["key"], evidence="done-c", outcome="exited",
+             completion=completion(link, 10, "failed", "done-c"))
+        ledger = self.directory / "ledger.json"
+        ledger.write_text(json.dumps(self.records))
+        (self.directory / "coordinator.json").write_text(json.dumps(dict(session="owner-chat")))
+
+        def observe(repo, root, view):
+            self.snapshot["git"] = board.git_evidence(view, self.snapshot["main"])
+            return self.snapshot
+
+        with patch.object(board, "read_snapshot", observe), redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(coordinator.main(["repair", "--session", "owner-chat", "--records", str(ledger),
+                                               "--issue", "60", "--key", result["key"], "--evidence", "again"]), 0)
+        self.assertEqual(json.loads(output.getvalue())["attempt"], 3)
+
+    def test_recheck_repair_legacy_direct_only_when_no_stronger_audit(self):
+        self.publication()
+        self.reserve_fix()
+        self.link["follow_up_of_dispatch_id"] = self.send["followUpOf"] = self.old["dispatch"]
+        args = dict(key=self.key, response=self.send, link=self.link)
+        with self.assertRaises(ValueError):
+            self.repair_step("bind", **args)
+        self.legacy_leaf()
+        self.assertEqual(self.repair_step("bind", **args)["next"], "bound")
+
+    def test_recheck_repair_conflicting_envelopes_cannot_drop_identity(self):
+        self.publication()
+        self.reserve_fix(lineage=self.lineage)
+        for outer, inner in ((dict(ok=False), {}), (dict(ok=True, worker="other"), {}),
+                             (dict(ok=True), dict(ok=False)), (dict(ok=True), dict(outcome_unknown=True)),
+                             (dict(ok=True), dict(delivery="started_fresh"))):
+            with self.assertRaises(ValueError):
+                self.repair_step("bind", key=self.key, response=dict(outer, result=dict(self.send, **inner)),
+                                 link=self.link, proof=self.proof)
+        with self.assertRaises(ValueError):
+            self.repair_step("bind", key=self.key, response=self.send, proof=self.proof,
+                             link=dict(self.link, assignee_orca_session_id="other"))
+        self.assertNotIn("active", board.load(self.leaf))
+
+    def test_recheck_repair_shared_capacity_and_archived_identity(self):
+        self.publication()
+        for n in (71, 81, 91):
+            path = self.directory / f"faber-{n-1}-leaf-{n}.json"
+            path.write_text(json.dumps(dict(issue=n, scopes=[str(n)], task=f"task_{n}")))
+        with self.assertRaisesRegex(ValueError, "占位"):
+            self.reserve_fix(lineage=self.lineage)
+        path.unlink()
+        self.reserve_fix(lineage=self.lineage)
+        archived = self.directory / "faber-90-audit-exit.json"
+        archived.write_text(json.dumps(dict(record=dict(dispatch="ctx_fix"))))
+        before = {p: p.read_bytes() for p in self.directory.glob("*.json")}
+        with self.assertRaisesRegex(ValueError, "跨根"):
+            self.fail_fix()
+        self.assertEqual(before, {p: p.read_bytes() for p in self.directory.glob("*.json")})
+
+    def test_recheck_repair_shared_lock_prevents_concurrent_root_dispatch(self):
+        self.publication()
+        root = issue(70)
+        root.update(labels=[board.RUNNING], grant=2)
+        records = dict(self.records, root=70, tasks={"70": dict(status="idle", failures=0, scopes=["63"],
+                                                                task="task_70")})
+        snapshot = dict(self.snapshot, root=70, issues=[root])
+        coordinator.reserve(self.directory, 70, "claim", dict(session="owner-chat", grant=1,
+                                                              authorization=self.records["authorization"]))
+
+        def reserve(first):
+            try:
+                if first:
+                    return self.repair_step("repair", key=self.old["key"], evidence="fix", lineage=self.lineage)["next"]
+                return coordinator.coordinate(snapshot, records, self.directory, "dispatch", 70)["next"]
+            except ValueError as error:
+                self.assertIn("范围冲突", str(error))
+                return "reconcile"
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            self.assertCountEqual(executor.map(reserve, [True, False]), ["reserved", "reconcile"])
+        self.assertEqual(len(list(self.directory.glob("*-leaf-*.json"))), 1)
+        self.assertFalse(list(self.directory.glob("*.lock")))
+
     def test_code_dependency_uses_verified_start_and_not_just_integration_ancestry(self):
         self.git("init", "-b", "main")
         self.git("config", "user.name", "Test")
@@ -1020,8 +1293,30 @@ class CoordinationTests(unittest.TestCase):
         self.git("merge", "--no-ff", "-s", "ort", "-X", "theirs", "--no-edit", "work/63")
         tip = self.git("rev-parse", "HEAD")
         self.records["tests"] = passed(tip)
-        self.finish(63, branch="work/63", head=head, tests=passed(head), integrated=tip)
+        self.finish(63, branch="work/63", head=head, tests=passed(head), integrated=tip, worktree="workspace")
         self.assertIn(63, preview()["done"])
+        self.assertEqual(self.step("pr"), "reserved")
+        pr = dict(number=90, body="Refs #60", state="open", base=dict(ref="main", sha=base),
+                  head=dict(ref="stage", sha=tip, repo=dict(full_name=coordinator.REPO)))
+        self.github.side_effect = lambda *args: [pr] if len(args) == 2 else pr
+        self.ledger = self.directory / "ledger.json"
+        self.ledger.write_text(json.dumps(self.records))
+        self.leaf = self.directory / "faber-60-leaf-63.json"
+        result = self.repair_step("repair", key=task["key"], evidence="review")
+        self.legacy_leaf()
+        self.assertEqual(board.load(self.leaf)["start"], tip)
+        link = dict(run_id="run_1", task_id="task_c", id="ctx_c", follow_up_of_dispatch_id=task["dispatch"])
+        source = dict(link, task_id=task["task"], id=task["dispatch"], follow_up_of_dispatch_id=None)
+        proof = dict(target=task["dispatch"], key=result["key"], reason="review", reserved=8, sent=9,
+                     creator="owner-chat", pr=90, head=head, integrated=tip, tip=tip, task="task_c",
+                     dispatch="ctx_c", run="run_1", worker="author", evidence="send-c")
+        state = dict(branch="work/63", head=head, worktree="workspace", tree=self.git("rev-parse", head + "^{tree}"),
+                     tip=tip, status=[])
+        trace = dict(link=link, before=state, after=state, evidence="trace-c", changes=[])
+        failure = dict(origin=completion(source, 1, "succeeded", "worker_done"),
+                       completion=completion(link, 10, "failed", "done-c"), git=trace)
+        args = dict(key=result["key"], response=dict(taskId="task_c", dispatchId="ctx_c", followUpOf=task["dispatch"]),
+                    link=link, proof=proof)
         self.git("switch", "main")
         self.git("commit", "--allow-empty", "-m", "advance")
         main = self.snapshot["main"] = self.git("rev-parse", "HEAD")
@@ -1033,6 +1328,29 @@ class CoordinationTests(unittest.TestCase):
             t["revalidations"] = {main: dict(passed(new_tip), key=t["key"], head=t["head"],
                                              integrated=t["integrated"])}
         self.assertIn(63, preview()["done"])
+        pr["base"]["sha"], pr["head"]["sha"] = main, new_tip
+        self.ledger.write_text(json.dumps(self.records))
+        with self.assertRaises(ValueError):
+            self.repair_step("bind", **args)
+        saved = board.load(self.leaf)
+        for changes in (dict(start=new_tip), dict(previous_tests=passed(start)), dict(key=task["key"])):
+            self.leaf.write_text(json.dumps(dict(saved, **changes)))
+            with self.assertRaises(ValueError):
+                self.repair_step("fail-repair", failure=failure, **args)
+        self.leaf.write_text(json.dumps(saved))
+        with patch.dict(self.tasks["61"], revalidations={}):
+            self.ledger.write_text(json.dumps(self.records))
+            with self.assertRaises(ValueError):
+                self.repair_step("fail-repair", failure=failure, **args)
+        self.ledger.write_text(json.dumps(self.records))
+        settled = self.repair_step("fail-repair", failure=failure, **args)
+        archive = board.load(self.directory / settled["receipt"])
+        self.assertEqual((archive["start"], archive["previous"]["start"], archive["base"]), (tip, start, base))
+        self.assertEqual(archive["previous"]["integrated"], tip)
+        self.assertEqual(archive["key"], result["key"])
+        last = self.repair_step("repair", key=result["key"], evidence="on-new-main")
+        self.assertEqual(last["attempt"], 3)
+        self.assertEqual(board.load(self.leaf)["start"], new_tip)
         task["integrated"] = new_tip
         self.assertNotIn(63, preview()["done"])
         self.assertIn([main, head, new_tip, new_tip], self.snapshot["git"]["integrated"])

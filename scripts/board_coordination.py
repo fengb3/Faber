@@ -1,5 +1,6 @@
 """Local reservations for the single Faber coordinator. Never dispatch, push or merge."""
 import argparse
+from contextlib import ExitStack
 import json
 from pathlib import Path
 import re
@@ -59,7 +60,7 @@ def receive(directory, session, message):
     return result
 
 
-def settle(directory, records, issue, key, outcome, evidence):
+def settle(directory, records, issue, key, outcome, evidence, completion=None):
     root = records["root"]
     path = directory / f"faber-{root}-leaf-{issue}.json"
     receipt = board.load(path)
@@ -69,6 +70,15 @@ def settle(directory, records, issue, key, outcome, evidence):
                       and receipt["dispatch"] == task.get("dispatch")
                       and receipt["attempt"] == task.get("attempt") and receipt["repairs"] == task.get("repairs"),
                       "返修尚未绑定或新派工不符，保留预留并核对")
+        if "protocol" in receipt or completion is not None:
+            board.require(completion and completion["evidence"] == evidence, "缺少绑定派工完结记录")
+            repair.completed(completion, records, task["status"])
+            repair.check_execution(receipt, completion)
+            board.require(all(task.get(k) == v for k, v in receipt["active"].items()
+                              if k not in ("status", "failures")), "已绑定任务的身份、范围或起点改变")
+            if task["status"] == "failed":
+                board.require(task["failures"] == receipt["active"]["failures"] + 1, "返修失败次数不符")
+            receipt["completion"] = completion
     board.require(receipt["session"] == records["session"] and receipt["run"] == records["run"]
                   and receipt["task"] == task["task"] and receipt["key"] == key
                   and evidence and evidence.strip(), "需核对原会话、Run、Task、键和退出证据")
@@ -123,24 +133,31 @@ def repair_audit(directory, records, issue, old):
 
 
 def source_delivery(audit, old):
-    # A verified no-change failure is never itself a successful delivery.
-    if "failure" in audit:
-        delivery = audit["delivery"]
-        board.require(old["status"] == "failed" and old["failures"] == old["repairs"] == 1
+    # Recheck A without replacing C in the ledger or treating C as a delivery.
+    if old["status"] == "failed" and old.get("repairs"):
+        delivery = audit.get("delivery", audit["previous"])
+        board.require(old["failures"] == old["repairs"] == 1
                       and original_fields(audit["previous"]) == original_fields(delivery)
                       and delivery["status"] == "succeeded"
                       and audit["attempt"] == old["attempt"] == delivery["attempt"] + 1
-                      and audit["dispatch"] == old["dispatch"] and audit["repairs"] == 1,
+                      and audit["dispatch"] == old["dispatch"] and audit["repairs"] == 1
+                      and audit["active"]["key"] == old["key"]
+                      and all(old.get(k) == v for k, v in audit["active"].items() if k not in ("status", "failures"))
+                      and ("protocol" not in audit or audit.get("completion") or audit.get("failure")),
                       "失败审计与原交付不符")
         return dict(delivery, revalidations=old.get("revalidations", delivery.get("revalidations", {})))
     return old
 
 
-def check_source(snapshot, records, directory, issue, old, pending, lineage, review, strict):
+def check_source(snapshot, records, directory, issue, old, pending, lineage, review, strict,
+                 advance=None, historical=None):
     audit, audits = repair_audit(directory, records, issue, old)
     delivery = source_delivery(audit, old)
+    if advance is not None:
+        snapshot = repair.advanced_snapshot(snapshot, delivery, advance)
     tasks = {**records["tasks"], str(issue): delivery}
-    plan = board.plan(snapshot, dict(records, tasks=tasks), pending=pending)
+    plan = board.plan(snapshot, dict(records, tasks=tasks), pending=pending,
+                      verify_reservation=audit if delivery is not old else historical)
     item = plan["items"][str(issue)]
     board.require(item.get("key") == delivery["key"] and
                   (item["state"] in ("done", "waiting_acceptance") or
@@ -156,12 +173,17 @@ def check_source(snapshot, records, directory, issue, old, pending, lineage, rev
                       and (not review or review["pr"] == pr["number"])
                       and (not audit.get("pr") or audit["pr"] == pr["number"]), "原 PR 或当前集成尖端不符")
     parent = old["dispatch"]
-    if "failure" in audit:
+    if delivery is not old:
         original, _ = repair_audit(directory, records, issue, delivery)
-        if audit["lineage"]:
+        if audit.get("lineage"):
             reservation = board.load(directory / f"faber-{records['root']}-pr.json")
             repair.publication(audit["lineage"], records, original, pr, reservation)
-        repair.check_send(audit, records, original, delivery, audit["failure"])
+        board.require(audit.get("link") and audit.get("response"), "缺少已结清返修的原始发送及独立回读")
+        repair.check_send(audit, records, original, delivery, audit.get("failure"))
+        if audit.get("completion"):
+            repair.completed(audit["completion"], records, "failed")
+            repair.check_execution(audit, audit["completion"])
+            board.require(audit["completion"]["evidence"] == audit["evidence"], "退出证据与审计不符")
     if lineage is not None:
         reservation = board.load(directory / f"faber-{records['root']}-pr.json")
         link = repair.publication(lineage, records, audit, pr, reservation)
@@ -176,8 +198,9 @@ def prepare_repair(snapshot, records, directory, issue, previous_key, reason, pe
     board.require(repair.reference(reason) and old["status"] in ("succeeded", "failed")
                   and old["key"] == previous_key and old["failures"] < 2 and old.get("repairs", 0) < 2
                   and not old.get("paused"), "返修依据、尝试次数或旧任务不符")
-    audits, _, _, parent, pr = check_source(snapshot, records, directory, issue, old, pending, lineage,
-                                            records.get("review"), False)
+    audits, _, delivery, parent, pr = check_source(snapshot, records, directory, issue, old, pending, lineage,
+                                                   records.get("review"), False)
+    board.require(delivery["status"] == "succeeded", "返修须有可核实的已测试原交付")
     if any(a.get("previous", {}).get("dispatch") == old["dispatch"] for a in audits):
         return {"next": "reconcile"}
     candidate = dict(status="idle", scopes=old["scopes"], failures=0, dependency_mode=old.get("dependency_mode"))
@@ -193,9 +216,8 @@ def prepare_repair(snapshot, records, directory, issue, previous_key, reason, pe
                    grant=records["grant"], issue=issue, key=key, attempt=attempt, repairs=old.get("repairs", 0) + 1,
                    scopes=old["scopes"], base=snapshot["main"], start=item.get("start"),
                    previous=old, previous_tests=records.get("tests"), review=records.get("review"), reason=reason,
-                   pr=pr)
-    if lineage is not None:
-        receipt["lineage"] = lineage
+                   pr=pr, protocol=2, lineage=lineage, verified_source=delivery,
+                   integration_branch=records["integration_branch"])
     result = reserve(directory, root, f"leaf-{issue}", receipt)
     if result["next"] == "reserved":
         records.pop("review", None)
@@ -216,10 +238,9 @@ def bind_repair(snapshot, records, directory, issue, pending, response, link, le
     moved = receipt["base"] != snapshot["main"]
     previous = receipt["previous"]
     if moved:
-        # Only reconcile an already exited failure. A changed code start cannot be reconstructed.
-        board.require(failing and old["status"] == "succeeded" and old.get("dependency_mode") != "code"
+        # Revalidate the immutable historical start, never substitute the new tip.
+        board.require(failing and old["status"] == "succeeded"
                       and receipt["base"] == old["base"] and snapshot["main"] in old.get("revalidations", {})
-                      and key == old["key"].rsplit("/", 1)[0] + "/" + str(receipt["attempt"])
                       and board.tested(receipt["previous_tests"], receipt["previous_tests"]["sha"]),
                       "主线变化，须先复验原交付，无法证明原起点时保留预留")
         previous = dict(previous, revalidations=old["revalidations"])
@@ -233,15 +254,39 @@ def bind_repair(snapshot, records, directory, issue, pending, response, link, le
     others = [p for p in pending if p["issue"] != issue]
     board.require(len(pending) == len(others) + 1, "同一任务存在多个预留")
     lineage = resolution.get("lineage")
-    if "lineage" in receipt:
-        board.require(lineage is None or lineage == receipt["lineage"], "不可替换已预留的提交 PR 证据")
-        lineage = receipt["lineage"]
+    if "lineage" in receipt or "pr" in receipt or "protocol" in receipt:
+        board.require(lineage is None or lineage == receipt.get("lineage"), "不可替换已预留的提交 PR 证据")
+        lineage = receipt.get("lineage")
+    advance = resolution.get("advance")
+    if advance is not None:
+        board.require(not failing and not moved and receipt.get("protocol") == 2 and board.positive(receipt.get("pr"))
+                      and advance["link"] == link and resolution.get("proof")
+                      and advance["worker"] == resolution["proof"]["worker"] and advance["key"] == key
+                      and board.positive(advance["observed"]) and advance["observed"] > resolution["proof"]["sent"]
+                      and advance["evidence"] != resolution["proof"]["evidence"], "快进证据与本次返修不符")
+        tip = receipt["previous_tests"]["sha"]
+        board.require(board.sha(advance["head"]) and board.sha(tip)
+                      and (advance["head"] == receipt["start"] or
+                           board.git("merge-base", "--is-ancestor", advance["head"], tip).returncode == 1),
+                      "不能以已集成提交冒认新的返修提交")
+        if receipt["start"] is not None:
+            board.require(board.sha(receipt["start"]) and board.sha(advance["head"])
+                          and board.git("merge-base", "--is-ancestor", receipt["start"], advance["head"]).returncode == 0,
+                          "返修提交未包含预留的代码起点")
     audits, audit, delivery, _, pr = check_source(snapshot, records, directory, issue, old, others,
-                                                  lineage, receipt["review"], failing)
+                                                  lineage, receipt["review"], failing, advance, receipt if moved else None)
+    if "protocol" in receipt:
+        board.require(receipt["protocol"] == 2 and receipt["integration_branch"] == records["integration_branch"]
+                      and receipt["lineage"] == lineage and receipt["pr"] == pr
+                      and original_fields(receipt["verified_source"]) == original_fields(delivery),
+                      "预留的交付或集成分支不符")
     board.require(receipt.get("pr", pr) == pr and (moved or receipt["previous_tests"] == records.get("tests")),
                   "预留后 PR 或回归变化，需复核")
     if moved:
-        repair.check_tip(delivery, receipt["previous_tests"]["sha"], records["tests"]["sha"])
+        historic_tip = receipt["previous_tests"]["sha"]
+        repair.check_tip(delivery, historic_tip, records["tests"]["sha"])
+        board.require(board.git("merge-base", "--is-ancestor", receipt["base"], historic_tip).returncode == 0,
+                      "旧返修尖端未包含派工时主线")
     board.require(not any(a["key"] == key or a.get("previous", {}).get("dispatch") == old["dispatch"]
                           for a in audits), "返修已经归档，请核对")
     task, dispatch = link["task_id"], link["id"]
@@ -249,6 +294,7 @@ def bind_repair(snapshot, records, directory, issue, pending, response, link, le
     failure = resolution.get("failure")
     board.require(failing == (failure is not None), "失败退出必须使用 fail-repair 并提供完整证据")
     bound = dict(receipt, task=task, dispatch=dispatch, lineage=lineage, pr=pr,
+                 origin=resolution.get("origin"), advance=advance,
                  response=response, link=link, proof=resolution.get("proof"))
     repair.check_send(bound, records, audit, delivery, failure)
     active = dict(status="active", task=task, dispatch=dispatch, key=key, scopes=receipt["scopes"],
@@ -259,13 +305,15 @@ def bind_repair(snapshot, records, directory, issue, pending, response, link, le
     for field in ("branch", "worktree"):
         if field in old:
             active[field] = old[field]
-    expected = records["tests"]["sha"] if old.get("dependency_mode") == "code" else None
+    expected = receipt["previous_tests"]["sha"] if old.get("dependency_mode") == "code" else None
     board.require(receipt["start"] == expected, "返修起点已失效")
     if not moved:
         tasks = {**records["tasks"], str(issue): active}
         plan = board.plan(snapshot, dict(records, tasks=tasks), pending=others)
         board.require(issue in plan["active"], "返修键或范围已失效")
     bound["active"] = active
+    if advance:
+        board.require(board.branch_head(delivery["branch"]) == advance["head"], "返修分支再次变化")
     if failing:
         board.require(ledger and delivery["status"] == "succeeded", "缺少失败退出与原交付证据")
         failed = dict(active, status="failed", failures=old["failures"] + 1)
@@ -346,22 +394,23 @@ def follow(pr, records, main, tip):
 def coordinate(snapshot, records, directory, action, issue=None, ledger=None, response=None, link=None, **resolution):
     # Serialize the short local read/allocate/write interval, including different leaf keys.
     board.require(board.positive(records["root"]), "根编号无效")
-    lock = directory / f"faber-{records['root']}.lock"
-    try:
-        lock.mkdir()
-    except FileExistsError:
-        return {"next": "reconcile", "receipt": lock.name}
-    try:
+    with ExitStack() as locks:
+        for lock in (directory / "faber-board.lock", directory / f"faber-{records['root']}.lock"):
+            try:
+                lock.mkdir()
+            except FileExistsError:
+                return {"next": "reconcile", "receipt": lock.name}
+            locks.callback(lock.rmdir)
         if ledger and board.load(ledger) != records:
             return {"next": "reconcile", "reason": "records_changed"}
         if action == "settle":
+            if resolution.get("outcome") == "exited":
+                repair.shared_claims(directory, records, issue, snapshot, None, None)
             return settle(directory, records, issue, **resolution)
         result = decide(snapshot, records, directory, action, issue, resolution, response, link, ledger)
         if ledger and action in ("bind", "repair") and result["next"] in ("reserved", "bound"):
             replace_json(ledger, records)
         return result
-    finally:
-        lock.rmdir()
 
 
 def decide(snapshot, records, directory, action, issue, resolution, response, link, ledger):
@@ -386,10 +435,14 @@ def decide(snapshot, records, directory, action, issue, resolution, response, li
     if action in ("repair", "bind", "fail-repair"):
         board.require(claim["grant"] == records["authorization"]["source"], "原授权事件与认领不符")
     pending = board.pending_claims(directory, root)
-    if action in ("bind", "fail-repair"):
-        return bind_repair(snapshot, records, directory, issue, pending, response, link, ledger, action, resolution)
     if action in ("dispatch", "repair") and any(r["issue"] == issue for r in pending):
         return {"next": "reconcile", "issue": issue}
+    if action in ("bind", "fail-repair") and not any(r["issue"] == issue for r in pending):
+        return {"next": "reconcile", "issue": issue}
+    if action in ("dispatch", "repair", "bind", "fail-repair"):
+        repair.shared_claims(directory, records, issue, snapshot, link, resolution.get("lineage"))
+    if action in ("bind", "fail-repair"):
+        return bind_repair(snapshot, records, directory, issue, pending, response, link, ledger, action, resolution)
     if action == "repair":
         return prepare_repair(snapshot, records, directory, issue, resolution.get("key"),
                               resolution.get("evidence"), pending, resolution.get("lineage"))
@@ -458,6 +511,9 @@ def main(argv=None):
     parser.add_argument("--lineage", type=Path, help="原开发和提交 PR 的受信记录")
     parser.add_argument("--proof", type=Path, help="原协调者发送记录与返修键的对应证据")
     parser.add_argument("--failure", type=Path, help="失败、实际退出及全程无改动的证据")
+    parser.add_argument("--origin", type=Path, help="直接前序的完结及退出观测")
+    parser.add_argument("--completion", type=Path, help="当前已绑定返修的完结及退出观测")
+    parser.add_argument("--advance", type=Path, help="发送后原工作分支合法快进的观测")
     args = parser.parse_args(argv)
     try:
         source = args.message if args.action == "receive" else args.records
@@ -475,6 +531,8 @@ def main(argv=None):
             board.require(not args.lineage or binding or args.action == "repair", "来源证据仅用于返修")
             board.require(binding or not (args.proof or args.receipt or args.link), "发送证据仅用于绑定或失败对账")
             board.require(not args.failure or args.action == "fail-repair", "失败证据仅用于 fail-repair")
+            board.require((not args.origin or binding) and (not args.advance or args.action == "bind")
+                          and (not args.completion or args.action == "settle"), "返修证据与操作不符")
             if args.action != "settle":
                 view = records if binding or args.action in ("dispatch", "repair", "pr") else None
                 if binding or args.action == "repair":
@@ -484,7 +542,8 @@ def main(argv=None):
                         view = dict(records, tasks={**records["tasks"], str(args.issue): source_delivery(audit, old)})
                 snapshot = board.read_snapshot(REPO, records["root"], view)
             extra = {name: board.load(path) for name, path in
-                     (("lineage", args.lineage), ("proof", args.proof), ("failure", args.failure)) if path}
+                     (("lineage", args.lineage), ("proof", args.proof), ("failure", args.failure),
+                      ("origin", args.origin), ("completion", args.completion), ("advance", args.advance)) if path}
             board.require(all(isinstance(value, dict) and value for value in extra.values()), "返修证据不能为空")
             result = coordinate(snapshot, records, directory, args.action, args.issue, ledger=source,
                                 response=board.load(args.receipt) if binding and args.receipt else None,

@@ -325,6 +325,25 @@ class LiveReadTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             board.read_snapshot("a/../repository", 1)
 
+    def test_repair_reads_tip_without_turning_failure_into_a_delivery(self):
+        task = dict(status="failed", repairs=1, branch="work")
+        records = dict(integration_branch="stage", tasks={"2": task})
+        with patch.object(board, "branch_head", return_value=TIP) as read:
+            facts = board.git_evidence(records, MAIN)
+        read.assert_called_once_with("stage")
+        self.assertEqual(facts, dict(heads={"stage": TIP}, integrated=[]))
+
+    def test_repair_preserves_live_head_and_checks_only_audited_commit(self):
+        worker, live = "c" * 40, "e" * 40
+        task = dict(status="succeeded", head=worker, branch="work", integrated=TIP)
+        records = dict(integration_branch="stage", tasks={"2": task})
+        with patch.object(board, "branch_head", side_effect=[TIP, live]), \
+                patch.object(board, "git", side_effect=[subprocess.CompletedProcess([], c) for c in (1, 0, 0, 0)]):
+            facts = board.git_evidence(records, MAIN)
+        self.assertEqual(facts["heads"]["work"], live)
+        self.assertEqual(facts["integrated"], [[MAIN, worker, TIP, TIP]])
+        self.assertEqual(board.evidence(task, records, dict(git=facts, main=MAIN)), "missing_or_stale_commit")
+
     def test_git_requires_current_refs_and_ancestry(self):
         records = dict(integration_branch="stage", tasks={
             "2": dict(status="succeeded", branch="worker", integrated="d" * 40)})
