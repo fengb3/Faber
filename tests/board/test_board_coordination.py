@@ -64,6 +64,8 @@ class CoordinationTests(unittest.TestCase):
         task = self.tasks[str(n)]
         task.update(status="active", key=key, base=self.snapshot["main"], attempt=task["failures"] + 1,
                     dispatch=f"ctx_{n}_{task['failures']}")
+        if task.get("dependency_mode") != "code":
+            task["start"] = self.snapshot["main"]
 
     def finish(self, n, **changes):
         task = self.tasks[str(n)]
@@ -71,6 +73,18 @@ class CoordinationTests(unittest.TestCase):
         result = coordinator.coordinate(None, self.records, self.directory, "settle", n,
                                         key=task["key"], outcome="exited", evidence="worker_done")
         self.assertEqual(result["next"], "settled")
+
+    def synthetic_start(self, branch, start, head):
+        facts = self.snapshot["git"]
+        if "starts" not in facts:
+            facts["starts"] = {}
+
+            def git(*args):
+                self.assertEqual(args[:2], ("merge-base", "--is-ancestor"))
+                return subprocess.CompletedProcess(args, int(list(args[2:]) not in facts["starts"].values()))
+
+            self.enterContext(patch.object(board, "git", git))
+        facts["starts"][branch] = [start, head]
 
     def test_ready_is_only_a_claim_and_replay_cannot_relaunch_after_crash(self):
         with self.assertRaises(ValueError):
@@ -143,21 +157,28 @@ class CoordinationTests(unittest.TestCase):
         self.git("config", "core.hooksPath", "unused-hooks")
         self.git("commit", "--allow-empty", "-m", "base")
         base = self.snapshot["main"] = self.git("rev-parse", "HEAD")
+        raw_git = board.git
+        self.enterContext(patch.object(board, "git", lambda *args: raw_git("-C", str(self.directory), *args)))
         self.start()
         for n in (61, 62):
             self.dispatch(n)
             head = self.commit(f"work/{n}", base, str(n))
+            # Identical tree, no ancestry from the recorded launch.
+            unrelated = self.git("commit-tree", "HEAD^{tree}", "-m", "unrelated")
+            before = self.saved_json()
+            with self.assertRaises(ValueError):
+                self.finish(n, status="succeeded", branch=f"work/{n}", head=unrelated,
+                            tests=passed(unrelated), integrated=unrelated, acceptance="not_required")
+            self.assertEqual(before, self.saved_json())
             self.finish(n, status="succeeded", branch=f"work/{n}", head=head,
                                       tests=passed(head), integrated=head, acceptance="not_required")
         self.git("switch", "-c", "stage", "work/61")
         with self.assertRaises(subprocess.CalledProcessError):
             self.git("merge", "--no-edit", "work/62")
         self.assertEqual(self.git("diff", "--name-only", "--diff-filter=U"), "shared")
-        raw_git = board.git
 
         def preview():
-            with patch.object(board, "git", lambda *args: raw_git("-C", str(self.directory), *args)):
-                self.snapshot["git"] = board.git_evidence(self.records, self.snapshot["main"])
+            self.snapshot["git"] = board.git_evidence(self.records, self.snapshot["main"])
             return board.plan(self.snapshot, self.records)
 
         self.records["tests"] = passed(self.git("rev-parse", "HEAD"))
@@ -193,6 +214,7 @@ class CoordinationTests(unittest.TestCase):
         for n in (61, 62, 63):
             self.dispatch(n)
             head = f"{n:040x}"
+            self.synthetic_start(str(n), self.tasks[str(n)]["start"], head)
             self.finish(n, status="succeeded", branch=str(n), head=head,
                                       tests=passed(head), integrated=tip, acceptance="not_required")
             self.snapshot["git"]["heads"][str(n)] = head
@@ -340,6 +362,7 @@ class CoordinationTests(unittest.TestCase):
         self.records["tests"] = passed(tip)
         self.snapshot["git"] = dict(heads={"stage": tip, "work": tip},
                                     integrated=[[self.snapshot["main"], tip, tip, tip]])
+        self.synthetic_start("work", self.snapshot["main"], tip)
         self.finish(61, status="succeeded", failures=0, head=tip, tests=passed(tip),
                     branch="work", integrated=tip, acceptance="not_required")
         self.assertEqual(board.plan(self.snapshot, self.records)["done"], [61])
@@ -430,6 +453,7 @@ class CoordinationTests(unittest.TestCase):
         self.records["tests"] = passed(tip)
         self.snapshot["git"] = dict(heads={"stage": tip, "work": tip},
                                     integrated=[[self.snapshot["main"], tip, tip, tip]])
+        self.synthetic_start("work", self.snapshot["main"], tip)
         self.finish(60, status="succeeded", head=tip, tests=passed(tip),
                     branch="work", integrated=tip, acceptance="pending")
         self.assertEqual(self.step("pr"), "reserved")
@@ -475,7 +499,8 @@ class CoordinationTests(unittest.TestCase):
             args = ("--issue", str(n))
             self.assertEqual(run("dispatch", *args), "reserved")
             receipt = board.load(self.directory / f"faber-60-leaf-{n}.json")
-            workers[n] = dict(key=receipt["key"], dispatch=f"fake-{n}", status="active", base=receipt["base"])
+            workers[n] = dict(key=receipt["key"], dispatch=f"fake-{n}", status="active", base=receipt["base"],
+                              start=self.snapshot["main"])
             # Reconstruct from disk after launch but before the active write.
             self.assertEqual(run("dispatch", *args), "reconcile")
             self.tasks[str(n)].update(workers[n])
@@ -486,6 +511,7 @@ class CoordinationTests(unittest.TestCase):
             task.update(status="succeeded")
             self.assertNotIn(n, board.plan(self.snapshot, self.records)["done"])
             head = f"{n:040x}"
+            self.synthetic_start(str(n), self.snapshot["main"], head)
             task.update(branch=str(n), head=head, integrated=tip, tests=passed(head), acceptance="not_required")
             self.snapshot["git"]["heads"][str(n)] = head
             self.snapshot["git"]["integrated"].append([self.snapshot["main"], head, tip, tip])
@@ -658,9 +684,9 @@ class CoordinationTests(unittest.TestCase):
         process.assert_not_called()
 
     def publication(self):
-        self.enterContext(patch.object(board, "git", return_value=subprocess.CompletedProcess([], 0, b"b" * 40)))
         self.tasks["63"]["worktree"] = "workspace-63"
         self.prepare_pr()
+        self.enterContext(patch.object(board, "git", return_value=subprocess.CompletedProcess([], 0, b"b" * 40)))
         self.assertEqual(self.step("pr"), "reserved")
         self.github.side_effect = lambda *args: [self.pr] if len(args) == 2 else self.pr
         self.review()
@@ -713,6 +739,95 @@ class CoordinationTests(unittest.TestCase):
         self.proof = dict(target=self.old["dispatch"], key=self.key, reason="finding", reserved=8, sent=9,
                           creator="owner-chat", pr=90, head=self.old["head"], integrated="f" * 40, tip="f" * 40,
                           task="task_fix", dispatch="ctx_fix", run="run_1", worker="author", evidence="send-c")
+
+    def test_reserved_start_order_preserves_original_through_legacy_publication(self):
+        self.publication()
+        archive = next(p for p in self.directory.glob("*-audit-*.json") if board.load(p)["issue"] == 63)
+        audit = board.load(archive)
+        self.assertIsNone(audit["start"])
+        self.assertEqual(audit["record"]["start"], audit["base"])
+        self.assertEqual(audit["record"], board.load(self.ledger)["tasks"]["63"])
+        legacy = archive.with_name("faber-60-audit-" + "1" * 32 + ".json")
+        archive.rename(legacy)
+        original = legacy.read_bytes()
+        self.reserve_fix()
+        self.legacy_leaf()
+        self.assertIsNone(board.load(self.leaf)["start"])
+        self.assertEqual(self.fail_fix()["next"], "failed")
+        before = self.saved_json()
+        self.assertEqual(self.fail_fix()["next"], "reconcile")
+        self.assertEqual(before, self.saved_json())
+        self.assertEqual(legacy.read_bytes(), original)
+        self.assertNotIn(63, board.plan(self.snapshot, board.load(self.ledger))["done"])
+
+    def test_reserved_start_conflicts_do_not_settle_or_unlock(self):
+        self.start()
+        self.dispatch(61)
+        path = self.directory / "faber-60-leaf-61.json"
+        receipt = board.load(path)
+        task = self.tasks["61"]
+        head = "b" * 40
+        task.update(status="succeeded", branch="work", head=head, tests=passed(head),
+                    integrated=head, acceptance="not_required")
+        self.synthetic_start("work", task["base"], head)
+        for key, value in (("start", None), ("start", head), ("start", False),
+                           ("base", head), ("dependency_mode", "code"), ("tests", passed(task["base"])),
+                           ("head", "e" * 40)):
+            with self.subTest(field=key, value=value), patch.dict(task, {key: value}):
+                before = self.saved_json()
+                with self.assertRaises(ValueError):
+                    self.finish(61)
+                self.assertEqual(before, self.saved_json())
+        for invalid in ({k: v for k, v in receipt.items() if k != "start"},
+                        dict(receipt, start=task["base"]), dict(receipt, start="")):
+            path.write_text(json.dumps(invalid))
+            before = self.saved_json()
+            with self.assertRaises(ValueError):
+                self.finish(61)
+            self.assertEqual(before, self.saved_json())
+            pending = board.pending_claims(self.directory, 60)
+            plan = board.plan(self.snapshot, self.records, pending=pending)
+            self.assertIn("already_claimed", plan["items"]["61"]["reasons"])
+            self.assertIn("waiting:#61", plan["items"]["63"]["reasons"])
+
+    def test_reserved_start_missing_or_forged_audit_preserves_pending_repair(self):
+        self.publication()
+        self.reserve_fix(lineage=self.lineage)
+        path = next(p for p in self.directory.glob("*-audit-*.json") if board.load(p)["issue"] == 63)
+        audit = board.load(path)
+        missing = {k: v for k, v in audit.items() if k != "start"}
+        for invalid in (missing, dict(audit, start=self.old["start"]), dict(audit, start=False),
+                        dict(audit, protocol=2), dict(audit, base=self.old["integrated"]),
+                        dict(audit, record=dict(self.old, start=None)), dict(audit, evidence="")):
+            path.write_text(json.dumps(invalid))
+            before = self.saved_json()
+            for _ in range(2):
+                with self.assertRaises(ValueError):
+                    self.fail_fix()
+                self.assertEqual(before, self.saved_json())
+        # Even matching copies cannot turn a missing or unrelated launch into proof.
+        missing = {k: v for k, v in self.old.items() if k != "start"}
+        for forged in (missing, dict(self.old, start=None), dict(self.old, start="short"),
+                       dict(self.old, start=self.old["head"]), dict(self.old, start=self.old["integrated"]),
+                       dict(self.old, start="e" * 40)):
+            path.write_text(json.dumps(dict(audit, record=forged)))
+            with self.subTest(start=forged.get("start")), self.assertRaises(ValueError):
+                coordinator.repair_audit(self.directory, self.records, 63, forged)
+
+    def test_reserved_start_repair_cannot_inherit_an_initial_start(self):
+        self.publication()
+        self.reserve_fix(lineage=self.lineage)
+        args = self.failed_binding(dict(key=self.key, response=self.send, link=self.link, proof=self.proof))
+        records = board.load(self.ledger)
+        task = records["tasks"]["63"]
+        self.assertNotIn("start", task)
+        for start in (None, self.old["base"], self.old["head"], self.proof["tip"]):
+            with self.subTest(start=start), patch.dict(task, start=start):
+                self.ledger.write_text(json.dumps(records))
+                before = self.saved_json()
+                with self.assertRaises(ValueError):
+                    self.repair_step("settle", **args)
+                self.assertEqual(before, self.saved_json())
 
     def test_publication_repair_legacy_reservation_keeps_real_parent(self):
         self.publication()
@@ -1319,6 +1434,15 @@ class CoordinationTests(unittest.TestCase):
             self.assertEqual(self.repair_step("bind", **args, advance=advance)["next"], "bound")
         self.assertEqual(board.load(self.leaf)["advance"], advance)
 
+    def test_reserved_start_direct_rechecks_actual_git_base_after_failed_repair(self):
+        self.single_leaf_repair()
+        leaf = board.load(self.directory / "faber-60-leaf-60.json")
+        self.assertIsNone(leaf["start"])
+        self.assertNotIn("start", leaf["previous"])
+        self.assertEqual(leaf["verified_source"]["start"], self.git("rev-parse", "main"))
+        self.assertNotEqual(leaf["previous_tests"]["sha"], leaf["verified_source"]["start"])
+        self.assertEqual(leaf["previous"]["status"], "failed")
+
     def test_recheck_repair_single_leaf_bound_failure_keeps_delivery(self):
         self.single_leaf_repair()
 
@@ -1343,6 +1467,8 @@ class CoordinationTests(unittest.TestCase):
         self.enterContext(patch.object(board, "git", lambda *a: raw_git("-C", str(self.directory), *a)))
         self.start()
         self.dispatch(60)
+        self.assertIsNone(board.pending_claims(self.directory, 60)[0]["start"])
+        self.tasks["60"]["start"] = self.git("rev-parse", "HEAD")
         tip = self.commit("work", base, "original")
         self.git("branch", "stage", tip)
         self.records["tests"] = passed(tip)
@@ -1528,6 +1654,15 @@ class CoordinationTests(unittest.TestCase):
         self.records["tests"] = passed(tip)
         task.update(status="succeeded", branch="wrong", start=base, head=wrong, tests=passed(wrong),
                     integrated=tip, acceptance="not_required")
+        leaf = self.directory / "faber-60-leaf-63.json"
+        reserved = board.load(leaf)
+        for invalid in (dict(reserved, start=None), {k: v for k, v in reserved.items() if k != "start"}):
+            leaf.write_text(json.dumps(invalid))
+            before = self.saved_json()
+            with self.assertRaises(ValueError):
+                self.finish(63)
+            self.assertEqual(before, self.saved_json())
+        leaf.write_text(json.dumps(reserved))
         with self.assertRaises(ValueError):
             self.finish(63)
         task["start"] = start

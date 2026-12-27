@@ -60,6 +60,26 @@ def receive(directory, session, message):
     return result
 
 
+def check_start(receipt, task):
+    # dispatch always writes start, including an explicit null before a main-based launch.
+    mode = task.get("dependency_mode")
+    code = mode == "code"
+    board.require("start" in receipt and board.valid_start(task) and receipt.get("base") == task["base"]
+                  and receipt["start"] == (task["start"] if code else None)
+                  and ("previous" in receipt) == bool(task.get("repairs")), "原预留、基线或开工起点不符")
+    if "previous" not in receipt:
+        board.require(not {"active", "repairs", "protocol", "verified_source", "previous_tests"} & receipt.keys(),
+                      "原派工混入返修记录")
+        return
+    active = receipt["active"]
+    board.require(active["dependency_mode"] == mode == receipt["previous"].get("dependency_mode")
+                  and active["base"] == receipt["base"] and board.valid_start(active)
+                  and active["repairs"] == receipt["repairs"] == task["repairs"]
+                  and (not code or (active["start"] == receipt["start"]
+                                    and board.tested(receipt["previous_tests"], receipt["start"]))),
+                  "返修绑定与原依赖模式或已测起点不符")
+
+
 def settle(directory, records, issue, key, outcome, evidence, completion=None):
     root = records["root"]
     path = directory / f"faber-{root}-leaf-{issue}.json"
@@ -94,9 +114,12 @@ def settle(directory, records, issue, key, outcome, evidence, completion=None):
     if outcome == "exited":
         board.require(task["status"] in ("failed", "cancelled", "succeeded") and task["key"] == key
                       and task["dispatch"], "派工尚未结清")
-        if task["status"] == "succeeded" and receipt.get("start"):
-            board.require(task.get("start") == receipt["start"] and task.get("dependency_mode") == "code",
-                          "工作树实际起点与已验证集成点不同")
+        check_start(receipt, task)
+        if task["status"] == "succeeded":
+            head = task.get("head")
+            board.require(board.sha(head) and board.tested(task.get("tests"), head)
+                          and ("start" not in task or board.strict_ancestor(task["start"], head)),
+                          "未核实工作提交测试或开工起点")
     else:
         board.require(outcome == "not_started" and task["status"] in ("idle", "failed")
                       and task.get("key") != key, "须确认该尝试从未启动")
@@ -133,7 +156,7 @@ def repair_audit(directory, records, issue, old):
                   and audit["run"] == records["run"] and audit["authorization"] == records["authorization"]
                   and audit.get("grant", records["grant"]) == records["grant"]
                   and audit["task"] == old["task"] and audit["base"] == old["base"]
-                  and audit["scopes"] == old["scopes"] and audit.get("start") == old.get("start")
+                  and audit["scopes"] == old["scopes"]
                   and repair.reference(audit["evidence"]) and original_fields(audit["record"]) == original_fields(old)
                   and board.positive(old["attempt"]) and old["key"].endswith("/" + str(old["attempt"]))
                   and old["status"] in ("succeeded", "failed") and type(old["failures"]) is int
@@ -141,6 +164,7 @@ def repair_audit(directory, records, issue, old):
                   and all(a is audit or a["outcome"] != "exited" or a["record"]["dispatch"] != old["dispatch"]
                           for a in audits)
                   and board.sha(old["base"]), "原任务、预留、起点或交付与审计不符")
+    check_start(audit, old)
     return audit, audits
 
 
