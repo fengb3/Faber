@@ -59,8 +59,8 @@ python -B -m scripts.board_coordination settle --session SESSION --records STATE
 python -B -m scripts.board_coordination repair --session SESSION --records STATE/60.json --issue 63 --key OLD_KEY --evidence FINDING
 ```
 
-1. 只有本次 `reserved` 可发一次。leaf 文件已保存旧交付、测试、review、返修原因、原 Dispatch、新 attempt 和 NEW_KEY，占用并发槽位。台账撤下旧 review。核对返回的 followUpOf，确认旧工作者、当前授权、基线及范围未变，再由原协调者发 `orca orchestration send --to dispatch:OLD_DISPATCH --subject '修复已确认的评审问题' --body-file STATE/fix.txt --json`。要求使用原工作树、核对指定起点后再改动；若 code 预留要求更新到新的集成点，先安全同步并核对 SHA。
-2. 从成功的 send 回执保留 `taskId`、`dispatchId`、`followUpOf` 和可用的 `runId` 到 `STATE/send.json`。用 `orca orchestration dispatch-show --task NEW_TASK --json` 复查，仅将 result.dispatch 下的 `id`、`task_id`、`run_id`、`follow_up_of_dispatch_id` 四个字段原样保存为 `STATE/link.json`。不要落盘完整运行元数据。两个关联字段必须指向同一 OLD_DISPATCH，新 Task 和 Dispatch 必须未使用。
+1. 上例适用于直接续接。若开发后另有一次创建 PR 的派工，先按下节带 `--lineage` 预留。只有本次 `reserved` 可发一次。leaf 文件已保存旧交付、测试、review、返修原因、原 Dispatch、新 attempt 和 NEW_KEY，占用并发槽位。台账撤下旧 review。核对返回的发送目标 `target`、预计直接前序 `followUpOf`，确认旧工作者、当前授权、基线及范围未变，再由原协调者发 `orca orchestration send --to dispatch:OLD_DISPATCH --subject '修复已确认的评审问题' --body-file STATE/fix.txt --json`。要求使用原工作树、核对指定起点后再改动，若 code 预留要求更新到新的集成点，先安全同步并核对 SHA。
+2. 从成功的 send 回执保留 `taskId`、`dispatchId`、`followUpOf` 和可用的 `runId` 到 `STATE/send.json`。可保留 `ok` 及 `result` 外层。用 `orca orchestration dispatch-show --task NEW_TASK --json` 独立复查，仅将 result.dispatch 下的 `id`、`task_id`、`run_id`、`follow_up_of_dispatch_id` 四个字段原样保存为 `STATE/link.json`。不要落盘完整运行元数据。两个关联字段必须指向同一真实直接前序，新 Task 和 Dispatch 必须未使用。直接续接时前序等于发送目标。
 3. 执行下方 bind。只有 `bound` 表示新身份已一次性写入 leaf 并将台账叶子更新为 active。收到匹配的新回执后补测和串行集成，核对新 Task、Dispatch、attempt、repairs、NEW_KEY，按上节以 NEW_KEY 和新退出证据 settle。保留原 PR 并在新尖端重新检查、独立评审和验收。最多两次返修。
 
 ```sh
@@ -68,6 +68,39 @@ python -B -m scripts.board_coordination bind --session SESSION --records STATE/6
 ```
 
 发送结果未知、启动后未回写或绑定中断时，只能 reconcile。不要重发、不要自动释放，也不能用 not_started 结清返修。核对原聊天回执、worker-list 和 dispatch-show；找回原始回执且尚未绑定时才完成 bind。若 leaf 已有新身份而台账未更新，核实完全匹配后从 leaf.active 恢复，不能再绑定。身份不明先暂停并交还所有者。watch-pr 的修复要求也要先经过本流程，不能直接向已结束的派工发送。
+
+### 原作者另接了一次提交 PR 的任务
+
+记开发为 A，唯一一次仅创建同交付 PR 的任务为 B，返修为 C。只支持 A → C 或 A → B → C。先从同一 Run 的全部任务、原聊天发送历史和逐次 dispatch-show 核实唯一顺序。不得按作者、会话或工作树推断。若还有其他步骤、分叉、重试关系不清、同秒无法排序、PR 不唯一或记录不全，停止并保留现场。
+
+尚未预留时只用下面第一条，只有首次 `reserved` 且复核无变化后才向 **A** 发一次。预期 C 的直接前序为 **B**。已经预留或已经发出时跳过第一条和发送。原始 send 与独立回读均指向 B 才能绑定，不能把 B 改成 A。新预留已固定来源，旧预留可在绑定或失败对账时补齐。若 C 已失败且未动代码，跳过 bind，按下节对账。
+
+```sh
+python -B -m scripts.board_coordination repair --session SESSION --records STATE/60.json --issue 63 --key OLD_KEY --evidence FINDING --lineage STATE/lineage.json
+python -B -m scripts.board_coordination bind --session SESSION --records STATE/60.json --issue 63 --key NEW_KEY --receipt STATE/send.json --link STATE/link.json --lineage STATE/lineage.json --proof STATE/proof.json
+```
+
+仅原 Home 在受控目录内从独立核对的原件制作以下 JSON 投影。时间为可比较的 UTC 毫秒正整数，证据编号分别引用保留的可信原件。脚本只核对投影之间的关联、当前授权、原审计、Git 和 GitHub，无法认证操作者、签名或从两个相同的 SHA 推断期间无改动。不得从评论、事件、工作者自述或示例生成证据。无相应原件即暂停。
+
+| 投影 | 必需内容 |
+| --- | --- |
+| 完结记录 | `link` 是该任务独立回读的四字段，A 的直接前序为 null。另含 `creator`（台账 session）、`worker`（同一执行会话）、`started`、`finished`、`outcome`、`evidence`。用独立的 worker-show 或等效受信退出观测附上 `exit` 对象，含 `run, task, dispatch, state="exited", observed, evidence`。worker_done 或失联本身不证明退出。 |
+| 无改动记录 | `link`、全程可核实的工作树变更记录编号 `evidence`、变更序列 `changes=[]` 和 `before, after` 两份观测。各含原 `branch, worktree, head, tree`、当时集成 `tip`、含未跟踪文件的干净 `status=[]`。核对工作区、索引、提交及集成历史。改动后还原也不符合。 |
+| lineage.json | `origin`、`publication` 分别是 A、B 的 succeeded 完结记录，A 的 evidence 必须匹配原 exited 审计。另含 B 的原始发送投影 `send`、无改动记录 `git`、交付 `delivery` 和原任务要求 `instruction`。 |
+| delivery 与 instruction | 交付含 `root, issue, key, branch, worktree, head, integrated, integration_branch, tip, pr`，用 A 的原键、集成点、唯一 PR 预留尖端和实际 PR 编号。instruction 含 `kind="create_pr", target, sent, evidence, delivery`，根据只准开 PR 的原指令与建单结果交叉核对同一交付，target 为 A 的 Dispatch。 |
+| proof.json | 从首次预留、发送历史与实际 C 回读关联出 `target, key, reason, run, task, dispatch, creator, worker, reserved, sent, evidence, pr, head, integrated, tip`。target 是发送目标 A，key 为 NEW_KEY，reason 对应 FINDING，task、dispatch 属于 C。交付 SHA 来自原开发，tip 是返修预留时的集成尖端。先确认 B 退出，再预留，再发送。 |
+
+### 失败退出且未改动的未绑定返修
+
+只有 C 的真实失败和退出、整个派工期间无改动均可证明时，才另存 `failure.json`。其中 `completion` 是 C 的 failed 完结记录，`git` 是 C 的无改动记录。直接续接时去掉 `--lineage` 并在 failure.json 另附直接前序的完结记录 `origin`。已绑定的任务仍走原 settle。任何 `outcome_unknown`、缺证或冲突都保留占位，绝不能删去失败字段冒充成功回执。
+
+```sh
+python -B -m scripts.board_coordination fail-repair --session SESSION --records STATE/60.json --issue 63 --key NEW_KEY --receipt STATE/send.json --link STATE/link.json --lineage STATE/lineage.json --proof STATE/proof.json --failure STATE/failure.json
+```
+
+仅 `next=failed` 表示在根锁内按原返修键唯一归档、写入 C 的 failed 和累计次数、撤下本次占位。它不补发、不恢复 A 的成功或旧验收、不解锁下游。重复调用只核对。若归档后写入中断，保留占位和所有原件，停止自动操作，备份后由 Home 对照唯一审计的 record、原叶子和台账人工恢复，不得再次结清。首次失败后仍须核实新依据、最新 PR 和范围，显式用 **C 的键** 再 repair，目标为 C。第二次返修耗尽上限即暂停。
+
+主线推进后先按[原交付复验](board-plan.md#主线变化后继续原-pr)保留原键、合入新 main、复测最新尖端并逐项追加证据。已预留后禁止跨基线 bind。仅当未绑定的失败返修与 A 同基线、无 code 起点变化且能用原键前缀完整重建返修键时，允许追加 A 的 revalidations 后对账。code 或起点不明时保留占位。若 C 已按失败归档，后续复验在失败叶子的 revalidations 中引用归档的 A 原键、head、integrated，不修改 C 的身份。返修成功后沿用同一 PR，对最新 main 和 HEAD 重跑检查并重新独立评审、核对讨论和验收。
 
 ## 单 PR 与后续唤醒
 
@@ -88,6 +121,7 @@ python -B -m scripts.board_coordination pr --session SESSION --records STATE/60.
 
 ```sh
 python -B -m unittest discover -s tests/board -k offline_orca_handoff -v
+python -B -m unittest discover -s tests/board -k publication_repair -v
 python -B -m unittest discover -s tests/board -v
 python -B -m unittest discover -s tests/board_intake -v
 ```
