@@ -117,6 +117,11 @@ def branch_head(branch):
     return result.stdout.decode().strip() if result.returncode == 0 else None
 
 
+def strict_ancestor(start, head):
+    return (sha(start) and sha(head) and start != head
+            and git("merge-base", "--is-ancestor", start, head).returncode == 0)
+
+
 def git_evidence(records, main):
     """Read local integration and worker refs. Never fetch or check out a branch."""
     facts = {"heads": {}, "integrated": []}
@@ -145,11 +150,11 @@ def git_evidence(records, main):
                 continue
             # Different leaves may share an integration tuple. Keep this proof branch-specific.
             facts.setdefault("advances", {})[worker] = [observed, head]
-        if task.get("dependency_mode") == "code":
-            start = task.get("start")
-            if (not sha(start) or start == head
-                    or git("merge-base", "--is-ancestor", start, head).returncode != 0):
+        if task.get("dependency_mode") == "code" or "start" in task or task.get("repairs"):
+            start = work_base(task)
+            if not strict_ancestor(start, head):
                 continue
+            facts.setdefault("starts", {})[worker] = [start, head]
         # A main-only commit cannot prove that a worker delivered a change.
         if (git("merge-base", "--is-ancestor", head, main).returncode == 1
                 and all(git("merge-base", "--is-ancestor", a, b).returncode == 0
@@ -318,6 +323,30 @@ def tested(test, commit):
             and isinstance(test.get("run"), str) and bool(test["run"].strip()))
 
 
+def work_base(task):
+    """A resumed worker must extend its last delivery, even without a code dependency."""
+    if task.get("repairs") and task.get("dependency_mode") != "code":
+        return task.get("repair_from")
+    return task.get("start")
+
+
+def valid_start(task):
+    if not sha(task.get("base")):
+        return False
+    mode = task.get("dependency_mode")
+    if "repair_from" in task and (not task.get("repairs") or mode == "code" or not sha(task["repair_from"])):
+        return False
+    if mode == "code":
+        return sha(task.get("start"))
+    if mode not in (None, "order"):
+        return False
+    # Old failed repairs may lack a source head. They cannot count as a delivery.
+    if task.get("repairs"):
+        return (positive(task["repairs"]) and "start" not in task
+                and (task.get("status") != "succeeded" or "repair_from" in task))
+    return task.get("start") == task["base"]
+
+
 def evidence(task, records, snapshot):
     facts = snapshot["git"]
     branch = records["integration_branch"]
@@ -329,6 +358,10 @@ def evidence(task, records, snapshot):
         return "missing_or_stale_commit"
     if not tested(task.get("tests"), head):
         return "worker_tests"
+    if records.get("repo", "").casefold() == FABER.casefold():
+        start = work_base(task)
+        if not valid_start(task) or start == head or facts.get("starts", {}).get(worker) != [start, head]:
+            return "start_unverified"
     if "observed_head" in task and facts.get("advances", {}).get(worker) != [task["observed_head"], head]:
         return "integration_unverified"
     if [snapshot["main"], head, commit, tip] not in facts["integrated"]:
@@ -492,6 +525,9 @@ def plan(snapshot, records=None, limit=3, pending=(), *, verify_reservation=None
                         and proof.get("head") == task.get("head") and proof.get("integrated") == task.get("integrated")
                         and sha(task["base"])):
                     base = task["base"]
+                else:
+                    result["reasons"].append("stale_dispatch")
+                    continue
             identity = [base, snapshot.get("authorization"), parent["grant"], epochs, scopes, inputs]
             mode = task.get("dependency_mode")
             if mode not in (None, "order", "code") or (repo == FABER.casefold() and inputs and not mode):

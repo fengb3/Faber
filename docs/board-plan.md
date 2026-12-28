@@ -67,6 +67,7 @@ Faber 在线快照顶层的 `authorization` 包括 Issue 节点 `node`、原始�
 {
   "status": "succeeded", "scopes": ["src/a.cs"], "failures": 0,
   "task": "<Orca Task ID>", "base": "<派工时 main 完整 SHA>", "attempt": 1,
+  "start": "<普通无代码前置派工在改动前核实的 HEAD>",
   "dispatch": "<Orca Dispatch ID>", "key": "<本次认领的 key>",
   "branch": "worker/2", "head": "<工作分支完整 SHA>",
   "tests": {"sha": "<同一 head>", "result": "passed", "run": "<可核对的测试记录标识>"},
@@ -76,6 +77,10 @@ Faber 在线快照顶层的 `authorization` 包括 Issue 节点 `node`、原始�
 ```
 
 Faber 有前置的叶子必须选 `dependency_mode`。纯顺序依赖为 `order`；需要前置代码为 `code`。后者预留时把已验证的集成尖端绑定到派工键，工作者在首次改动前核实并记录实际起点 `start`，不得用主线 `base` 代替。在线验证 start 必须是工作提交的严格祖先。#63 属于 code。历史记录缺少该信息时，先核对原工作树起点与证据，不得猜测。已结束派工的返修按[协调手册](board-coordination.md)预留和绑定，不复用旧 Task 或 Dispatch。
+
+Faber 普通无前置和 `order` 派工的实际 start 必须等于派工时的 base，不加入原键。非代码返修按[绑定格式](board-coordination.md#核对预留和实际开工点)保留原工作树身份，使用上次成功交付的工作提交 `repair_from`，不复制普通派工的 start。
+
+预览按工作分支核对严格祖先证明。非代码返修检查 `git.starts[分支名] = [repair_from, head]`，其他交付检查 `[start, head]`。即使集成记录相同，也不能借用另一分支的证明。缺证、复用原提交或改到旁支时不能进入 done 或解锁下游。旧离线快照缺少 Git 证明时，保留原件并在可信仓库重新读取 Git。缺少绑定依据时须停下核对，不能手填通过。
 
 在台账顶层补充同结构的 `tests`，对应当前 `integration_branch` 分支尖端的回归结果。所有 SHA 均为 40 位小写十六进制。在线模式核对本地工作分支最新提交，要求它尚未进入 `main`，并验证工作提交是集成提交的祖先或自身，集成提交和当前 GitHub `main` 均被集成分支包含。请保留提交历史，压缩或 cherry-pick 后的不同 SHA 无法证明原提交已集成。离线快照的 `git.heads` 映射本地分支名到 SHA，`git.integrated` 每个通过核对的条目依次为 `[main, head, integrated, 集成分支尖端]`。集成分支推进后重跑回归并刷新快照。
 

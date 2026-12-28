@@ -69,6 +69,74 @@ class PlannerTests(unittest.TestCase):
         self.complete(1)
         self.assertEqual(self.preview()["done"], [1])
 
+    def test_reserved_start_requires_branch_proof_and_original_key_after_main_advances(self):
+        self.setup_graph([2, 3])
+        self.nodes[3]["blocked_by"] = [2]
+        self.nodes[1]["author"] = self.records["owner"] = board.OWNER_ID
+        self.snapshot["repo"] = self.records["repo"] = board.FABER
+        self.snapshot["authorization"] = self.records["authorization"] = dict(source=101)
+        self.tasks[3]["dependency_mode"] = "order"
+        self.claim(2)
+        task = self.tasks[2]
+        original = task["key"]
+        head = "c" * 40
+        task.update(status="succeeded", base=MAIN, start=MAIN, branch="work", head=head,
+                    integrated=TIP, tests=self.passed(head), acceptance="not_required")
+        self.git["heads"]["work"] = head
+        self.git["integrated"] = [[MAIN, head, TIP, TIP]]
+        self.git["starts"] = {"other": [MAIN, head]}
+        for invalid in ({}, {"start": None}, {"start": TIP}, {"start": MAIN}):
+            with patch.dict(task, invalid):
+                if not invalid:
+                    del task["start"]
+                self.reason(2, "start_unverified")
+                self.reason(3, "waiting:#2")
+        self.git["starts"]["work"] = [MAIN, head]
+        self.assertEqual(self.preview()["ready"], [3])
+        main, tip = "d" * 40, "e" * 40
+        self.snapshot["main"] = main
+        self.git["integrated"] = [[main, head, TIP, tip]]
+        self.git["heads"]["stage"] = tip
+        self.records["tests"] = self.passed(tip)
+        self.reason(2, "stale_dispatch")
+        with patch.dict(self.records["tasks"], {"2": dict(status="idle", failures=0, scopes=task["scopes"])}):
+            new_key = self.preview()["items"]["2"]["key"]
+        with patch.dict(task, key=new_key):
+            self.reason(2, "stale_dispatch")
+        task["revalidations"] = {main: dict(self.passed(tip), key=original, head=head, integrated=TIP)}
+        self.assertEqual(self.preview()["ready"], [3])
+        self.assertEqual(self.preview()["items"]["2"]["key"], original)
+        for changed in (main, tip, TIP):
+            with patch.dict(task, start=changed), patch.dict(self.git["starts"], work=[changed, head]):
+                self.reason(2, "start_unverified")
+                self.reason(3, "waiting:#2")
+
+    def test_repair_ancestry_proof_must_match_the_worker_and_last_delivery(self):
+        self.setup_graph([2, 3])
+        self.nodes[3]["blocked_by"] = [2]
+        self.nodes[1]["author"] = self.records["owner"] = board.OWNER_ID
+        self.snapshot["repo"] = self.records["repo"] = board.FABER
+        self.snapshot["authorization"] = self.records["authorization"] = dict(source=101)
+        self.tasks[3]["dependency_mode"] = "order"
+        self.claim(2)
+        task = self.tasks[2]
+        original, head = "c" * 40, "d" * 40
+        task.update(status="succeeded", base=MAIN, branch="work", head=head, integrated=TIP,
+                    key=task["key"].rsplit("/", 1)[0] + "/2", repairs=1, attempt=2,
+                    tests=self.passed(head), acceptance="not_required")
+        self.git["heads"]["work"] = head
+        self.git["integrated"] = [[MAIN, head, TIP, TIP]]
+        self.git["starts"] = {"work": [original, head]}
+        self.reason(2, "start_unverified")
+        task["repair_from"] = original
+        for proofs in ({}, {"other": [original, head]}, {"work": [MAIN, head]}, {"work": [original, TIP]}):
+            with patch.dict(self.git, starts=proofs):
+                self.reason(2, "start_unverified")
+                self.reason(3, "waiting:#2")
+        with patch.dict(task, repair_from=head), patch.dict(self.git, starts={"work": [head, head]}):
+            self.reason(2, "start_unverified")
+        self.assertEqual(self.preview()["ready"], [3])
+
     def test_diamond_replans_immediately_and_parent_waits_for_acceptance(self):
         self.assertEqual(self.preview()["ready"], [2, 3])
         self.claim(3)
