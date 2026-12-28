@@ -384,9 +384,9 @@ Dashboard 显示当前打印机的连接状态、任务名、阶段、进度、�
 
 使用 .NET 10 SDK 10.0.405 或更高的 10.0 补丁版本，以及本机的 [Native AOT 构建工具](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites)。直接构建 `src/Faber.Cli` 只构建核心。`dotnet test tests/Faber.Tests` 默认只在测试目录放置原生驱动。
 
-从 0.4.0 起，构建 CLI 还要准备 Node.js 22.13+ 和 npm。首次构建或前端变化时，MSBuild 在 `src/Faber.Dashboard` 执行锁定依赖还原、TypeScript 检查和 Vite 构建，将页面嵌入 CLI。构建后可在仓库根运行 `npm --prefix src/Faber.Dashboard test` 检查共享订阅。浏览器回归命令见[版本计划](versions/0.4.x-dashboard.md#v040)。
+从 0.4.0 起，构建 CLI 还要准备 Node.js 22.13+ 和 npm。首次构建或前端变化时，MSBuild 在 `src/Faber.Dashboard` 执行锁定依赖还原、TypeScript 检查和 Vite 构建，将页面嵌入 CLI。构建后可在仓库根运行 `npm --prefix src/Faber.Dashboard test` 运行 Dashboard 单元测试。浏览器回归命令见[版本计划](versions/0.4.x-dashboard.md#v040)。
 
-向 `main` 或 `0.4.x` 提交 PR 时，**Code quality** 会构建解决方案并运行代码分析，任何警告都会使检查失败。原生插件和安装包的三平台验证可在 GitHub Actions 中手动运行 **Driver bundles**，其中裁剪和 AOT 编译警告同样会使验证失败。
+合入 `main` 的 PR 由 [Code quality](../.github/workflows/code-quality.yml) 检查 Dashboard 和 .NET 离线单元测试。构建时需要还原依赖。测试使用本地夹具和回环服务，无需真机或密钥。需要访问公开发行包的下载探测单独手动运行。
 
 在仓库根目录执行 `dotnet run --project src/Faber.Cli -- printer --help`。要运行其他示例，将开头的 `faber` 替换为 `dotnet run --project src/Faber.Cli --`。
 
@@ -438,7 +438,7 @@ npm 候选包设为私有，平台后缀分别为 `win32-x64`、`linux-x64`、`d
 python -B -m scripts.preview_release build --rid win-x64 --output artifacts/preview/win-x64
 ```
 
-CLI、NuGet、GitHub 归档和 npm 使用 `0.2.0-rc.1`，Python 使用 `0.2.0rc1`。npm 主包 `@fengb3/faber` 依赖对应平台的同版本可选包，安装时须保留可选依赖。上节的私有演练包不能用于分发。所有者可以[通过 Actions 汇集和复验](preview-release.md#通过-actions-汇集和复验)。单机检查和各渠道要求见[预览操作说明](preview-release.md)。
+CLI、NuGet、GitHub 归档和 npm 使用 `0.2.0-rc.1`，Python 使用 `0.2.0rc1`。npm 主包 `@fengb3/faber` 依赖对应平台的同版本可选包，安装时须保留可选依赖。上节的私有演练包不能用于分发。当时的汇集、复验和各渠道要求见[预览记录](preview-release.md)。
 
 预览包未做 Windows 发行者签名或 macOS Developer ID 签名与公证。系统策略可能阻止启动或加载驱动。请保留系统保护，并核对可信来源的校验清单。SHA-256 可比对文件，不能证明发行者身份。
 
