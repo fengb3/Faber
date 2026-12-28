@@ -875,6 +875,16 @@ class CoordinationTests(unittest.TestCase):
         return head, tip, dict(key=key, outcome="exited", evidence="done-c",
                                completion=completion(link, 6, "succeeded", "done-c"))
 
+    def deliver_ordinary_repair(self, prior, head):
+        tip = self.git("commit-tree", head + "^{tree}", "-p", prior, "-p", head, "-m", "merge")
+        self.git("branch", "-f", "work", head)
+        self.git("branch", "-f", "stage", tip)
+        self.tasks["61"].update(status="succeeded", head=head, tests=passed(head), integrated=tip,
+                                acceptance="not_required")
+        self.records["tests"] = passed(tip)
+        self.snapshot["git"] = board.git_evidence(self.records, self.snapshot["main"])
+        return board.plan(self.snapshot, self.records)
+
     def test_ordinary_repair_ancestry_required_before_settlement_and_dispatch(self):
         original, prior, args = self.bind_ordinary_repair()
         base = self.snapshot["main"]
@@ -883,23 +893,13 @@ class CoordinationTests(unittest.TestCase):
         sibling = self.git("commit-tree", tree, "-p", base, "-m", "sibling")
         child = self.git("commit-tree", tree, "-p", original, "-m", "repair")
 
-        def deliver(head):
-            # A merge containing both histories must not substitute for a worker fast-forward.
-            tip = self.git("commit-tree", tree, "-p", prior, "-p", head, "-m", "merge")
-            self.git("branch", "-f", "work", head)
-            self.git("branch", "-f", "stage", tip)
-            self.tasks["61"].update(status="succeeded", head=head, tests=passed(head), integrated=tip,
-                                    acceptance="not_required")
-            self.records["tests"] = passed(tip)
-            self.snapshot["git"] = board.git_evidence(self.records, base)
-            return board.plan(self.snapshot, self.records)
-
         def settle():
             return coordinator.coordinate(None, self.records, self.directory, "settle", 61, **args)["next"]
 
         before = self.saved_json()
+        # A merge containing both histories must not substitute for a worker fast-forward.
         for head in (orphan, sibling, original):
-            plan = deliver(head)
+            plan = self.deliver_ordinary_repair(prior, head)
             with self.subTest(preview=head):
                 self.assertNotIn(61, plan["done"])
                 self.assertNotIn(63, plan["ready"])
@@ -910,7 +910,7 @@ class CoordinationTests(unittest.TestCase):
                     self.step("dispatch", 63)
                 self.assertEqual(before, self.saved_json())
         # Neither the ledger nor the bound copy can replace the audited delivery with main.
-        deliver(sibling)
+        self.deliver_ordinary_repair(prior, sibling)
         leaf = self.directory / "faber-60-leaf-61.json"
         bound = board.load(leaf)
         bound["active"]["repair_from"] = base
@@ -918,7 +918,7 @@ class CoordinationTests(unittest.TestCase):
         with patch.dict(self.tasks["61"], repair_from=base), self.assertRaises(ValueError):
             settle()
         leaf.write_bytes(before[leaf.name])
-        self.assertIn(63, deliver(child)["ready"])
+        self.assertIn(63, self.deliver_ordinary_repair(prior, child)["ready"])
         with patch.dict(self.records, tests=passed(prior)), self.assertRaises(ValueError):
             settle()
         self.git("branch", "-f", "work", sibling)
@@ -929,6 +929,51 @@ class CoordinationTests(unittest.TestCase):
         self.assertEqual(settle(), "settled")
         self.assertEqual(self.step("dispatch", 63), "reserved")
         self.assertEqual(self.step("dispatch", 63), "reconcile")
+
+    def check_invalid_repair_history(self, **fields):
+        original, prior, args = self.bind_ordinary_repair()
+        child = self.git("commit-tree", "work^{tree}", "-p", original, "-m", "repair")
+        self.assertIn(63, self.deliver_ordinary_repair(prior, child)["ready"])
+
+        # Only the prior regression changes after binding. Both new test runs are valid.
+        leaf = self.directory / "faber-60-leaf-61.json"
+        bound = board.load(leaf)
+        self.assertEqual(bound["previous_tests"], passed(prior))
+        bound["previous_tests"] = dict(sha=prior, **fields)
+        leaf.write_text(json.dumps(bound))
+        before = self.saved_json()
+        for _ in range(2):
+            with self.assertRaises(ValueError):
+                coordinator.coordinate(None, self.records, self.directory, "settle", 61, **args)
+            pending = board.pending_claims(self.directory, 60)
+            self.assertNotIn(63, board.plan(self.snapshot, self.records, pending=pending)["ready"])
+            with self.assertRaises(ValueError):
+                self.step("dispatch", 63)
+            self.assertEqual(before, self.saved_json())
+
+    def test_repair_history_failed_result(self):
+        self.check_invalid_repair_history(result="failed", run="test-run")
+
+    def test_repair_history_missing_result(self):
+        self.check_invalid_repair_history(run="test-run")
+
+    def test_repair_history_missing_run(self):
+        self.check_invalid_repair_history(result="passed")
+
+    def test_repair_history_blank_run(self):
+        self.check_invalid_repair_history(result="passed", run=" \t ")
+
+    def test_repair_history_rechecked_before_another_attempt(self):
+        self.publication()
+        self.reserve_fix(lineage=self.lineage)
+        path = self.directory / self.fail_fix()["receipt"]
+        audit = board.load(path)
+        del audit["previous_tests"]["run"]
+        path.write_text(json.dumps(audit))
+        before = self.saved_json()
+        with self.assertRaises(ValueError):
+            self.repair_step("repair", key=self.key, evidence="confirmed-again")
+        self.assertEqual(before, self.saved_json())
 
     def test_ordinary_repair_ancestry_cannot_reuse_an_integrated_commit(self):
         original, prior, args = self.bind_ordinary_repair()

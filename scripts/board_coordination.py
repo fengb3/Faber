@@ -71,13 +71,16 @@ def check_start(receipt, task):
         board.require(not {"active", "repairs", "protocol", "verified_source", "previous_tests"} & receipt.keys(),
                       "原派工混入返修记录")
         return
+    # A non-code repair reserves no start, but still depends on the prior integration test.
+    previous_tests = receipt.get("previous_tests")
+    tip = previous_tests.get("sha") if isinstance(previous_tests, dict) else None
+    board.require(board.sha(tip) and board.tested(previous_tests, tip), "缺少有效的返修前集成回归记录")
     active = receipt["active"]
     board.require(active["dependency_mode"] == mode == receipt["previous"].get("dependency_mode")
                   and active["base"] == receipt["base"] and board.valid_start(active)
                   and active["repairs"] == receipt["repairs"] == task["repairs"]
                   and active.get("repair_from") == task.get("repair_from")
-                  and (not code or (active["start"] == receipt["start"]
-                                    and board.tested(receipt["previous_tests"], receipt["start"]))),
+                  and (not code or active["start"] == receipt["start"] == tip),
                   "返修绑定与原依赖模式或已测起点不符")
 
 
