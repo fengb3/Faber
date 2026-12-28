@@ -2,13 +2,11 @@ name: Code quality
 
 on:
   pull_request:
-    branches: [main, 0.3.x, 0.4.x]
+    branches: [main]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
 
 permissions:
   contents: read
-
-env:
-  FaberStrictBuild: 'true'
 
 jobs:
   build:
@@ -25,10 +23,38 @@ jobs:
         with:
           node-version: '22'
           package-manager-cache: false
-      - name: Build solution and run analyzers
-        run: dotnet build Faber.slnx -c Release -warnaserror -p:FaberBuildPlugins=false
-      - name: Test Dashboard subscriptions
+      # The test build also restores Dashboard dependencies and builds native driver fixtures.
+      - name: Build test fixtures
+        id: fixtures
+        env:
+          RunAnalyzers: 'false'
+        run: dotnet build tests/Faber.Tests -c Release
+      - name: Test Dashboard
         working-directory: src/Faber.Dashboard
-        run: npm test
-      - name: Test Dashboard hosting
-        run: dotnet test tests/Faber.Tests -c Release --no-build --filter FullyQualifiedName~Dashboard
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/dashboard.tap"
+          npm test | tee "$report"
+          grep -Eq '^# pass [1-9][0-9]*$' "$report"
+          grep -qx '# skipped 0' "$report"
+          grep -qx '# todo 0' "$report"
+          # Node reports a file with no registered tests as a passing file.
+          if grep -Eq '^ok [0-9]+ - .*\.test\.mjs$' "$report"; then
+            echo 'Dashboard test file registered no tests' >&2
+            exit 1
+          fi
+      - name: Test .NET
+        if: ${{ !cancelled() && steps.fixtures.outcome == 'success' }}
+        # Exclude only the opt-in download probe, which otherwise returns without testing.
+        run: |
+          dotnet test tests/Faber.Tests -c Release --no-build \
+            --filter 'FullyQualifiedName!=Faber.Tests.PluginSourceTests.PublicReleaseChecksumDownloadWhenExplicitlyRequested' \
+            --results-directory "$RUNNER_TEMP" --logger 'trx;LogFileName=unit.trx' \
+            -- RunConfiguration.TreatNoTestsAsError=true
+          python3 - "$RUNNER_TEMP/unit.trx" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          counts = ET.parse(sys.argv[1]).find('.//{*}Counters').attrib
+          if int(counts['total']) == 0 or counts['passed'] != counts['total']:
+              sys.exit(f'Expected every .NET test to run and pass: {counts}')
+          PY

@@ -8,7 +8,7 @@
 
 ## 通过 Actions 汇集和复验
 
-在 [Driver bundles](https://github.com/fengb3/Faber/actions/workflows/driver-bundles.yml) 选择已审阅的提交所在分支。只勾选 `preview` 时在各自机器演练，不上传。只有仓库所有者同时选择 `preview` 和 `deliver` 才会上传可公开下载的发行候选文件。不要将非公开内容放入本流程。
+当时通过 [Driver bundles 历史运行](https://github.com/fengb3/Faber/actions/runs/49561508877) 汇集候选包。此工作流及下述 PyPI 入口均已撤下。
 
 三平台各自通过验包后只传入分发清单选中的文件。Linux x64 提供七件，Windows x64 和 macOS arm64 各四件，各带本组校验清单，保留一天。汇集任务从同一运行取得这些文件，核对文件清单、SHA-256、许可、版本和源码提交，生成 `faber-0.2.0-rc.1` 附件，保留 14 天。三个复验任务分别下载同一附件，用其五包源复验。
 
@@ -17,8 +17,7 @@
 ## 单机构建与手动汇集
 
 1. 固定一个可公开取得的提交。三台受信任的主机使用同一提交的干净检出及相同的 .NET 10 SDK 补丁。按照 [CLI 手册](cli.md#单独准备未签名预览包) 安装工具，在 Windows x64、Linux x64 和 macOS arm64 各执行一次 `build`。每次使用空目录，保留日志和单机 `SHA256SUMS`。
-2. 也可以手动运行 **Driver bundles**，选择预览分支并只勾选 `preview`。检查运行的 head SHA。该工作流每台主机独立验包，只有日志，不保存或上传文件。需留存实际产物时，在受控主机上运行本地命令。
-3. 从三台主机将每份通过检查的原始输出目录安全汇集到同一主机的 `artifacts/preview/{win-x64,linux-x64,osx-arm64}`。传输前后独立比对可信日志记录的哈希。不要执行第三方提供的未验证文件。运行以下汇总命令。
+2. 从三台主机将每份通过检查的原始输出目录安全汇集到同一主机的 `artifacts/preview/{win-x64,linux-x64,osx-arm64}`。传输前后独立比对可信日志记录的哈希。不要执行第三方提供的未验证文件。运行以下汇总命令。
 
 ```sh
 python -B -m scripts.preview_release collect --inputs artifacts/preview --output artifacts/combined
@@ -26,7 +25,7 @@ python -B -m scripts.preview_release collect --inputs artifacts/preview --output
 
 每个输入目录要求七件产物和一份校验清单。脚本校验输入清单、版本、许可、源码提交、NuGet 三平台映射和 npm 依赖。公共工具索引、SDK 和 npm 主包统一取 Linux x64 构建，平台专用文件各取一份。输出是 15 个文件和一份新的 `SHA256SUMS`，不得用其他同名包覆盖。
 
-4. 把同一份 `artifacts/combined` 复制到三台原构建机，保留构建时的 .NET 依赖缓存用作第三方插件的离线依赖源。各自核对汇总清单后执行以下命令。
+3. 把同一份 `artifacts/combined` 复制到三台原构建机，保留构建时的 .NET 依赖缓存用作第三方插件的离线依赖源。各自核对汇总清单后执行以下命令。
 
 ```sh
 python -B -m scripts.preview_release verify --directory artifacts/combined
@@ -44,8 +43,4 @@ python -B -m scripts.preview_release verify --directory artifacts/combined
 
 ## PyPI 受信发布入口
 
-首次创建项目时，按 [PyPI 的 Pending Publisher 指引](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/) 设置项目 `faber-cli`、GitHub 所有者 `fengb3`、仓库 `Faber`、工作流文件名 `publish-pypi.yml`、环境 `pypi`。项目已存在时由项目所有者设置同样的 Trusted Publisher。保留 GitHub 环境的 `main` 分支限制及所有者审批。
-
-[发布工作流](../.github/workflows/publish-pypi.yml) 只接受仓库所有者在 `main` 手动发起的新运行。入口无参数，禁止选择其他运行或任意文件。[审核清单](../.github/pypi-preview.json) 固定构建运行、提交、附件 ID、附件散列及三个 wheel 的文件名和 SHA-256。变更清单需要重新审核。来源必须是同仓库由所有者触发的 Driver bundles，首次运行的三项构建、一次汇集及三项复验须全部成功。
-
-准备作业只读取并校验已固定的附件。清单中附件 ID 或哈希为空时禁止发布。只有审批后的发布作业可申请 [OIDC 令牌](https://docs.pypi.org/trusted-publishers/using-a-publisher/)，该作业不检出仓库或执行包内代码。触发前须核对环境、发行决定、附件有效期和目标版本状态。若运行中途失败，先查 PyPI 实际已有文件，禁止盲目重试或重用已有版本号。
+[当时的发布工作流](https://github.com/fengb3/Faber/blob/49930dd3e7e04be164ff59b2a7b13bf4c86c426f/.github/workflows/publish-pypi.yml)使用 PyPI Trusted Publishing 和 GitHub 环境审批。[审核清单](https://github.com/fengb3/Faber/blob/49930dd3e7e04be164ff59b2a7b13bf4c86c426f/.github/pypi-preview.json)固定了构建运行、提交、附件 ID、附件散列及三个 wheel 的文件名和 SHA-256。[发布记录](versions/0.2.x-print-jobs.md#合并与发布记录)保留了实际运行和核对结果。

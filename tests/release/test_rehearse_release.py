@@ -13,7 +13,6 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from scripts import rehearse_release as release
-from scripts import wait_for_artifacts
 
 
 class RehearsalTests(unittest.TestCase):
@@ -113,20 +112,6 @@ class RehearsalTests(unittest.TestCase):
         lines = (self.root / "SHA256SUMS").read_bytes().splitlines()
         self.assertEqual([line.split(b"  ")[1] for line in lines],
                          [b"native/LICENSE", b"native/SOURCE.md", b"native/faber"])
-
-    def test_sealed_exchange_waits_for_all_rids_of_the_current_attempt_and_commit(self):
-        def listing(attempt="2", sha="current", expired=False):
-            records = [{"name": f"cert-{attempt}-{rid}", "expired": expired, "workflow_run": {"head_sha": sha}}
-                       for rid in release.native.SUPPORTED]
-            return io.StringIO(json.dumps({"artifacts": records}))
-
-        env = {"GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "2", "GITHUB_SHA": "current"}
-        responses = [listing("1"), listing(sha="other"), listing(expired=True), listing()]
-        with patch.dict(os.environ, env), patch.object(wait_for_artifacts, "urlopen", side_effect=responses) as read, \
-                patch.object(wait_for_artifacts.time, "sleep") as retry:
-            wait_for_artifacts.wait("cert")
-        self.assertEqual(retry.call_count, 3)
-        self.assertIn("/runs/123/artifacts?", read.call_args.args[0])
 
     def test_rehearsal_rejects_existing_files_before_build(self):
         with patch.object(release.native, "build") as build:

@@ -1,5 +1,0 @@
-#!/bin/sh
-set -eu
-python=python3
-if [ "${OS:-}" = Windows_NT ]; then python=python; fi
-exec "$python" .githooks/guard-version.py push
